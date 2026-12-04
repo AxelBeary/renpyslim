@@ -138,20 +138,18 @@ class RefIndex:
             ref_pat = re.compile(_LEFT_GUARD + re.escape(variant)
                                  + _RIGHT_GUARD)
             tag_pat = re.compile(r"\{font\s*=\s*[\"']?" + re.escape(variant)
-                                 + r"[\"']?\s*\}.*\{/font\}")
+                                 + r"[\"']?\s*\}.*?\{/font\}")
             for lines in self.files.values():
                 for line in lines:
                     if line.lstrip().startswith("#"):
                         continue   # 注释行：引用与标签都不算数（防假阳性）
                     if ref_pat.search(line):
                         total += 1
-                        m = tag_pat.search(line)
-                        if m:
-                            # 同行混合引用防护：剔除闭合标签段后仍有引用，
-                            # 说明该字体另有样式等用法（可能渲染任意文本），
-                            # 该行不算“全在标签内”，宁可回退全量。
-                            if not ref_pat.search(line[:m.start()]
-                                                  + line[m.end():]):
+                        if tag_pat.search(line):
+                            # 同行混合引用防护：非贪婪剔除全部闭合标签段后仍有引用，
+                            # 说明该字体另有样式等用法，该行不算“全在标签内”。
+                            stripped = tag_pat.sub("", line)
+                            if not ref_pat.search(stripped):
                                 tagged += 1
         return tagged, total
 

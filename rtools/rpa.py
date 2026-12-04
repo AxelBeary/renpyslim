@@ -68,7 +68,11 @@ class RpaArchive:
         self.key: int = 0
         self._entries: Dict[str, Entry] = {}
         self._f: BinaryIO = open(path, "rb")
-        self._read_index()
+        try:
+            self._read_index()
+        except BaseException:
+            self.close()
+            raise
 
     def _read_index(self) -> None:
         header = self._f.readline().strip().decode("ascii", "replace")
@@ -95,10 +99,19 @@ class RpaArchive:
             self._f.close()
             raise RpaError(f"不是可识别的 RPA 封包：{self.path}")
 
+        self._f.seek(0, 2)
+        file_size = self._f.tell()
+        if offset < 0 or offset > file_size:
+            raise RpaError(f"封包索引偏移越界：{self.path}")
         self._f.seek(offset)
         raw = self._f.read()
         try:
-            index = _loads_safe(zlib.decompress(raw))
+            _MAX_INDEX_BYTES = 64 * 1024 * 1024
+            _dc = zlib.decompressobj()
+            _unpacked = _dc.decompress(raw, _MAX_INDEX_BYTES + 1)
+            if len(_unpacked) > _MAX_INDEX_BYTES or _dc.unconsumed_tail:
+                raise RpaError(f"封包索引解压体积超限（>64MB）：{self.path}")
+            index = _loads_safe(_unpacked)
         except RpaError:
             raise
         except Exception as e:

@@ -35,10 +35,11 @@ def clear() -> None:
 
 
 def terminate() -> None:
-    """干净退出进程：先清登记文件，再结束自己。
-
-    os._exit 跳过常规清理，但对本工具足够——没有需要刷盘的数据库，
-    唯一要紧的就是登记文件，已先行删除。
-    """
+    """干净退出进程：先终止活跃子进程并清登记文件，再结束自己。"""
+    try:
+        from . import procutil
+        procutil.kill_children()
+    except Exception:
+        pass
     clear()
     os._exit(0)

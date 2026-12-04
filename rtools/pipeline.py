@@ -1109,7 +1109,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
         _check_cancel(cancel)
         # --- 第 5.8 步：官方 lint 自动验证 ---
         validation = {"ran": False, "ok": False, "summary": "未执行", "suspects": []}
-        sdk = packager.find_sdk()
+        sdk = packager.find_sdk(sdk)
         if sdk:
             p.emit("verify", "正在用官方 lint 验证优化后的工程……",
                    code="lint_start")
@@ -1372,7 +1372,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 if (ref_index is not None
                         and preset.png_to_webp
                         and a.ext in (".png", ".jpg", ".jpeg")
-                        and str(Path(clash_key).with_suffix(".webp"))
+                        and Path(clash_key).with_suffix(".webp").as_posix()
                         not in clash_webp
                         and ref_index.find(game_rel)):
                     new_rel = str(Path(game_rel).with_suffix(".webp")).replace("\\", "/")
@@ -1442,7 +1442,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                              ).replace("\\", "/")
                 if (ref_index is not None
                         and a.ext in (".wav", ".mp3")
-                        and str(Path(clash_key).with_suffix(".ogg"))
+                        and Path(clash_key).with_suffix(".ogg").as_posix()
                         not in clash_ogg
                         and ref_index.find(game_rel)):
                     new_rel = str(Path(game_rel).with_suffix(".ogg")).replace("\\", "/")
@@ -1780,6 +1780,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             try:
                 replaced, total = rpa.rebuild_archive(str(src_rpa), str(tmp_rpa), repl)
                 old_size, new_size = src_rpa.stat().st_size, tmp_rpa.stat().st_size
+                committed = False
                 if new_size < old_size:
                     tmp_rpa.replace(src_rpa)
                     archive_replaced = True
@@ -1792,6 +1793,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                         action="rpa_rebuild", src=rpa_name,
                         detail=f"封包内 {total} 个文件，替换 {replaced} 个，"
                                f"{_fmt(old_size)} -> {_fmt(new_size)}"))
+                    committed = True
                     # 改名替换的散落副本已入包，删掉避免双份存在；若重建失败
                     # 或未变小则保留——引用已改写，散文件照样能加载，是兜底。
                     for v in repl.values():
@@ -1809,7 +1811,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                         "（如有）仍保留，游戏仍可加载，未计入节省体积。")
             except Exception as e:
                 tmp_rpa.unlink(missing_ok=True)
-                if archive_replaced:
+                if archive_replaced and not committed:
                     # 原包已被新包换掉，改动确实落地了：照常提交并记账，
                     # 不能让一个后续异常把真实收益吞掉。
                     rpa_ledger.commit(rpa_name, records)
@@ -1930,7 +1932,9 @@ def run_dist_smart(path: str, options: OptimizeOptions,
         return run_dist(path, options, work_root, output_dir, p,
                         cancel=cancel, sdk=sdk)
 
-    src_name = Path(path).stem
+    _arc_ext = archives.archive_suffix(path)
+    _p_name = Path(path).name
+    src_name = _p_name[:-len(_arc_ext)] if _arc_ext and _p_name.lower().endswith(_arc_ext) else Path(path).stem
     extract_dir = str(Path(work_root) / f"{src_name}-解压")
     # 第二波：解压前先删除上次运行残留的同名目录——上次若崩溃在清理前，
     # 残留会被本次扫描混入（重复记账/误打包）；删不掉时改用唯一后缀备用目录，

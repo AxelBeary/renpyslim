@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 import logging
 import os
 import shutil
@@ -27,6 +28,7 @@ MAX_CACHEABLE_MB = 80
 # 超阈按最旧先删（淘汰检查限频，避免每次入库都扫全盘）
 MAX_CACHE_BYTES = 2 * 1024 ** 3
 _PRUNE_MIN_INTERVAL = 300.0
+_PRUNE_LOCK = threading.Lock()
 _last_prune = [0.0]
 
 
@@ -86,7 +88,10 @@ def store_hash(file_hash: str, action_key: str, optimized: str) -> None:
         os.replace(tmp, entry)
         _prune_if_needed()
     except OSError:
-        pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def store_self(optimized: str, action_key: str) -> None:

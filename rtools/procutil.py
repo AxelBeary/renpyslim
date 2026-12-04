@@ -273,6 +273,8 @@ def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
         finally:
             with _ACTIVE_LOCK:
                 _ACTIVE.pop(proc, None)
+                if own_session and proc.poll() is not None:
+                    _OWN_SESSION_PIDS.discard(proc.pid)
                 # 注意顺序：退出前 proc 可能仍有孙进程活在同一个进程组里，
                 # 这里直接 discard 会让这一刻之后到达的 _kill_tree 看不到
                 # "这是我们的会话"，退化成只 kill 直接子进程（已经退出）。
