@@ -283,7 +283,11 @@ def main() -> None:
             ensure_macos_homebrew_path()
         except Exception:
             pass
-    argv = _strip_macos_psn(sys.argv[1:])
+    # 只在 macOS 上剥 -psn_*：那是 LaunchServices 双击 .app 时注入的。
+    # 其它平台照旧交给 _classify_argv 判定——那里 "-psn_0_1" 属于未知选项，
+    # 会走退出码 2 的报错分支；无差别剥离会让它在 Windows/Linux 上被静默吞掉。
+    argv = (_strip_macos_psn(sys.argv[1:])
+            if sys.platform == "darwin" else sys.argv[1:])
     kind = _classify_argv(argv)
 
     # 命令行形态：交给无头 CLI（--version / --help / analyze 等子命令）。

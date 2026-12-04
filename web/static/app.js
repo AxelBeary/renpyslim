@@ -191,7 +191,11 @@ function renderEnv() {
   document.getElementById("envlights").innerHTML =
     mk(!!e.sdk_version, t("env_sdk"), e.sdk_version || t("env_sdk_miss")) +
     mk(!!e.ffmpeg, t("env_ffmpeg"), e.ffmpeg ? "" : t("env_ff_miss")) +
-    mk(!!e.java, t("env_java"), e.java ? "" : t("env_java_miss"));
+    mk(!!e.java, t("env_java"), e.java ? "" : t("env_java_miss")) +
+    // 7-Zip 只影响 RAR 解包（zip/tar 系内置支持），缺了不阻断主流程，
+    // 但这个灯不亮正是"RAR 解不开"的唯一可见线索——后端早就在 /api/env
+    // 里返回 sevenzip，前端一直没消费，等于白加。
+    mk(!!e.sevenzip, t("env_7z"), e.sevenzip ? "" : t("env_7z_miss"));
   const st = (ok, name, detail) =>
     `<div class="stat"><b style="color:${ok ? "var(--ok-ink)" : "var(--warn-ink)"}">` +
     `${ok ? "✓" : "✗"}</b><span>${esc(name)}${detail ? " · " + esc(detail) : ""}</span></div>`;
@@ -259,6 +263,24 @@ async function analyze() {
   document.getElementById("analyzewarn").innerHTML =
     `<div class="box ok"><div id="analystate">${t("analyzing")}</div>` +
     `<div class="logbox" id="anlog" style="margin-top:8px;max-height:110px"></div></div>`;
+  // 先只读探测一下类型：压缩包/APK 误填进"工程分析"时后端会白跑一趟，
+  // 探测能让用户当场看到"这个路径被判成了什么"，不用等分析跑完。
+  // 探测失败不阻断（只读接口，失败就当没检），下一步照常走。
+  try {
+    const probe = await api("/api/probe", { path });
+    const note = document.getElementById("probenote");
+    if (note) {
+      if (probe && probe.ok) {
+        const k = probe.kind;
+        const key = k === "apk" ? "probe_apk" : k === "archive" ? "probe_archive"
+          : k === "file" ? "probe_file" : "probe_dir";
+        note.textContent = tf(key, { name: probe.name || "" });
+        note.classList.remove("hidden");
+      } else {
+        note.classList.add("hidden");
+      }
+    }
+  } catch (_) { /* 探测是锦上添花，绝不影响主流程 */ }
   const d = await api("/api/analyze", { path, mode: MODE,
     password: document.getElementById("arc_pwd").value || null });
   if (!d || d.ok !== true || !d.job) {
@@ -993,11 +1015,13 @@ async function pollFontSlim(gen) {
     // 复用已有的顶层键 st_cancelled（八本字典齐全）。别去取裸的 canceled：
     // 那个键只存在于 q_states / hist_states 这些子对象里，顶层取不到，
     // t() 会原样返回键名，界面就显示成英文单词。
+    FS_RESULT = null;   // 失败/取消要清空，否则"打开目录"会拿上一次的结果路径
     document.getElementById("fsresult").innerHTML =
       `<div class="box warn">${esc(d.error || t("st_cancelled"))}</div>`;
     return;
   }
   if (d.status === "error" || !d.result) {
+    FS_RESULT = null;
     document.getElementById("fsresult").innerHTML =
       `<div class="box err">${esc(d.error || "执行失败")}</div>`;
     return;
@@ -1453,8 +1477,21 @@ function applyUiMode(mode) {
   try { localStorage.setItem("rps-ui-mode", m); } catch (_) {}
   document.body.classList.toggle("ui-simple", m === "simple");
   const btn = document.getElementById("uimodetog");
-  if (btn) btn.textContent = m === "expert" ? "专家模式" : "极简模式";
-  document.querySelectorAll("#optcard details").forEach(el => { el.open = (m === "expert"); });
+  if (btn) {
+    // 文案走八语字典（ui_mode_simple / ui_mode_expert 已在 i18n.js 全覆盖）；
+    // 硬编码中文会在其余七种界面里露馅。
+    btn.textContent = t(m === "expert" ? "ui_mode_expert" : "ui_mode_simple");
+    btn.title = t("ui_mode_tip");
+  }
+  // 极简模式：收起所有"高级/明细"折叠面板（报告明细、优化选项高级抽屉、
+  // APK 高级项都要收，不能只收 #optcard 那一个），并隐藏标了 expert-only 的块。
+  //
+  // 说明：styles.css 里 body.ui-simple .expert-only{display:none} 这条规则
+  // 目前没有任何元素挂 expert-only，等于空转；这里把三处 advgroup 都收到
+  // "折叠"状态，让按钮名字与真实行为对得上（用户可以再手动展开）。
+  document.querySelectorAll("details.advgroup").forEach(el => {
+    el.open = (m === "expert");
+  });
 }
 function toggleUiMode() {
   const cur = document.body.classList.contains("ui-simple") ? "simple" : "expert";

@@ -41,13 +41,23 @@ datas = [
     ("rtools/vendor", "rtools/vendor"),
 ]
 
+# 图标按平台分别挑，绝不跨平台复用：
+# - Windows 的 EXE.icon 直接进 icon.CopyIcons，只吃 .ico（或 "exe,0" 形式），
+#   **不做格式转换**；喂一个 .png 会以晦涩的打包错误炸掉，而不是回退默认图标。
+# - macOS 的 BUNDLE.icon 走 PIL，喂 .png 是允许的（会自动转 .icns）。
+# - Linux 的 EXE.icon 同样只认 .ico，没有就干脆不传（用默认图标）。
 icon_file = None
-if IS_WIN and Path("assets/icon.ico").exists():
-    icon_file = "assets/icon.ico"
-elif IS_MAC and Path("assets/icon.icns").exists():
-    icon_file = "assets/icon.icns"
-elif Path("assets/icon_256.png").exists():
-    icon_file = "assets/icon_256.png"
+if IS_WIN:
+    if Path("assets/icon.ico").exists():
+        icon_file = "assets/icon.ico"
+elif IS_MAC:
+    for cand in ("assets/icon.icns", "assets/icon_256.png", "assets/icon.png"):
+        if Path(cand).exists():
+            icon_file = cand
+            break
+else:
+    if Path("assets/icon.ico").exists():
+        icon_file = "assets/icon.ico"
 
 a_gui = Analysis(
     ["main.py"],

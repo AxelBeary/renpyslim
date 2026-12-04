@@ -5,6 +5,8 @@ import os
 import stat
 import subprocess
 import sys
+
+import pytest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,12 +30,42 @@ def test_linux_open_in_desktop_uses_async_popen(tmp_path: Path, monkeypatch):
     f = tmp_path / "demo.zip"
     f.write_bytes(b"pk")
 
+    # Popen 的返回值会被 wait() 做"启动确认"（见 _open_in_desktop 的注释），
+    # 所以桩对象要带 wait()：GUI 文件管理器正常是"一直活着"，用
+    # TimeoutExpired 模拟，正好覆盖"仍在运行 -> 认为交接成功"这条分支。
+    class _AliveProc:
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("nautilus", timeout)
+
     launched = []
     with patch("shutil.which", side_effect=lambda x: "/usr/bin/nautilus" if x == "nautilus" else None), \
-         patch.object(subprocess, "Popen", side_effect=lambda cmd, **kw: launched.append((cmd, kw))):
+         patch.object(subprocess, "Popen", side_effect=lambda cmd, **kw: launched.append((cmd, kw)) or _AliveProc()):
         web_app._open_in_desktop(f, select=True)
     assert launched and launched[0][0] == ["nautilus", "--select", str(f)]
     assert launched[0][1].get("start_new_session") is True
+
+
+def test_linux_open_in_desktop_refuses_to_fake_success(tmp_path: Path, monkeypatch):
+    """命令起来了但立刻失败，不能当成功（否则界面提示"已打开"却没有窗口）。"""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+    monkeypatch.setattr(web_app, "_REVEAL_GRACE", 0.05)
+
+    class _Died:
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None):
+            return 1
+
+    with patch("shutil.which", side_effect=lambda x: "/usr/bin/" + x), \
+         patch.object(subprocess, "Popen", return_value=_Died()):
+        with pytest.raises(OSError):
+            web_app._open_in_desktop(tmp_path, select=False)
 
 
 def test_set_unix_mode_preserves_owner_rw_bits(tmp_path: Path):

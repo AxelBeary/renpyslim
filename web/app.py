@@ -612,6 +612,10 @@ def api_probe(req: ProbeReq):
         return {"ok": True, "kind": "apk", "name": p.name}
     if archives.is_archive(str(p)):
         return {"ok": True, "kind": "archive", "name": p.name}
+    # detect_mode 只按 game/*.rpy 是否存在判 project/dist，对**普通文件**
+    # 会一律返回 dist——前端拿它做"智能引导"会误导（把 a.txt 说成成品）。
+    if not p.is_dir():
+        return {"ok": True, "kind": "file", "name": p.name}
     mode = _detect_mode(p)
     return {"ok": True, "kind": mode, "name": p.name}
 
@@ -948,6 +952,16 @@ _BROWSE_META_LOCK = threading.Lock()
 _BROWSE_STATE = {"held": False, "since": None, "token": 0}
 _BROWSE_LOCK_MAX_HOLD = 600.0    # 秒：锁持有超过此时长即强制重置（测试可改）
 _BROWSE_JOIN_TIMEOUT = 180.0     # 秒：等对话框线程返回的时长（测试可注入）
+# 选择框子进程自己的超时：必须**小于** _BROWSE_JOIN_TIMEOUT。
+# 早先这里写成 300s，比 join 的 180s 还长——180s 一到 HTTP 就回
+# "选择框超时"，而 zenity/kdialog 还在前台开着，用户被前后矛盾的信息搞懵。
+_BROWSE_CHILD_TIMEOUT = 170.0
+
+# 打开文件管理器时，等"启动确认"的宽限期（见 _open_in_desktop）。
+_REVEAL_GRACE = 0.6
+# 仍在运行的文件管理器进程：留引用防止被 GC（Popen 对象析构会发警告），
+# 下次调用时顺手回收已经退出的，避免长期积累僵尸。
+_REAP: list = []
 
 
 def _browse_try_acquire() -> Optional[int]:
@@ -993,7 +1007,7 @@ def _browse_open_dialog(kind: str) -> str:
             if kind == "dir"
             else 'POSIX path of (choose file with prompt "选择文件")'
         )
-        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=300)
+        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=_BROWSE_CHILD_TIMEOUT)
         return res.stdout.strip() if res.returncode == 0 else ""
     if sys.platform.startswith("linux"):
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
@@ -1008,11 +1022,11 @@ def _browse_open_dialog(kind: str) -> str:
                 cmd += ["--file-filter=APK | *.apk"]
             else:
                 cmd += ["--file-filter=压缩包 | *.zip *.7z *.rar *.tar *.tar.bz2 *.tbz2 *.tar.gz *.tgz *.tar.xz"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=_BROWSE_CHILD_TIMEOUT)
             return res.stdout.strip() if res.returncode == 0 else ""
         if shutil.which("kdialog"):
             cmd = ["kdialog", "--getexistingdirectory" if kind == "dir" else "--getopenfilename", str(Path.home())]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=_BROWSE_CHILD_TIMEOUT)
             return res.stdout.strip() if res.returncode == 0 else ""
 
     import tkinter as tk
@@ -1087,17 +1101,38 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
         if not shutil.which(cmd[0]):
             continue
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd,
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            return
         except OSError as exc:
             last_error = exc
             continue
+        # Popen 只说明"进程起来了"，不说明"事情办成了"：xdg-open 没有
+        # MIME 关联、gio 找不到后端、文件管理器自身崩掉，都是**启动成功
+        # 但立刻以非 0 退出**。旧写法（Popen 后直接 return）会把这种情况
+        # 当成功，接口回 ok=True、界面提示"已打开"，用户却看不到任何窗口
+        # ——正是本函数 docstring 里"不要假装成功"的反例。
+        #
+        # 这里不阻塞 HTTP 主链路（GUI 文件管理器会一直活着，等它退出等于
+        # 卡死），只做一次很短的就绪确认：宽限期内自己退出了且非 0 → 换
+        # 下一个候选；仍在跑或者干净退出（0）→ 认为已交接成功。
+        # 先顺手回收上一批还在跑的（已退出的 reap，没退出的留着）
+        for old in list(_REAP):
+            if old.poll() is not None:
+                _REAP.remove(old)
+        try:
+            rc = proc.wait(timeout=_REVEAL_GRACE)
+        except subprocess.TimeoutExpired:
+            _REAP.append(proc)      # 仍在跑：登记待回收，别留僵尸
+            return
+        if rc == 0:
+            return
+        last_error = OSError(f"{cmd[0]} 退出码 {rc}")
+        continue
     raise OSError(f"没有可用的文件管理器：{last_error}")
 
 

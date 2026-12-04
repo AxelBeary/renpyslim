@@ -76,7 +76,7 @@
       <div class="envlights" id="envlights"></div>
       <div class="top-actions">
         <a class="updchip hidden" id="updchip" target="_blank"></a>
-        <button type="button" id="uimodetog" class="btn ghost small" onclick="toggleUiMode()" title="切换极简/专家视图">极简模式</button>
+        <button type="button" id="uimodetog" class="btn ghost small" data-i18n="ui_mode_simple" onclick="toggleUiMode()">极简模式</button>
           <select id="langsel" class="lang-sel" onchange="setLang(this.value)"></select>
         <button type="button" class="icon-btn" id="themebtn" onclick="toggleTheme()">☀️</button>
       </div>
@@ -109,6 +109,7 @@
           <span class="note" data-i18n="recent">最近用过：</span>
           <span id="recentbox"></span>
         </div>
+        <div class="note hidden" id="probenote" aria-live="polite"></div>
         <div id="analyzewarn"></div>
       </div>
 
@@ -333,7 +334,7 @@
         <div class="desc" data-i18n="set_sdk_desc">打包功能需要官方 SDK。一般会自动找到，找不到时在这里手动指定。</div>
         <div class="row">
           <input type="text" id="sdkpath" placeholder="E:\renpy">
-          <button type="button" class="btn ghost" onclick="browseFor('sdkpath','dir')">浏览</button>
+          <button type="button" class="btn ghost" data-i18n="browse_dir" onclick="browseFor('sdkpath','dir')">浏览</button>
           <button class="btn ghost" data-i18n="save" onclick="saveSdk()">保存</button>
         </div>
         <div class="note" id="sdkmsg" style="margin-top:6px"></div>
