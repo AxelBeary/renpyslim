@@ -1,0 +1,45 @@
+name: CI (PR Fast Gate)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "README*.md"]
+  pull_request:
+    paths-ignore: ["docs/**", "README*.md"]
+
+concurrency:
+  group: ci-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast-gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.13"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+          python -m pip check
+      - name: L0 Static Gate (ruff + JS syntax)
+        run: |
+          ruff check --select F,E9 --exclude rtools/vendor rtools web cli.py main.py tests
+          node --check web/static/app.js
+          node --check web/static/i18n.js
+      - name: L1 + L4 Fast Tests
+        run: python -m pytest tests -q -m "not e2e"
