@@ -179,17 +179,38 @@ def _running_instance_port() -> int | None:
     return port if port and _port_alive(port) else None
 
 
+def _icon_search_paths() -> list[Path]:
+    """托盘图标的候选位置，按优先级排列。
+
+    两种运行形态的资产位置不同，缺一个都会静默降级成画的占位方块：
+    - 源码运行 / PyInstaller 打包：<BASE>/assets/icon.png（_MEIPASS 或仓库根）
+    - pip / pipx 安装：pyproject 的 data-files 把图标装到
+      <sys.prefix>/share/renpyslim/assets/（见 pyproject.toml 的
+      [tool.setuptools.data-files]），它不在 main.py 旁边
+    """
+    cands = [BASE / "assets" / "icon.png"]
+    try:
+        import sysconfig
+        share = Path(sysconfig.get_path("data") or sys.prefix) / "share"
+        cands += [share / "renpyslim" / "assets" / "icon.png",
+                  Path(sys.prefix) / "share" / "renpyslim" / "assets" / "icon.png"]
+    except Exception:
+        pass
+    return cands
+
+
 def _make_icon_image():
     """托盘图标：优先用 assets 里的小狗图，找不到时画个备用图标。"""
     from PIL import Image, ImageDraw, ImageFont
-    bundled = BASE / "assets" / "icon.png"
-    if bundled.exists():
+    for bundled in _icon_search_paths():
+        if not bundled.exists():
+            continue
         try:
             img = Image.open(bundled).convert("RGBA")
             img.thumbnail((64, 64), Image.LANCZOS)
             return img
         except Exception:
-            pass
+            continue
     # 备用：蓝底圆角方块 + 白色 R
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)

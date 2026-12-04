@@ -154,6 +154,36 @@ def test_project_config_rejects_typos_and_bom(tmp_path: Path):
 
 
 # --------------------------------------------------------------------------
+# 打包与安装形态
+# --------------------------------------------------------------------------
+def test_pyproject_declares_package_discovery():
+    """pyproject.toml 必须声明包发现规则，否则 pip install . 直接失败。
+
+    坏法：本仓库是 flat-layout，根目录有 rtools/、web/、assets/ 三个顶层目录，
+    只写 [project.scripts] 而不声明发现规则时，setuptools 以
+    "Multiple top-level packages discovered" 拒绝构建——pip install . /
+    pipx install 全部失败，而 CI 只跑 pytest 发现不了。
+    """
+    root = Path(__file__).resolve().parent.parent
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert "[tool.setuptools.packages.find]" in text, "缺包发现规则"
+    assert "py-modules" in text, "cli.py / main.py 是根级模块，必须显式声明"
+    assert "data-files" in text, "assets 图标不是 Python 包，得靠 data-files 装进去"
+
+
+def test_tray_icon_has_installed_location_fallback():
+    """pip 安装形态下图标在 share/renpyslim/assets，不在 main.py 旁边。
+
+    坏法：只认 <BASE>/assets/icon.png，装完包后托盘图标静默降级成画的
+    占位方块（不报错，只有肉眼能看出）。
+    """
+    src = (Path(__file__).resolve().parent.parent / "main.py").read_text(
+        encoding="utf-8")
+    assert "_icon_search_paths" in src
+    assert "share" in src, "必须能到 <sys.prefix>/share/renpyslim/assets 找图标"
+
+
+# --------------------------------------------------------------------------
 # 统计口径
 # --------------------------------------------------------------------------
 def test_clean_junk_does_not_count_through_links(tmp_path: Path):

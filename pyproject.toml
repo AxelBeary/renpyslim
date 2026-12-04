@@ -25,6 +25,28 @@ dev = ["pytest>=8.0", "pytest-xdist>=3.6", "pytest-cov>=5.0", "ruff>=0.6", "http
 renpyslim = "cli:main"
 renpyslim-gui = "main:main"
 
+# 显式声明发现规则：本仓库是 flat-layout，根目录同时存在 rtools/、web/、
+# assets/ 三个顶层目录，setuptools 的自动发现会因此直接报
+# "Multiple top-level packages discovered" 而拒绝构建——也就是说
+# 在此之前 pyproject.toml 一旦被 pip 读到，`pip install .` 与
+# `pipx install` 都是失败的，尽管 [project.scripts] 把入口写好了。
+# 这里只收真正的 Python 包（rtools、web）与两个根级模块，assets 是资源目录。
+[tool.setuptools]
+py-modules = ["cli", "main"]
+
+[tool.setuptools.packages.find]
+include = ["rtools*", "web*"]
+
+# web/static 与 assets 是运行期资源（图标、前端文件），wheel 里必须带上，
+# 否则装完的 GUI 起不来、托盘图标也会静默降级成占位方块。
+# 注：assets/ 不是 Python 包（没有 __init__.py），package-data 挂不上去，
+# 只能在构建时映射成顶层数据（见下方 data-files）。
+[tool.setuptools.package-data]
+web = ["static/*"]
+
+[tool.setuptools.data-files]
+"share/renpyslim/assets" = ["assets/icon.ico", "assets/icon.png", "assets/icon_256.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"

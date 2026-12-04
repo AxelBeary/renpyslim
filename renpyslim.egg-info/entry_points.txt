@@ -1,0 +1,3 @@
+[console_scripts]
+renpyslim = cli:main
+renpyslim-gui = main:main
