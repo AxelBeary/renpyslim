@@ -1,0 +1,77 @@
+name: Release (macOS)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install frozen dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -c requirements-lock.txt -r requirements.txt
+          pip install pyinstaller
+      - name: Build .app and CLI via RenPySlim.spec
+        run: python -m PyInstaller --noconfirm RenPySlim.spec
+      - name: Ad-hoc codesign & verify
+        run: |
+          codesign --force --deep --sign - dist/RenPySlim.app
+          codesign --force --sign - dist/RenPySlim-cli
+          codesign --verify --deep --strict dist/RenPySlim.app
+          codesign --verify --strict dist/RenPySlim-cli
+      - name: Smoke test bundled CLI and .app HTTP server
+        run: |
+          ./dist/RenPySlim-cli --version
+          ./dist/RenPySlim-cli env
+          python - << 'PY'
+          import json, os, subprocess, time, urllib.request
+          env = os.environ.copy()
+          env["RENPYTOOLS_PORT"] = "52799"
+          env["RENPYSLIM_NO_BROWSER"] = "1"
+          env["RENPYSLIM_NO_TRAY"] = "1"
+          p = subprocess.Popen(
+              ["dist/RenPySlim.app/Contents/MacOS/RenPySlim", "-psn_0_12345"],
+              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+          )
+          try:
+              for _ in range(30):
+                  try:
+                      with urllib.request.urlopen("http://127.0.0.1:52799/api/env", timeout=1) as r:
+                          body = json.loads(r.read().decode())
+                          assert body["ok"], body
+                          break
+                  except Exception:
+                      time.sleep(0.5)
+              else:
+                  raise RuntimeError("Bundled .app failed to serve /api/env")
+          finally:
+              p.terminate()
+              p.wait(timeout=10)
+          PY
+      - name: Package .dmg and .zip
+        run: |
+          mkdir -p staging
+          cp -R dist/RenPySlim.app staging/
+          ln -s /Applications staging/Applications
+          hdiutil create -volname "RenPySlim" -srcfolder staging -ov -format UDZO dist/RenPySlim-macos-arm64.dmg
+          ditto -c -k --sequesterRsrc --keepParent dist/RenPySlim.app dist/RenPySlim-macos-arm64.zip
+          chmod +x dist/RenPySlim-cli
+          tar -czf dist/RenPySlim-cli-macos-arm64.tar.gz -C dist RenPySlim-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renpyslim-macos-arm64
+          path: |
+            dist/RenPySlim-macos-arm64.dmg
+            dist/RenPySlim-macos-arm64.zip
+            dist/RenPySlim-cli-macos-arm64.tar.gz

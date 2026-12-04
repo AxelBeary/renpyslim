@@ -1,90 +1,131 @@
 # -*- mode: python ; coding: utf-8 -*-
-# exe 构建配方唯一事实源：release.yml 与 build_exe.bat 均以本文件调用 PyInstaller，
-# 改打包参数只改这里，勿在调用方重复内联。
+"""Cross-platform PyInstaller spec for RenPySlim (Windows / Linux / macOS)."""
+import sys
+from pathlib import Path
 
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
 
-a = Analysis(
-    ['main.py'],
+hiddenimports = [
+    "uvicorn.logging",
+    "uvicorn.loops",
+    "uvicorn.loops.auto",
+    "uvicorn.protocols",
+    "uvicorn.protocols.http",
+    "uvicorn.protocols.http.auto",
+    "uvicorn.protocols.websockets",
+    "uvicorn.protocols.websockets.auto",
+    "uvicorn.lifespan",
+    "uvicorn.lifespan.on",
+    "py7zr",
+    "fontTools.subset",
+    "PIL",
+]
+if IS_WIN:
+    hiddenimports.append("pystray._win32")
+elif IS_MAC:
+    hiddenimports.append("pystray._darwin")
+
+datas = [
+    ("web/static", "web/static"),
+    ("rtools/vendor", "rtools/vendor"),
+]
+
+icon_file = None
+if IS_WIN and Path("assets/icon.ico").exists():
+    icon_file = "assets/icon.ico"
+elif IS_MAC and Path("assets/icon.icns").exists():
+    icon_file = "assets/icon.icns"
+elif Path("assets/icon_256.png").exists():
+    icon_file = "assets/icon_256.png"
+
+a_gui = Analysis(
+    ["main.py"],
     pathex=[],
     binaries=[],
-    datas=[('web/static', 'web/static'), ('assets', 'assets'), ('rtools/vendor/unrpyc', 'rtools/vendor/unrpyc')],
-    # cli：入口把 --version / --help / 子命令分流给无头 CLI（main.py::_classify_argv），
-    # 显式列进 hiddenimports，避免静态分析漏掉导致 exe 里 import 失败。
-    hiddenimports=['rtools.pipeline', 'rtools.packager', 'pystray._win32', 'cli'],
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
     noarchive=False,
-    optimize=0,
 )
-pyz = PYZ(a.pure)
+pyz_gui = PYZ(a_gui.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name='RenPySlim',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=['assets/icon.ico'],
-)
+if IS_WIN:
+    exe_gui = EXE(
+        pyz_gui,
+        a_gui.scripts,
+        a_gui.binaries,
+        a_gui.datas,
+        [],
+        name="RenPySlim",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=True,
+        console=False,
+        icon=icon_file,
+    )
+else:
+    exe_gui = EXE(
+        pyz_gui,
+        a_gui.scripts,
+        [],
+        exclude_binaries=True,
+        name="RenPySlim",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=not IS_MAC,
+        icon=icon_file,
+    )
+    coll_gui = COLLECT(
+        exe_gui,
+        a_gui.binaries,
+        a_gui.datas,
+        strip=False,
+        upx=False,
+        name="RenPySlim",
+    )
+    if IS_MAC:
+        app = BUNDLE(
+            coll_gui,
+            name="RenPySlim.app",
+            icon=icon_file,
+            bundle_identifier="io.github.axelbeary.renpyslim",
+            info_plist={
+                "NSHighResolutionCapable": True,
+                "LSUIElement": False,
+            },
+        )
 
-# ---------------------------------------------------------------------------
-# 控制台版 CLI：RenPySlim-cli.exe
-#
-# 为什么单出一个而不是让窗口版兼职：图形界面版用 console=False 构建，
-# 进程没有自己的控制台。想靠 AttachConsole(ATTACH_PARENT_PROCESS) 借用调用方
-# 终端，在 Windows Terminal / ConPTY 下并不可靠（v0.17.3 实测：PowerShell 里
-# .\RenPySlim.exe --version 完全无输出）。控制台子系统是唯一在所有调用方
-# （PowerShell、cmd、计划任务、CI、管道）都稳定的做法。
-#
-# 不打包 web 静态资源与 pystray：CLI 用不到，体积也更小。
-cli_a = Analysis(
-    ['cli.py'],
+a_cli = Analysis(
+    ["cli.py"],
     pathex=[],
     binaries=[],
-    datas=[('rtools/vendor/unrpyc', 'rtools/vendor/unrpyc')],
-    hiddenimports=['rtools.pipeline', 'rtools.packager'],
+    datas=[("rtools/vendor", "rtools/vendor")],
+    hiddenimports=["py7zr", "fontTools.subset", "PIL"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
     noarchive=False,
-    optimize=0,
 )
-cli_pyz = PYZ(cli_a.pure)
-
-cli_exe = EXE(
-    cli_pyz,
-    cli_a.scripts,
-    cli_a.binaries,
-    cli_a.datas,
+pyz_cli = PYZ(a_cli.pure)
+exe_cli = EXE(
+    pyz_cli,
+    a_cli.scripts,
+    a_cli.binaries,
+    a_cli.datas,
     [],
-    name='RenPySlim-cli',
+    name="RenPySlim-cli",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
+    upx=IS_WIN,
     console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=['assets/icon.ico'],
+    icon=icon_file if IS_WIN else None,
 )

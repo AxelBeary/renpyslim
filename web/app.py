@@ -965,6 +965,14 @@ def _browse_release(token: int) -> None:
 def _browse_open_dialog(kind: str) -> str:
     """弹原生选择框并返回选中路径（取消为空串）。独立成函数便于回归测试替换。"""
     import subprocess
+    if sys.platform == "darwin":
+        script = (
+            'POSIX path of (choose folder with prompt "选择文件夹")'
+            if kind == "dir"
+            else 'POSIX path of (choose file with prompt "选择文件")'
+        )
+        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=300)
+        return res.stdout.strip() if res.returncode == 0 else ""
     if sys.platform.startswith("linux"):
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             raise OSError("当前为无图形界面环境，请直接粘贴路径")

@@ -19,6 +19,7 @@ import logging
 import os
 import shutil
 import stat
+import sys
 import tarfile
 import zipfile
 from collections.abc import Collection
@@ -224,9 +225,11 @@ def extract_archive(src: str, dest_dir: str,
                         # POSIX 上 Logo.png 与 logo.png 是两个合法文件，
                         # 强行改名成 .dup1 等于让游戏缺资源。
                         def _norm(name: str) -> str:
+                            import unicodedata
                             normalized = name.replace("\\", "/")
-                            return (normalized.casefold() if os.name == "nt"
-                                    else normalized)
+                            if os.name == "nt" or sys.platform == "darwin":
+                                return unicodedata.normalize("NFC", normalized).casefold()
+                            return normalized
                         seen: dict[str, str] = {}
                         dest_real = os.path.realpath(dest_p)
                         for info in infos:

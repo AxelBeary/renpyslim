@@ -250,8 +250,19 @@ def _start_tray(url: str):
         return None
 
 
+def _strip_macos_psn(argv: list[str]) -> list[str]:
+    # macOS LaunchServices 双击 .app 时可能注入 -psn_0_xxxxx 参数
+    return [a for a in argv if not a.startswith("-psn_")]
+
+
 def main() -> None:
-    argv = sys.argv[1:]
+    if sys.platform == "darwin":
+        try:
+            from rtools.macos_bundle import ensure_macos_homebrew_path
+            ensure_macos_homebrew_path()
+        except Exception:
+            pass
+    argv = _strip_macos_psn(sys.argv[1:])
     kind = _classify_argv(argv)
 
     # 命令行形态：交给无头 CLI（--version / --help / analyze 等子命令）。
