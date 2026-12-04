@@ -142,3 +142,57 @@ def quantize_png(src: str, dst: str, max_colors: int = 256) -> Optional[dict]:
     dst_p.parent.mkdir(parents=True, exist_ok=True)
     tmp.replace(dst_p)
     return {"old_size": old_size, "new_size": new_size, "converted": False}
+
+
+def has_effective_alpha(im: "Image.Image") -> bool:
+    """判断图片是否真的包含透明像素（全 255 假透明返回 False，可安全剥离 Alpha 省体积与显存）。"""
+    if im.mode in ("RGB", "L", "1", "CMYK"):
+        return False
+    rgba = im.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    lo, _hi = alpha.getextrema()
+    return lo < 255
+
+
+def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
+                         exempt_gui: bool = True) -> dict:
+    """安全等比降采样（LANCZOS）：只缩不放，默认豁免 gui/ 与长宽比 >4:1 的雪碧图/卷轴图。"""
+    if max_dim <= 0:
+        return {"ok": False, "skipped": True, "reason": "disabled"}
+    norm_rel = rel.replace("\\", "/").lstrip("/").lower()
+    if exempt_gui and (norm_rel.startswith("gui/") or "/gui/" in norm_rel):
+        return {"ok": False, "skipped": True, "reason": "gui_exempt"}
+    p = Path(path)
+    old_size = p.stat().st_size
+    with Image.open(p) as im:
+        w, h = im.size
+        long_edge = max(w, h)
+        short_edge = max(1, min(w, h))
+        if long_edge <= max_dim:
+            return {"ok": False, "skipped": True, "reason": "within_limit"}
+        if (long_edge / short_edge) > 4.0:
+            return {"ok": False, "skipped": True, "reason": "sprite_aspect_exempt"}
+        scale = max_dim / float(long_edge)
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
+        if resized.mode == "RGBA" and not has_effective_alpha(resized):
+            resized = resized.convert("RGB")
+        tmp = p.with_name(p.name + ".rtools_resize.tmp")
+        fmt = im.format or ("WEBP" if p.suffix.lower() == ".webp" else "PNG")
+        try:
+            resized.save(tmp, format=fmt)
+            new_size = tmp.stat().st_size
+            if new_size < old_size:
+                tmp.replace(p)
+                return {
+                    "ok": True,
+                    "old_size": old_size,
+                    "new_size": new_size,
+                    "old_dim": (w, h),
+                    "new_dim": (nw, nh),
+                }
+            tmp.unlink(missing_ok=True)
+            return {"ok": False, "skipped": True, "reason": "not_smaller"}
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise

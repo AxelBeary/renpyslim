@@ -4,6 +4,10 @@
 """
 from __future__ import annotations
 
+import fnmatch
+from typing import Optional
+import tomllib
+from pathlib import Path
 from dataclasses import dataclass, field, asdict
 
 # ---------------------------------------------------------------------------
@@ -143,6 +147,17 @@ class OptimizeOptions:
     use_cache: bool = True            # 增量缓存（BACKLOG B6）
     in_place: bool = False   # 直接修改原件（危险）：默认关，开启后流水线会强制先备份
 
+    # v0.20 扩展配置（全部默认向后兼容，不改变旧行为）
+    max_image_dim: int = 0          # 0 = 不缩放；>0 时按长边等比降采样（默认豁免 gui/ 与雪碧图）
+    audio_codec: str = "vorbis"     # "vorbis" | "opus"
+    audio_channels: int = 0         # 0 = 保持原声道；1 = 单声道降混
+    archive_strategy: str = "single"  # "none" | "single" | "by-type"
+    profile: Optional[str] = None   # None | "steam" | "itch" | "mobile"
+    exclude_globs: list[str] = field(default_factory=list)
+    image_quality_override: Optional[int] = None
+    audio_bitrate_override: Optional[int] = None
+    workers: Optional[int] = None
+
     def preset_obj(self) -> Preset:
         return PRESETS.get(self.preset, PRESETS[DEFAULT_PRESET])
 
@@ -153,3 +168,106 @@ class OptimizeOptions:
 
 def default_options() -> OptimizeOptions:
     return OptimizeOptions()
+
+
+TARGET_PROFILES: dict[str, dict] = {
+    "steam": {
+        "preset": "conservative",
+        "archive_strategy": "by-type",
+        "budget_mb": None,
+        "desc": "Steam 发布：画质优先 + 按资产类型拆分 RPA（热修增量更新友好）",
+    },
+    "itch": {
+        "preset": "balanced",
+        "archive_strategy": "by-type",
+        "budget_mb": 1024,
+        "desc": "itch.io 发布：均衡瘦身 + 1GB 免费直传体积预警 + 按类型分包",
+    },
+    "mobile": {
+        "preset": "balanced",
+        "archive_strategy": "none",
+        "audio_codec": "opus",
+        "max_image_dim": 1280,
+        "budget_mb": 500,
+        "desc": "Android / 移动端：Opus 音频 + 720p 安全降采样 + 显存友好",
+    },
+}
+
+
+@dataclass
+class ProjectRule:
+    pattern: str
+    exclude: bool = False
+    image_quality: Optional[int] = None
+    max_image_dim: Optional[int] = None
+    audio_codec: Optional[str] = None
+    audio_bitrate_k: Optional[int] = None
+    audio_channels: Optional[int] = None
+
+
+@dataclass
+class ProjectConfig:
+    defaults: dict = field(default_factory=dict)
+    exclude: list[str] = field(default_factory=list)
+    rules: list[ProjectRule] = field(default_factory=list)
+
+    def is_excluded(self, rel: str) -> bool:
+        norm = rel.replace("\\", "/").lstrip("/")
+        if any(fnmatch.fnmatch(norm, pat) for pat in self.exclude):
+            return True
+        matched_exclude = False
+        for r in self.rules:
+            if fnmatch.fnmatch(norm, r.pattern):
+                matched_exclude = r.exclude
+        return matched_exclude
+
+    def resolve_for_asset(self, rel: str) -> dict:
+        """按声明顺序解析单个资产（相对 game/ 的 POSIX 路径）的覆写参数。"""
+        norm = rel.replace("\\", "/").lstrip("/")
+        out: dict = {"exclude": self.is_excluded(norm)}
+        for r in self.rules:
+            if fnmatch.fnmatch(norm, r.pattern):
+                if r.exclude:
+                    out["exclude"] = True
+                if r.image_quality is not None:
+                    out["image_quality"] = r.image_quality
+                if r.max_image_dim is not None:
+                    out["max_image_dim"] = r.max_image_dim
+                if r.audio_codec is not None:
+                    out["audio_codec"] = r.audio_codec
+                if r.audio_bitrate_k is not None:
+                    out["audio_bitrate_k"] = r.audio_bitrate_k
+                if r.audio_channels is not None:
+                    out["audio_channels"] = r.audio_channels
+        return out
+
+
+def load_project_config(path: str | Path) -> ProjectConfig:
+    """加载工程根目录下的 renpyslim.toml（或显式指定配置文件）。"""
+    p = Path(path)
+    cfg_file = p / "renpyslim.toml" if p.is_dir() else p
+    if not cfg_file.is_file():
+        return ProjectConfig()
+    raw = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+    allowed_top = {"defaults", "exclude", "rules"}
+    unknown = set(raw.keys()) - allowed_top
+    if unknown:
+        raise ValueError(f"renpyslim.toml 包含未知顶级配置节：{sorted(unknown)}")
+    rules = []
+    for item in raw.get("rules", []):
+        if not isinstance(item, dict) or not item.get("pattern"):
+            raise ValueError("renpyslim.toml 中每条 [[rules]] 必须包含非空 pattern 字段")
+        rules.append(ProjectRule(
+            pattern=str(item["pattern"]).replace("\\", "/"),
+            exclude=bool(item.get("exclude", False)),
+            image_quality=item.get("image_quality"),
+            max_image_dim=item.get("max_image_dim"),
+            audio_codec=item.get("audio_codec"),
+            audio_bitrate_k=item.get("audio_bitrate_k"),
+            audio_channels=item.get("audio_channels"),
+        ))
+    return ProjectConfig(
+        defaults=dict(raw.get("defaults", {})),
+        exclude=[str(x).replace("\\", "/") for x in [*raw.get("exclude", []), *raw.get("defaults", {}).get("exclude", [])]],
+        rules=rules,
+    )

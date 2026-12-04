@@ -207,3 +207,35 @@ def analyze(assets: list[AssetInfo], root: str, mode: str,
     order = {Priority.HIGH: 0, Priority.MEDIUM: 1, Priority.LOW: 2}
     report.entries.sort(key=lambda e: (order[e.priority], -(e.est_saving or 0)))
     return report
+
+
+def find_case_mismatches(game_dir: str, ref_index) -> list[dict]:
+    """只读体检：检测脚本引用的相对路径与磁盘真实文件名的大小写错配（防 Windows 正常、Linux/Mac/Android 崩溃）。"""
+    import re
+    from pathlib import Path
+    gdir = Path(game_dir)
+    actual_by_lower: dict[str, str] = {}
+    for p in gdir.rglob("*"):
+        if p.is_file():
+            rel = p.relative_to(gdir).as_posix()
+            actual_by_lower[rel.lower()] = rel
+
+    pat = re.compile(r'["\']([^"\'\n]+?\.(?:png|jpg|jpeg|webp|ogg|opus|mp3|wav|mp4|webm|ttf|otf))["\']', re.I)
+    mismatches: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for script, lines in getattr(ref_index, "files", {}).items():
+        for lineno, line in enumerate(lines, start=1):
+            if line.lstrip().startswith("#"):
+                continue
+            for m in pat.finditer(line):
+                ref = m.group(1).replace("\\", "/").lstrip("/")
+                actual = actual_by_lower.get(ref.lower())
+                if actual and actual != ref and (script, ref) not in seen:
+                    seen.add((script, ref))
+                    mismatches.append({
+                        "script": script,
+                        "line": lineno,
+                        "referenced": ref,
+                        "actual": actual,
+                    })
+    return mismatches

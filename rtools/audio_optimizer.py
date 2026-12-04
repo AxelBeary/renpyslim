@@ -84,3 +84,41 @@ def _transcode(src: str, dst: str, bitrate_k: int, ext: str) -> OptimizeResult:
     except Exception as e:
         tmp.unlink(missing_ok=True)
         return OptimizeResult(status="failed", reason=str(e))
+
+
+def check_opus_engine_compat(version_tuple: Optional[tuple[int, ...]]) -> bool:
+    """Opus 引擎版本门控（fail-closed）：确认 Ren'Py >= 7.4 才放行，未知版本返回 False。"""
+    if not version_tuple or len(version_tuple) < 2:
+        return False
+    return (version_tuple[0], version_tuple[1]) >= (7, 4)
+
+
+def optimize_audio_opus(src: str, dest: str, *, bitrate_k: int = 48,
+                        channels: int = 0, voice_mode: bool = False) -> dict:
+    """使用 FFmpeg libopus 转码为 .opus（严格遵守没变小不替换）。"""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return {"ok": False, "reason": "no_ffmpeg"}
+    src_p, dest_p = Path(src), Path(dest)
+    old_size = src_p.stat().st_size
+    tmp = dest_p.with_name(dest_p.name + ".rtools_opus.tmp.opus")
+    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_p),
+           "-vn", "-c:a", "libopus", "-b:a", f"{bitrate_k}k", "-vbr", "on",
+           "-application", "voip" if voice_mode else "audio"]
+    if channels in (1, 2):
+        cmd += ["-ac", str(channels)]
+    cmd.append(str(tmp))
+    try:
+        proc = run_quiet(cmd, capture_output=True, timeout=600)
+        if proc.returncode != 0 or not tmp.exists():
+            tmp.unlink(missing_ok=True)
+            return {"ok": False, "reason": "ffmpeg_failed"}
+        new_size = tmp.stat().st_size
+        if new_size < old_size:
+            tmp.replace(dest_p)
+            return {"ok": True, "old_size": old_size, "new_size": new_size}
+        tmp.unlink(missing_ok=True)
+        return {"ok": False, "skipped": True, "reason": "not_smaller"}
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        return {"ok": False, "reason": str(e)}
