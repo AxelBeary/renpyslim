@@ -165,5 +165,10 @@ class Progress:
         except Exception:
             pass
 
+    def __call__(self, stage: str, message: str,
+                 code: Optional[str] = None,
+                 params: Optional[dict] = None) -> None:
+        self.emit(stage, message, code, params)
+
     def child(self) -> "Progress":
         return self

@@ -202,7 +202,7 @@ function renderEnv() {
 }
 
 /* ===================== 浏览选择框 / 最近路径 ===================== */
-function isArchiveName(s) { return /\.(zip|7z|rar)$/i.test(s.trim()); }
+function isArchiveName(s) { return /\.(zip|7z|rar|tar|tar\.bz2|tbz2|tar\.gz|tgz|tar\.xz)$/i.test(s.trim()); }
 function isApkName(s) { return /\.apk$/i.test(s.trim()); }
 
 /* 按文件类型把路径送进正确的入口（小白不用自己猜该用哪个页面） */
@@ -219,12 +219,13 @@ async function browse(kind) {
   document.getElementById("path").value = d.path;
   if (isArchiveName(d.path) && MODE !== "dist") go("dist");
 }
-async function browseFor(inputId, kind) {
+async function browseFor(inputId, kind, append = false) {
   const d = await api("/api/browse?kind=" + kind);
-  if (!d.ok) { alert(d.error || t("browse_fail")); return; }
+  if (!d || !d.ok) { alert((d && d.error) || t("browse_fail")); return; }
   if (!d.path) return;
   const el = document.getElementById(inputId);
-  el.value = el.value && kind !== "font" ? el.value + "," + d.path : d.path;
+  const shouldAppend = append || inputId === "fs_src";
+  el.value = (el.value && shouldAppend) ? el.value + "," + d.path : d.path;
 }
 
 let RECENT = [];
@@ -260,9 +261,10 @@ async function analyze() {
     `<div class="logbox" id="anlog" style="margin-top:8px;max-height:110px"></div></div>`;
   const d = await api("/api/analyze", { path, mode: MODE,
     password: document.getElementById("arc_pwd").value || null });
-  if (!d.ok) {
+  if (!d || d.ok !== true || !d.job) {
+    ANALYZE_BUSY = false;
     document.getElementById("analyzewarn").innerHTML =
-      `<div class="box err">${esc(apiErr(d))}</div>`;
+      `<div class="box err">${esc(apiErr(d || {}))}</div>`;
     return;
   }
   ANALYZE_BUSY = true;
@@ -981,12 +983,20 @@ async function pollFontSlim(gen) {
     if (logEl) logEl.textContent +=
       `[${t("stages")[l.stage] || l.stage}] ${trLog(l)}\n`;
   }
-  if (d.status === "running") { setTimeout(() => pollFontSlim(gen), 500); return; }
+  if (d.status === "running" || d.status === "queued") {
+    setTimeout(() => pollFontSlim(gen), 500);
+    return;
+  }
   document.getElementById("fsrun").disabled = false;
   loadHistory();
-  if (d.status === "error") {
+  if (d.status === "canceled") {
     document.getElementById("fsresult").innerHTML =
-      `<div class="box err">${esc(d.error)}</div>`;
+      `<div class="box warn">${esc(d.error || t("canceled") || "已取消")}</div>`;
+    return;
+  }
+  if (d.status === "error" || !d.result) {
+    document.getElementById("fsresult").innerHTML =
+      `<div class="box err">${esc(d.error || "执行失败")}</div>`;
     return;
   }
   FS_RESULT = d.result;

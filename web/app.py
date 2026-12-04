@@ -631,6 +631,9 @@ def api_analyze(req: AnalyzeReq):
             str(path), mode=req.mode, password=req.password,
             progress=progress)
 
+    _run_in_thread(job_id, task)
+    return {"ok": True, "job": job_id}
+
 
 @app.post("/api/optimize")
 def api_optimize(req: OptimizeReq):
@@ -996,9 +999,6 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
     """
     import subprocess
 
-    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        raise OSError("当前没有图形会话，无法打开文件管理器")
-
     if sys.platform == "darwin":
         # open -R <file> 在 Finder 里选中；打开目录用 open <dir>
         if select:
@@ -1010,6 +1010,9 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=20)
         return
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise OSError("当前没有图形会话，无法打开文件管理器")
 
     folder = target if target.is_dir() else target.parent
     desktop = (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower()
