@@ -990,8 +990,11 @@ async function pollFontSlim(gen) {
   document.getElementById("fsrun").disabled = false;
   loadHistory();
   if (d.status === "canceled") {
+    // 复用已有的顶层键 st_cancelled（八本字典齐全）。别去取裸的 canceled：
+    // 那个键只存在于 q_states / hist_states 这些子对象里，顶层取不到，
+    // t() 会原样返回键名，界面就显示成英文单词。
     document.getElementById("fsresult").innerHTML =
-      `<div class="box warn">${esc(d.error || t("canceled") || "已取消")}</div>`;
+      `<div class="box warn">${esc(d.error || t("st_cancelled"))}</div>`;
     return;
   }
   if (d.status === "error" || !d.result) {

@@ -175,10 +175,20 @@ def build_remap_v2_files(mapping: dict[str, str], *, dir_rules: dict[str, dict[s
     - 支持 RENPYSLIM_DISABLE_REMAP=1 环境变量熔断与 Ren'Py 7.4+ 回退。
     """
     import json
+    # 键必须小写成正斜杠——与 v1（build_remap_script）同一口径。
+    # 引擎在调 file_open_callback 前会把名字 lowercase，v2 若保留
+    # "Images/BG.png" 这种混合大小写，查表永远落空：转换后的资源 404，
+    # 而游戏“看起来还能启动”，属于最难查的一类。dir_rules 的前缀同理。
     payload = {
         "schema": 2,
-        "dir_rules": dir_rules or {},
-        "exact": {k.replace("\\", "/"): v.replace("\\", "/") for k, v in sorted(mapping.items())},
+        "dir_rules": {
+            k.replace("\\", "/").lower(): {
+                str(o).lower(): str(n) for o, n in (v or {}).items()
+            }
+            for k, v in (dir_rules or {}).items()
+        },
+        "exact": {k.replace("\\", "/").lower(): v.replace("\\", "/")
+                  for k, v in sorted(mapping.items())},
     }
     json_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     script_text = (
@@ -191,12 +201,14 @@ def build_remap_v2_files(mapping: dict[str, str], *, dir_rules: dict[str, dict[s
         "        try:\n"
         f"            with renpy.open_file('{REMAP_V2_DATA_NAME}') as _f:\n"
         "                _rtools_cfg = _rtools_json.loads(_f.read().decode('utf-8'))\n"
+        "                if not isinstance(_rtools_cfg, dict):\n"
+        "                    _rtools_cfg = {'exact': {}, 'dir_rules': {}}\n"
         "        except Exception:\n"
-        "            pass\n"
+        "            _rtools_cfg = {'exact': {}, 'dir_rules': {}}\n"
         "    def _rtools_resolve(name):\n"
         "        if not name or _rtools_os.environ.get('RENPYSLIM_DISABLE_REMAP') == '1':\n"
         "            return None\n"
-        "        n = name.replace('\\\\', '/')\n"
+        "        n = name.replace('\\\\', '/').lower()\n"
         "        hit = _rtools_cfg.get('exact', {}).get(n)\n"
         "        if hit:\n"
         "            return hit\n"

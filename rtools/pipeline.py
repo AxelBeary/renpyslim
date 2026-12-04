@@ -30,6 +30,7 @@ from .models import AssetKind, ChangeRecord, Progress
 from .config import OptimizeOptions
 from .refs import RefIndex
 from .utils import fmt_size as _fmt, find_suffix_clashes
+from . import ast_scanner
 from . import rpa
 
 logger = logging.getLogger(__name__)
@@ -659,6 +660,16 @@ def run_project(project_dir: str, options: OptimizeOptions,
 
     # --- 第 4 步：优化 ---
     ref_index = RefIndex(game_dir, (a.rel for a in assets))
+    # Live2D / Spine 纹理是**运行期字符串引用**（.model3.json 的
+    # FileReferences.Textures、.atlas 里的页名），refs.py 只扫 .rpy 字面量，
+    # 看不见它们。这些图一旦被改名成 .webp，Cubism/spine 运行库就加载失败，
+    # 而“查不到引用”会让它们被当成可转换目标。这里统一登记成受保护集合，
+    # 下面所有换格式/改名决策都要先问它。
+    protected_textures = ast_scanner.find_protected_external_textures(game_dir)
+    if protected_textures:
+        report.warnings.append(
+            f"检测到 {len(protected_textures)} 个 Live2D/Spine 纹理（清单文件引用），"
+            "已跳过改名与换格式，仅做同名无损压缩。")
     rename_map: dict[str, str] = {}
     saved = 0
     # 取消/异常出口的落清单视图（见 _ChangelogFlush）：一次运行只用一个，
@@ -755,6 +766,9 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 want_webp = False
                 out["warn"] = (f"{a.rel}：换格式后与另一资源同名，"
                                "已降级为原地压缩，避免互覆。")
+            if want_webp and a.rel.replace("\\", "/") in protected_textures:
+                # Live2D/Spine 图集：清单里按**文件名**引用，改名即崩游戏
+                want_webp = False
             if want_webp:
                 if ref_index.find(a.rel):
                     new_rel = str(Path(a.rel).with_suffix(".webp")).replace("\\", "/")
@@ -1271,6 +1285,9 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     has_rpy = bool(rpy_files)
     ref_index = None
     rename_map: dict[str, str] = {}
+    # 同 project 分支：Live2D/Spine 纹理清单是运行期字符串引用，
+    # 成品里这些图同样不能被改名成 .webp。
+    protected_textures = ast_scanner.find_protected_external_textures(game_dir_p)
     if has_rpy:
         p.emit("analyze", f"检测到成品里带有 {len(rpy_files)} 个 .rpy 源码，"
                           "已解锁格式转换能力")
@@ -1372,6 +1389,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 if (ref_index is not None
                         and preset.png_to_webp
                         and a.ext in (".png", ".jpg", ".jpeg")
+                        and game_rel.replace("\\", "/") not in protected_textures
                         and Path(clash_key).with_suffix(".webp").as_posix()
                         not in clash_webp
                         and ref_index.find(game_rel)):

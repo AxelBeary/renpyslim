@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from rtools import apk, archives, cleanup, updater, utils
@@ -32,6 +33,12 @@ def test_zip_extract_skips_traversal_entries(tmp_path: Path):
 
 
 def test_cleanup_and_quarantine_do_not_follow_symlinks(tmp_path: Path):
+    """清理/隔离不得顺着软链跑到工程外去删文件。
+
+    建链接要特权：Windows 上普通账号建符号链接会报 WinError 1314
+    （需要管理员或开发者模式），所以照仓库既有口径 `pytest.skip`，
+    理由串必须命中 conftest 的跳过白名单，否则跳过守卫会判会话失败。
+    """
     outside = tmp_path / "outside"
     outside.mkdir()
     victim = outside / "keep.log"
@@ -40,8 +47,11 @@ def test_cleanup_and_quarantine_do_not_follow_symlinks(tmp_path: Path):
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "errors.txt").write_text("junk", encoding="utf-8")
-    (proj / "link_dir").symlink_to(outside, target_is_directory=True)
-    (proj / "log.txt").symlink_to(victim)
+    try:
+        (proj / "link_dir").symlink_to(outside, target_is_directory=True)
+        (proj / "log.txt").symlink_to(victim)
+    except OSError:
+        pytest.skip("本机不支持创建符号链接")
 
     cleanup.clean_junk(str(proj))
     assert not (proj / "errors.txt").exists()

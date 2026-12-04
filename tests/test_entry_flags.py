@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -91,11 +92,35 @@ def test_classify_argv_never_treats_dash_as_path():
 
 
 def test_spec_builds_both_gui_and_cli_exes():
-    """打包配方必须同时产出窗口版与控制台版：CLI 只能靠控制台子系统才稳定输出。"""
+    """打包配方必须同时产出窗口版与控制台版：CLI 只能靠控制台子系统才稳定输出。
+
+    断言按语义而非引号写法匹配：spec 跨平台重构时把单引号统一成双引号，
+    旧版硬比 `name='RenPySlim'` 于是把“配方其实没问题”判成失败。
+    真正要守的是“两个 exe 都在、GUI 是无控制台的、CLI 是有控制台的”。
+    """
     spec = (ROOT / "RenPySlim.spec").read_text(encoding="utf-8")
-    assert "name='RenPySlim'" in spec
-    assert "name='RenPySlim-cli'" in spec, "控制台版 CLI exe 没有出现在打包配方里"
+    assert re.search(r"""name\s*=\s*["']RenPySlim["']""", spec), \
+        "窗口版 GUI exe 没有出现在打包配方里"
+    assert re.search(r"""name\s*=\s*["']RenPySlim-cli["']""", spec), \
+        "控制台版 CLI exe 没有出现在打包配方里"
     assert "console=True" in spec, "CLI exe 必须是控制台子系统，否则终端里看不到输出"
+    assert "console=False" in spec, "GUI exe 必须是无控制台的，否则双击会弹黑框"
+
+
+def test_spec_keeps_runtime_assets_and_lazy_imports():
+    """spec 重构不得丢掉运行时资源与惰性导入（2026-12-04 重构实测丢过）。
+
+    两处都只表现为“能打包、能启动，但某功能悄悄降级”，没有异常可看：
+    - 丢 `assets`：main.py::_make_icon_image() 读不到 icon.png，托盘图标
+      静默回落成画出来的占位方块；
+    - 丢 `cli` hiddenimport：main.py 在函数体内 `from cli import main`，
+      静态分析看不到，exe 里 `--version` 会 ImportError。
+    """
+    spec = (ROOT / "RenPySlim.spec").read_text(encoding="utf-8")
+    assert '"assets"' in spec or "'assets'" in spec, \
+        "spec 的 datas 丢了 assets：托盘图标会静默降级"
+    assert '"cli"' in spec or "'cli'" in spec, \
+        "spec 的 hiddenimports 丢了 cli：exe 里 --version / 子命令会 ImportError"
 
 
 def test_release_workflow_uploads_both_exes():

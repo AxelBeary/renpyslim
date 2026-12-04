@@ -37,12 +37,21 @@ def test_linux_open_in_desktop_uses_async_popen(tmp_path: Path, monkeypatch):
 
 
 def test_set_unix_mode_preserves_owner_rw_bits(tmp_path: Path):
+    """只读成员的权限位还原：用户读写位必须补回，可执行位只在 POSIX 生效。
+
+    分两段断言，因为 Windows 的 os.chmod 只认只读位（S_IWRITE），
+    **不表达执行位**——实测把 0o555 传给 Windows 得到的是 0o666。
+    旧版把 `mode & S_IXUSR` 写在平台无关处，等于让这条测试在
+    Windows（一等公民平台）上恒红；执行位的真实语义在 POSIX 用例里验。
+    """
     f = tmp_path / "readonly.sh"
     f.write_text("#!/bin/sh\n", encoding="utf-8")
     archives._set_unix_mode(str(f), 0o555, is_dir=False)
     mode = stat.S_IMODE(os.stat(f).st_mode)
+    # 平台无关：绝不能因为包里写了只读位，就把解出来的文件锁成不可覆盖
     assert mode & stat.S_IWUSR
-    assert mode & stat.S_IXUSR
+    if os.name == "posix":
+        assert mode & stat.S_IXUSR
 
 
 def test_procutil_decode_output_handles_utf8_and_gbk():

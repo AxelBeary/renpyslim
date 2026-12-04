@@ -273,16 +273,16 @@ def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
         finally:
             with _ACTIVE_LOCK:
                 _ACTIVE.pop(proc, None)
-                if own_session and proc.poll() is not None:
-                    _OWN_SESSION_PIDS.discard(proc.pid)
-                # 注意顺序：退出前 proc 可能仍有孙进程活在同一个进程组里，
-                # 这里直接 discard 会让这一刻之后到达的 _kill_tree 看不到
-                # "这是我们的会话"，退化成只 kill 直接子进程（已经退出）。
-                # 现在的收尾是 _kill_tree 先行、communicate 收尾、再 discard，
-                # 正常路径没有遗留；只有"杀完之后孙进程还赖着"的极端情况会
-                # 落到这条缝隙里，且需要 pid 被系统复用到同一个 pgid 才会
-                # 误伤无关进程——概率极低，但记在这里，改动时别把它当无意义
-                # 的清理顺手删掉或提前。
+                # 只在这个进程**确实已经退出**时摘掉会话登记。
+                # 早先这里只增不删：_OWN_SESSION_PIDS 会一路涨到进程结束，
+                # 且 pid 被系统复用后，_kill_tree 会把"新进程恰好复用了旧
+                # pid/pgid"误判成我们的会话而错杀无关进程。
+                #
+                # 为什么带上 poll() is not None 这个条件：进程还活着（超时/
+                # 取消路径刚发过信号、孙进程仍赖在同一个进程组里）时摘牌，
+                # 会让这一刻之后到达的 _kill_tree 看不出"这是我们的会话"，
+                # 退化成只杀直接子进程。活着的继续留着，由 _kill_tree 收完尾
+                # 自己摘——两条路径不会同时摘同一个 pid。
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 

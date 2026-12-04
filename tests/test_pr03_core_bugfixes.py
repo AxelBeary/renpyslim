@@ -1,6 +1,7 @@
 """PR-03 regression tests: refs non-greedy font tag, rpa handle/bomb guard, procutil cleanup, runtime terminate."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -40,8 +41,16 @@ def test_rpa_archive_rejects_corrupt_zlib_index(tmp_path: Path):
 
 
 def test_procutil_clears_own_session_pid_after_exit():
+    """子进程正常退出后，它自己那条 _OWN_SESSION_PIDS 记录必须被清掉。
+
+    用 sys.executable 而不是裸 `python3`：Windows 上 `python3` 指向的是
+    Microsoft Store 的占位转发器（存在但非 python 运行时），实测返回
+    9009 —— 那条测试于是在一等公民平台上恒红，测的却是“本机没装 python3”
+    这件与代码无关的事。
+    """
     before = set(procutil._OWN_SESSION_PIDS)
-    res = procutil.run_quiet(["python3", "-c", "print('ok')"], capture_output=True, timeout=10)
+    res = procutil.run_quiet([sys.executable, "-c", "print('ok')"],
+                             capture_output=True, timeout=10)
     assert res.returncode == 0
     assert procutil._OWN_SESSION_PIDS == before
 

@@ -78,6 +78,9 @@ def store_hash(file_hash: str, action_key: str, optimized: str) -> None:
             return
     except OSError:
         return
+    # 先绑定再进 try：mkdir 之前就抛错时 tmp 还不存在，
+    # 不预置的话 except 里引用它会抛 UnboundLocalError（见下方注释）
+    tmp: Optional[Path] = None
     try:
         entry = _entry_path(file_hash, action_key)
         entry.parent.mkdir(parents=True, exist_ok=True)
@@ -88,10 +91,15 @@ def store_hash(file_hash: str, action_key: str, optimized: str) -> None:
         os.replace(tmp, entry)
         _prune_if_needed()
     except OSError:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        # tmp 必须先判断存在性：entry.parent.mkdir / _entry_path 抛 OSError 时
+        # 它还没被赋值，直接 tmp.unlink 会抛 UnboundLocalError——那不是 OSError，
+        # 会**逃出**这个“缓存失败一律静默”的守卫，把一次本来成功的优化判成 failed，
+        # 已写盘的文件于是不进清单、不计节省。
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def store_self(optimized: str, action_key: str) -> None:

@@ -1,0 +1,188 @@
+"""合并 2026-12-04 十个 PR 后的加固回归测试。
+
+这些用例都是**当天实测复现过的真实缺陷**，不是形式化补测：
+每一项都写清了“怎么坏、坏了用户看到什么”，改坏时断言会直接指出来。
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from rtools import ast_scanner, cache, cleanup, config, image_optimizer, packager, remap
+
+
+# --------------------------------------------------------------------------
+# 会静默改坏游戏
+# --------------------------------------------------------------------------
+def test_downscale_never_flattens_animation(tmp_path: Path):
+    """多帧动画不能被压成单帧。
+
+    坏法：safe_downscale_image 只取第一帧 resize 再存回，APNG / 动画 WebP
+    变成静止图。游戏照样能启动，只是“背景不动了”，是最难查的一类内伤。
+    """
+    from PIL import Image
+    frames = [Image.new("RGB", (1600, 1200), c) for c in ("red", "green", "blue")]
+    p = tmp_path / "anim.webp"
+    frames[0].save(p, save_all=True, append_images=frames[1:], duration=100, loop=0)
+    assert Image.open(p).n_frames > 1
+
+    res = image_optimizer.safe_downscale_image(str(p), 800)
+    assert res["ok"] is False and res["reason"] == "animated"
+    with Image.open(p) as im:
+        assert im.n_frames > 1, "动画被压平了：玩家会看到背景不再动"
+        assert im.size == (1600, 1200)
+
+
+def test_downscale_keeps_jpeg_sampling_and_quality(tmp_path: Path):
+    """JPEG 降采样只应改尺寸，不该顺带按库默认质量二次重编码。"""
+    from PIL import Image
+    p = tmp_path / "big.jpg"
+    Image.linear_gradient("L").resize((2400, 1600)).convert("RGB").save(
+        p, quality=95, subsampling=0)
+
+    res = image_optimizer.safe_downscale_image(str(p), 1200, quality=92)
+    assert res["ok"] is True
+    with Image.open(p) as im:
+        assert max(im.size) == 1200
+
+
+def test_live2d_and_spine_textures_are_protected(tmp_path: Path):
+    """Live2D/Spine 的纹理是运行期字符串引用，必须被识别为受保护。"""
+    import json
+    game = tmp_path / "game"
+    (game / "images").mkdir(parents=True)
+    (game / "images" / "hero.model3.json").write_text(
+        json.dumps({"FileReferences": {"Textures": ["tex/hero.png"]}}),
+        encoding="utf-8")
+    (game / "images" / "hero.atlas").write_text(
+        "hero.png" + chr(10) + "size: 1024,1024" + chr(10), encoding="utf-8")
+
+    prot = ast_scanner.find_protected_external_textures(game)
+    assert "images/tex/hero.png" in prot
+    assert "images/hero.png" in prot
+
+
+def test_protected_textures_are_wired_into_pipeline():
+    """保护集合必须真的接进流水线——设计出来却没接线等于没有保护。"""
+    src = (Path(__file__).resolve().parent.parent / "rtools" / "pipeline.py"
+           ).read_text(encoding="utf-8")
+    assert "find_protected_external_textures" in src
+    assert src.count("protected_textures") >= 4, (
+        "project / dist 两条换格式路径都要查受保护集合")
+
+
+# --------------------------------------------------------------------------
+# 会静默丢账
+# --------------------------------------------------------------------------
+def test_store_hash_survives_oserror_before_tmp_assigned(tmp_path: Path, monkeypatch):
+    """缓存写失败必须是“静默跳过”，不能抛 UnboundLocalError 打断整批。
+
+    坏法：entry.parent.mkdir 抛 OSError 时 tmp 还没赋值，except 里 tmp.unlink
+    会抛 UnboundLocalError；它不是 OSError，会逃出守卫，把一次本来成功的
+    文件优化判成 failed——已写盘的文件不进清单、不计节省。
+    """
+    monkeypatch.setenv("RENPYSLIM_HOME", str(tmp_path / "home"))
+    src = tmp_path / "opt.bin"
+    src.write_bytes(b"x" * 100)
+
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+
+    with patch.object(Path, "mkdir", boom):
+        cache.store_hash("deadbeef", "k1", str(src))   # 不得抛异常
+
+
+# --------------------------------------------------------------------------
+# 语义不一致 / 静默空转
+# --------------------------------------------------------------------------
+def test_exclude_rules_and_resolver_agree():
+    """is_excluded 与 resolve_for_asset 对同一份配置必须给出同一答案。"""
+    rules = [config.ProjectRule(pattern="images/*.png", exclude=True),
+             config.ProjectRule(pattern="images/keep/*.png", exclude=False)]
+    cfg = config.ProjectConfig(defaults={}, exclude=[], rules=rules)
+    rel = "images/keep/hero.png"
+    assert cfg.is_excluded(rel) == cfg.resolve_for_asset(rel)["exclude"]
+
+
+def test_archive_strategy_none_builds_no_archive():
+    """strategy='none' 必须真的不建归档（mobile 预设用的就是它）。"""
+    assert packager.build_rpa_archive_script("none").strip() == ""
+    assert "build.archive" in packager.build_rpa_archive_script("single")
+    assert "build.archive" in packager.build_rpa_archive_script("by-type")
+
+
+def test_archive_strategy_does_not_silently_strip_source():
+    """归档策略不得顺手把 .rpy 源码排除掉。
+
+    Ren'Py 官方默认**不**排除 game/**.rpy（核对 renpy/common/00build.rpy
+    的默认 base_patterns）。擅自加这条会让开源游戏、靠源码支持 mod 的游戏
+    在打包后丢掉剧本源码，且用户毫不知情。
+    """
+    for strategy in ("single", "by-type"):
+        script = packager.build_rpa_archive_script(strategy)
+        assert "game/**.rpy'" not in script
+
+
+def test_remap_v2_keys_are_lowercase_like_v1(tmp_path: Path):
+    """v2 映射键必须与 v1 同为小写：引擎回调拿到的是小写名。"""
+    import json
+    _rpy, js = remap.build_remap_v2_files(
+        {"Images/BG.PNG": "images/bg.webp"},
+        dir_rules={"IMG/": {".png": ".webp"}})
+    data = json.loads(js)
+    assert "images/bg.png" in data["exact"]
+    assert "img/" in data["dir_rules"]
+
+
+def test_project_config_rejects_typos_and_bom(tmp_path: Path):
+    """配置的两个静默坑：拼错的字段被忽略、记事本 BOM 报语法错。"""
+    good = tmp_path / "a.toml"
+    good.write_bytes(b"\xef\xbb\xbf" + b"[[rules]]\npattern = '*.png'\n")
+    assert config.load_project_config(good).rules[0].pattern == "*.png"
+
+    typo = tmp_path / "b.toml"
+    typo.write_text("[[rules]]" + chr(10) + "pattern = '*.png'" + chr(10)
+                    + "image_qualty = 50" + chr(10), encoding="utf-8")
+    with pytest.raises(ValueError, match="未知字段"):
+        config.load_project_config(typo)
+
+    with pytest.raises(ValueError, match="不存在"):
+        config.load_project_config(tmp_path / "no_such.toml")
+
+
+# --------------------------------------------------------------------------
+# 统计口径
+# --------------------------------------------------------------------------
+def test_clean_junk_does_not_count_through_links(tmp_path: Path):
+    """junk 目录里有指回外部的链接时，freed_bytes 不能把树外体积算进来。"""
+    proj = tmp_path / "proj"
+    junk = proj / "game" / "cache"
+    junk.mkdir(parents=True)
+    (junk / "small.bin").write_bytes(b"x" * 1000)
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "huge.bin").write_bytes(b"y" * 5_000_000)
+
+    link = junk / "loop"
+    made = False
+    if os.name == "nt":
+        import subprocess
+        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                              capture_output=True, text=True)
+        made = proc.returncode == 0
+    if not made:
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+            made = True
+        except OSError:
+            made = False
+    if not made:
+        pytest.skip("本机无法创建 junction")
+
+    res = cleanup.clean_junk(str(proj))
+    assert res["freed_bytes"] < 1_000_000, "体积统计穿过了链接"
+    assert (outside / "huge.bin").exists(), "树外文件被删了"

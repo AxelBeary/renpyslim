@@ -212,23 +212,30 @@ class ProjectConfig:
     rules: list[ProjectRule] = field(default_factory=list)
 
     def is_excluded(self, rel: str) -> bool:
-        norm = rel.replace("\\", "/").lstrip("/")
-        if any(fnmatch.fnmatch(norm, pat) for pat in self.exclude):
-            return True
-        matched_exclude = False
-        for r in self.rules:
-            if fnmatch.fnmatch(norm, r.pattern):
-                matched_exclude = r.exclude
-        return matched_exclude
+        """是否排除该资产。判定只此一处，resolve_for_asset 直接委托过来。
+
+        之前这里和 resolve_for_asset 各算一遍，结论会相反：
+        规则 `images/*.png exclude` + `images/keep/*.png 不排除` 时，
+        is_excluded 说 False（后者覆盖前者），resolve_for_asset 却说 True
+        （它把 exclude 当单向锁，只能置 True 不能置回 False）。
+        同一份配置两种答案，接线后必然出现“用户以为排除了、其实没排”。
+        """
+        return bool(self.resolve_for_asset(rel)["exclude"])
 
     def resolve_for_asset(self, rel: str) -> dict:
-        """按声明顺序解析单个资产（相对 game/ 的 POSIX 路径）的覆写参数。"""
+        """按声明顺序解析单个资产（相对 game/ 的 POSIX 路径）的覆写参数。
+
+        规则语义：**后匹配者覆盖先匹配者**，一条规则能把上游的 exclude
+        重新改回 False。exclude 列表（顶层 `exclude` / `[defaults]`）先
+        作为种子生效，规则可以再覆盖它。
+        """
         norm = rel.replace("\\", "/").lstrip("/")
-        out: dict = {"exclude": self.is_excluded(norm)}
+        out: dict = {
+            "exclude": any(fnmatch.fnmatch(norm, pat) for pat in self.exclude)
+        }
         for r in self.rules:
             if fnmatch.fnmatch(norm, r.pattern):
-                if r.exclude:
-                    out["exclude"] = True
+                out["exclude"] = bool(r.exclude)
                 if r.image_quality is not None:
                     out["image_quality"] = r.image_quality
                 if r.max_image_dim is not None:
@@ -245,18 +252,40 @@ class ProjectConfig:
 def load_project_config(path: str | Path) -> ProjectConfig:
     """加载工程根目录下的 renpyslim.toml（或显式指定配置文件）。"""
     p = Path(path)
-    cfg_file = p / "renpyslim.toml" if p.is_dir() else p
+    explicit = not p.is_dir()
+    cfg_file = p / "renpyslim.toml" if not explicit else p
     if not cfg_file.is_file():
+        if explicit:
+            # 用户点名的配置文件不存在 = 他的规则一条都没生效，这不能静默：
+            # 照常跑下去会得到“看起来按配置跑了、其实全是默认值”的结果。
+            raise ValueError(f"配置文件不存在：{cfg_file}")
+        # 工程目录里没有 renpyslim.toml 是正常情况（可选配置文件）
         return ProjectConfig()
-    raw = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+    try:
+        # utf-8-sig：Windows 记事本存 UTF-8 默认带 BOM，普通 utf-8 解码会
+        # 在第一个键上报 TOMLDecodeError，用户只会以为自己写错了语法。
+        text = cfg_file.read_text(encoding="utf-8-sig")
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{cfg_file.name} 语法错误：{exc}") from exc
     allowed_top = {"defaults", "exclude", "rules"}
     unknown = set(raw.keys()) - allowed_top
     if unknown:
         raise ValueError(f"renpyslim.toml 包含未知顶级配置节：{sorted(unknown)}")
+
+    # [[rules]] 内部同样收白名单：拼错的键（image_qualty=50）若被静默忽略，
+    # 用户会看到“规则明明写了却不生效”，而这比直接报错难查得多。
+    allowed_rule = {"pattern", "exclude", "image_quality", "max_image_dim",
+                    "audio_codec", "audio_bitrate_k", "audio_channels"}
     rules = []
     for item in raw.get("rules", []):
         if not isinstance(item, dict) or not item.get("pattern"):
             raise ValueError("renpyslim.toml 中每条 [[rules]] 必须包含非空 pattern 字段")
+        bad = set(item.keys()) - allowed_rule
+        if bad:
+            raise ValueError(
+                f"renpyslim.toml 的 [[rules]] 含未知字段：{sorted(bad)}，"
+                f"可用字段：{sorted(allowed_rule)}")
         rules.append(ProjectRule(
             pattern=str(item["pattern"]).replace("\\", "/"),
             exclude=bool(item.get("exclude", False)),

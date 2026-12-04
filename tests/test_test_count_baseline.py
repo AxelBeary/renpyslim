@@ -19,9 +19,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# 集中常量：基线收集数（2026-10-13 `pytest tests --collect-only -q` 实测，含本条）。
+# 集中常量：基线收集数（2026-12-05 `pytest tests --collect-only -q` 实测，含本条）。
 # 只许改这一处；文档里不要再写任何测试数量数字。
-TEST_COLLECT_BASELINE = 240
+# 2026-12-05 由 240 抬到 610：本次合入十个 PR 新增 11 个测试文件、
+# 另加 tests/test_merge_hardening.py，收集数到了 608。旧值 240 的
+# 上限（2.5×）正好是 600，于是"合理增长"被判成"漂移异常"——
+# 抬基数时记得同时看住上限是否还够用。
+TEST_COLLECT_BASELINE = 610
 
 
 def test_collected_count_in_flexible_range():

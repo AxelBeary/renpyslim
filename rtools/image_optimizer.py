@@ -155,8 +155,21 @@ def has_effective_alpha(im: "Image.Image") -> bool:
 
 
 def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
-                         exempt_gui: bool = True) -> dict:
-    """安全等比降采样（LANCZOS）：只缩不放，默认豁免 gui/ 与长宽比 >4:1 的雪碧图/卷轴图。"""
+                         exempt_gui: bool = True,
+                         quality: Optional[int] = None) -> dict:
+    """等比降采样（LANCZOS）：只缩不放，默认豁免 gui/、>4:1 雪碧图与多帧动画。
+
+    三条硬约束（都是“改坏游戏”级别的，别为了省体积放松）：
+
+    1. **多帧动画一律跳过。** 只看第一帧 resize 再存回去会把 APNG/动画 WebP
+       压成单帧——游戏照样启动，只是背景不动了，属于最难查的一类内伤。
+       逐帧重采样要连帧延时/loop 一起重建，风险远大于收益，所以直接跳过。
+    2. **不在 with 块里 os.replace。** Pillow 还持有源文件句柄时替换，
+       Windows 上稳定抛 PermissionError（WinError 5），动画/大图在
+       Windows 上会永远失败并被计一次 failed。先读完、出 with 再换。
+    3. **重编码要带上质量档**，否则 JPEG/WebP 会落到库默认质量（叠加一次
+       不可逆的有损），用户设的 image_quality_override 也等于没生效。
+    """
     if max_dim <= 0:
         return {"ok": False, "skipped": True, "reason": "disabled"}
     norm_rel = rel.replace("\\", "/").lstrip("/").lower()
@@ -164,35 +177,45 @@ def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
         return {"ok": False, "skipped": True, "reason": "gui_exempt"}
     p = Path(path)
     old_size = p.stat().st_size
-    with Image.open(p) as im:
-        w, h = im.size
-        long_edge = max(w, h)
-        short_edge = max(1, min(w, h))
-        if long_edge <= max_dim:
-            return {"ok": False, "skipped": True, "reason": "within_limit"}
-        if (long_edge / short_edge) > 4.0:
-            return {"ok": False, "skipped": True, "reason": "sprite_aspect_exempt"}
-        scale = max_dim / float(long_edge)
-        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-        resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
-        if resized.mode == "RGBA" and not has_effective_alpha(resized):
-            resized = resized.convert("RGB")
-        tmp = p.with_name(p.name + ".rtools_resize.tmp")
-        fmt = im.format or ("WEBP" if p.suffix.lower() == ".webp" else "PNG")
-        try:
-            resized.save(tmp, format=fmt)
-            new_size = tmp.stat().st_size
-            if new_size < old_size:
-                tmp.replace(p)
-                return {
-                    "ok": True,
-                    "old_size": old_size,
-                    "new_size": new_size,
-                    "old_dim": (w, h),
-                    "new_dim": (nw, nh),
-                }
-            tmp.unlink(missing_ok=True)
-            return {"ok": False, "skipped": True, "reason": "not_smaller"}
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+    tmp = p.with_name(p.name + ".rtools_resize.tmp")
+    try:
+        with Image.open(p) as im:
+            if getattr(im, "n_frames", 1) > 1:
+                return {"ok": False, "skipped": True, "reason": "animated"}
+            w, h = im.size
+            long_edge = max(w, h)
+            short_edge = max(1, min(w, h))
+            if long_edge <= max_dim:
+                return {"ok": False, "skipped": True, "reason": "within_limit"}
+            if (long_edge / short_edge) > 4.0:
+                return {"ok": False, "skipped": True, "reason": "sprite_aspect_exempt"}
+            scale = max_dim / float(long_edge)
+            nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+            resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
+            if resized.mode == "RGBA" and not has_effective_alpha(resized):
+                resized = resized.convert("RGB")
+            fmt = im.format or ("WEBP" if p.suffix.lower() == ".webp" else "PNG")
+            save_kw: dict = {}
+            if fmt in ("JPEG", "WEBP") and quality:
+                save_kw["quality"] = int(quality)
+            if fmt == "JPEG":
+                # 保持原 4:4:4 采样：默认 4:2:0 会让 CG 的彩边/细字发糊
+                save_kw["subsampling"] = 0
+            if fmt == "PNG":
+                save_kw["optimize"] = True
+            resized.save(tmp, format=fmt, **save_kw)
+        new_size = tmp.stat().st_size
+        if new_size < old_size:
+            tmp.replace(p)          # 源句柄已关闭，Windows 上不会再 WinError 5
+            return {
+                "ok": True,
+                "old_size": old_size,
+                "new_size": new_size,
+                "old_dim": (w, h),
+                "new_dim": (nw, nh),
+            }
+        tmp.unlink(missing_ok=True)
+        return {"ok": False, "skipped": True, "reason": "not_smaller"}
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise

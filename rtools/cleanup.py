@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import os
 import shutil
@@ -20,6 +21,8 @@ from .charset import lang_of_script_rel, read_rpyc_text, BASE_BUCKET
 from .models import AssetInfo, AssetKind
 from .utils import safe_join
 from .archives import _is_link_or_junction
+
+logger = logging.getLogger(__name__)
 
 # 任意位置都安全删除的文件（可再生或与发布无关）
 JUNK_FILES = {"errors.txt", "log.txt", "traceback.txt", "thumbs.db",
@@ -87,14 +90,53 @@ def _is_rtools_tmp(name: str) -> bool:
     return ".rtools." in name and ".tmp" in name
 
 
+def _warn_if_root_is_link(root: Path, who: str) -> None:
+    """root 自身是软链/junction 时记一条警告（不阻断，但绝不静默）。
+
+    os.walk 的 dirnames 过滤只管子树，管不到遍历起点：用户传进来的
+    工程根若本身就是个指向别处的 junction，下面的删除/写入就会落在
+    树外。用户“就是要处理这个目录”是合理意图，所以不拒绝，但要在
+    日志里说清实际动的是哪个真实路径。
+    """
+    try:
+        if _is_link_or_junction(root):
+            logger.warning("%s：目标目录本身是符号链接/junction，"
+                           "实际操作的是其真实路径 %s",
+                           who, os.path.realpath(root))
+    except OSError:
+        pass
+
+
 def clean_junk(root: str) -> dict:
     """删除目录树里的可再生垃圾，返回 {删除字节数, 删除项列表}。"""
     root_p = Path(root)
+    _warn_if_root_is_link(root_p, "清理垃圾")
     freed = 0
     removed: list[str] = []
 
     def dir_size(p: Path) -> int:
-        return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+        """统计待删目录的体积——必须与下面 os.walk 同一口径，不跟随链接。
+
+        旧版用 rglob("*")：目录里只要有一个指回上层的 junction/symlink，
+        统计就会穿进去（可能成环、路径过长直接抛 OSError），算出来的
+        freed_bytes 是虚的；异常还会被外层 except OSError 吞掉，变成
+        “junk 目录没删、也没告警”。体积统计是给用户看的收益数字，
+        不能比实际删掉的多。
+        """
+        total = 0
+        for dirpath, dirnames, filenames in os.walk(p, followlinks=False):
+            dp = Path(dirpath)
+            dirnames[:] = [d for d in dirnames
+                           if not _is_link_or_junction(dp / d)]
+            for fn in filenames:
+                fp = dp / fn
+                try:
+                    if _is_link_or_junction(fp):
+                        continue
+                    total += fp.stat().st_size
+                except OSError:
+                    continue
+        return total
 
     # 目录垃圾：限已知安全位置且跳过符号链接/Windows Junction
     for rel in _SAFE_JUNK_DIR_RELS:

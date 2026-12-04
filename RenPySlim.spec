@@ -7,6 +7,12 @@ IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 
 hiddenimports = [
+    # main.py 在函数体内 `from cli import main as cli_main` 分流无头 CLI，
+    # cli.py 再静态 import pipeline/packager。这三项从 v0.17 起就显式列在
+    # 这里，防的是静态分析漏掉后 exe 里 import 失败——重构 spec 时别删。
+    "cli",
+    "rtools.pipeline",
+    "rtools.packager",
     "uvicorn.logging",
     "uvicorn.loops",
     "uvicorn.loops.auto",
@@ -28,6 +34,10 @@ elif IS_MAC:
 
 datas = [
     ("web/static", "web/static"),
+    # assets 必须随包打进去：main.py::_make_icon_image() 在运行时读
+    # <_MEIPASS>/assets/icon.png 当托盘图标，丢了会静默回落到画出来的
+    # 占位方块（不报错，只在托盘上一眼看出“这不是小狗图”）。
+    ("assets", "assets"),
     ("rtools/vendor", "rtools/vendor"),
 ]
 
