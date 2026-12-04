@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
-import random
+import secrets
 import shutil
 import string
 import tempfile
@@ -198,7 +198,7 @@ def _find_java() -> Optional[str]:
 
 
 # 回退 .bat 时密码里出现这些字符会被 cmd.exe 解释（拆参/注入）
-_CMD_DANGEROUS = set('"%&|<>^')
+_CMD_DANGEROUS = set('"%&|<>^!\r\n();')
 
 
 def _apksigner_cmd(signer: str) -> list:
@@ -260,17 +260,19 @@ def generate_keystore(dest_dir: str, password: Optional[str] = None,
     if not kt:
         raise ApkError("未找到 keytool（生成钥匙需要 JDK）。请先安装 JDK。")
     password = password or "".join(
-        random.choices(string.ascii_letters + string.digits, k=14))
+        secrets.choice(string.ascii_letters + string.digits) for _ in range(18))
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
     ks = dest / "renpyslim.keystore"
     if ks.exists():
-        ks = dest / f"renpyslim-{int(__import__('time').time())}.keystore"
+        ks = dest / f"renpyslim-{int(__import__('time').time())}-{secrets.token_hex(3)}.keystore"
+    kt_env = os.environ.copy()
+    kt_env["RENPYSLIM_KS_PASS"] = password
     cmd = [kt, "-genkeypair", "-keystore", str(ks), "-alias", alias,
            "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
-           "-storepass", password, "-keypass", password,
+           "-storepass:env", "RENPYSLIM_KS_PASS", "-keypass:env", "RENPYSLIM_KS_PASS",
            "-dname", "CN=RenPySlim, O=RenPySlim"]
-    proc = run_quiet(cmd, capture_output=True, timeout=120)
+    proc = run_quiet(cmd, capture_output=True, timeout=120, env=kt_env)
     if proc.returncode != 0 or not ks.exists():
         err = proc.stderr.decode("utf-8", "replace")[-300:]
         raise ApkError(f"生成钥匙失败：{err}")
@@ -766,27 +768,31 @@ def slim_apk(apk_path: str, preset_name: str,
             # apksigner(Java) 对含乱码/生僻字符的输出路径会报 Bad pathname，
             # 先签到纯英文临时路径再落位，稳
             signer_cmd = _apksigner_cmd(apksigner)
-            via_bat = signer_cmd[0] == apksigner
-            secret = (use_pass or "") + (key_pass or "")
-            if via_bat and any(c in _CMD_DANGEROUS for c in secret):
-                # 审核修复（中-14）：回退 .bat 且密码含 cmd 特殊字符，
-                # 有拆参/注入风险，拒签并给出人话指引
+            via_bat = (os.name == "nt") and (signer_cmd[0] == apksigner)
+            tmp_signed = work / "slim-signed.apk"
+            bat_args = "".join(
+                str(x or "") for x in (use_pass, key_pass, use_alias, use_ks, aligned, tmp_signed)
+            )
+            if via_bat and any(c in _CMD_DANGEROUS for c in bat_args):
+                # 审核修复：回退 .bat 且任一参数含 cmd 特殊字符，拒签并给指引
                 warnings.append(
-                    "密码含有签名工具无法安全处理的特殊字符，已跳过签名。"
+                    "签名参数或路径含有 cmd.exe 无法安全处理的特殊字符，已跳过签名。"
                     "安装 JDK（java 命令可用）后会自动改用安全通道，"
-                    "或换一个不含特殊字符的密码重跑。")
+                    "或更换路径/密码重跑。")
             else:
-                tmp_signed = work / "slim-signed.apk"
+                sign_env = os.environ.copy()
+                sign_env["RENPYSLIM_KS_PASS"] = use_pass or ""
                 cmd = [*signer_cmd, "sign", "--ks", use_ks,
-                       "--ks-pass", f"pass:{use_pass}"]
+                       "--ks-pass", "env:RENPYSLIM_KS_PASS"]
                 if use_alias:
                     cmd += ["--ks-key-alias", use_alias]
                 if key_pass:
-                    cmd += ["--key-pass", f"pass:{key_pass}"]
+                    sign_env["RENPYSLIM_KEY_PASS"] = key_pass
+                    cmd += ["--key-pass", "env:RENPYSLIM_KEY_PASS"]
                 cmd += ["--out", str(tmp_signed), str(aligned)]
                 try:
                     # 审核修复（中-15）：超时/异常捕获，不再让整个瘦身失败
-                    proc = run_quiet(cmd, capture_output=True, timeout=600)
+                    proc = run_quiet(cmd, capture_output=True, timeout=600, env=sign_env)
                 except Exception as e:
                     proc = None
                     warnings.append(f"签名工具调用异常（{e}），产出未签名的包。")

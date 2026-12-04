@@ -14,9 +14,11 @@ rtools/vendor/unrpyc/；署名见 THIRD_PARTY_NOTICES.md）。
 from __future__ import annotations
 
 import sys
+import os
 from pathlib import Path
 
 from .models import SKIP_DIRS
+from .archives import _is_link_or_junction
 
 
 # vendored unrpyc 要求 unrpyc.py 与 decompiler/ 包在同一个
@@ -56,7 +58,15 @@ def decompile_scripts(root: str, progress=None,
     unrpyc = _import_unrpyc()
     root_p = Path(root)
     files = []
-    for p in sorted(root_p.rglob("*")):
+    candidates = []
+    for dirpath, dirnames, filenames in os.walk(root_p, followlinks=False):
+        dp = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if not _is_link_or_junction(dp / d))
+        for fn in sorted(filenames):
+            fp = dp / fn
+            if not _is_link_or_junction(fp):
+                candidates.append(fp)
+    for p in candidates:
         # 跳过 saves/cache 等目录：其中的 rpyc 是运行残留，不是游戏脚本；
         # 反编译它们会污染目录且干扰引用分析（SKIP_DIRS 见 models）。
         # 收口修复：必须用相对 root 的路径比对——p 是绝对路径，

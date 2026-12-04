@@ -16,20 +16,26 @@ def fmt_size(size: Optional[int]) -> str:
 
 
 def safe_join(base: Path, member: str) -> Optional[Path]:
-    """把压缩包/封包里的条目名安全地拼到 base 下（防 zip-slip）。
+    """把压缩包/封包里的条目名安全地拼到 base 下（防 zip-slip / NUL / 盘符 / 软链逃逸）。
 
-    条目名来自不可信输入：含 .. 、绝对路径或反斜杠穿越的
+    条目名来自不可信输入：含 NUL、..、绝对路径、盘符或反斜杠穿越的
     一律拒绝（返回 None），由调用方跳过并告警。
     """
+    if not member or "\x00" in member:
+        return None
     norm = member.replace("\\", "/")
+    if norm.startswith("/"):
+        return None
     parts = [seg for seg in norm.split("/") if seg and seg != "."]
     # .. 穿越、盘符（C: 之类，合法文件名里不会出现冒号）一律拒绝
     if not parts or any(seg == ".." or ":" in seg for seg in parts):
         return None
+    base_res = base.resolve()
     out = base.joinpath(*parts)
     try:
         out.relative_to(base)
-    except ValueError:
+        out.resolve().relative_to(base_res)
+    except (ValueError, OSError):
         return None
     return out
 

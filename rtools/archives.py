@@ -222,8 +222,14 @@ def extract_archive(src: str, dest_dir: str,
                             return (normalized.casefold() if os.name == "nt"
                                     else normalized)
                         seen: dict[str, str] = {}
+                        dest_real = os.path.realpath(dest_p)
                         for info in infos:
                             _repair_zip_name(info)
+                            if _member_output_path(dest_real, info.filename) is None:
+                                logger.warning(
+                                    "压缩包路径穿越/非法条目，已跳过：'%s'",
+                                    info.filename)
+                                continue
                             norm = _norm(info.filename)
                             first = seen.get(norm)
                             if first is None:
@@ -262,6 +268,14 @@ def extract_archive(src: str, dest_dir: str,
                 with py7zr.SevenZipFile(src, mode="r", password=password) as z7:
                     if z7.needs_password() and not password:
                         raise ArchiveError("这个 7z 压缩包有密码，请在高级选项里填写密码后重试。")
+                    dest_real = os.path.realpath(dest_p)
+                    for finfo in z7.list():
+                        if getattr(finfo, "is_symlink", False):
+                            raise ArchiveError(
+                                f"7z 压缩包包含不安全的符号链接条目：{finfo.filename}")
+                        if _member_output_path(dest_real, finfo.filename) is None:
+                            raise ArchiveError(
+                                f"7z 压缩包包含越界路径条目：{finfo.filename}")
                     z7.extractall(dest_p)
             except py7zr.PasswordRequired as exc:
                 raise ArchiveError("这个 7z 压缩包有密码，请在高级选项里填写密码后重试。") from exc
@@ -278,9 +292,26 @@ def extract_archive(src: str, dest_dir: str,
                     "RAR 格式不开源，需要电脑上安装免费的 7-Zip 才能解压。"
                     "下载地址：https://www.7-zip.org/（装完重新拖入即可；"
                     "也可以先用别的工具解压成文件夹，再选文件夹处理）。")
-            cmd = [exe7z, "x", "-y", f"-o{dest_p}", str(src_p)]
+            # 解压前先用 7z l -slt -- 预检条目路径与符号链接，并用 -- 防止文件名参数注入
+            list_cmd = [exe7z, "l", "-slt", "-ba"]
+            if password:
+                list_cmd.append(f"-p{password}")
+            list_cmd.extend(["--", str(src_p)])
+            lproc = run_quiet(list_cmd, capture_output=True, timeout=300)
+            if lproc.returncode == 0:
+                dest_real = os.path.realpath(dest_p)
+                cur_path = ""
+                for line in lproc.stdout.decode("utf-8", "replace").splitlines():
+                    if line.startswith("Path = "):
+                        cur_path = line[7:].strip()
+                        if cur_path and _member_output_path(dest_real, cur_path) is None:
+                            raise ArchiveError(f"RAR 压缩包包含越界路径条目：{cur_path}")
+                    elif line.startswith("Symbolic Link = ") and line[16:].strip():
+                        raise ArchiveError(f"RAR 压缩包包含不安全的符号链接条目：{cur_path}")
+            cmd = [exe7z, "x", "-y", "-snl-", f"-o{dest_p}"]
             if password:
                 cmd.insert(2, f"-p{password}")
+            cmd.extend(["--", str(src_p)])
             proc = run_quiet(cmd, capture_output=True, timeout=7200)
             if proc.returncode != 0:
                 err = proc.stderr.decode("utf-8", "replace")[-500:]
@@ -417,7 +448,7 @@ def _is_link_or_junction(entry: os.DirEntry) -> bool:
     S_ISLNK 覆盖普通符号链接；Windows 专属再查
     FILE_ATTRIBUTE_REPARSE_POINT 覆盖 junction（需 hasattr 平台判断）。
     """
-    st = os.lstat(entry.path)
+    st = os.lstat(entry.path if hasattr(entry, 'path') else entry)
     if stat.S_ISLNK(st.st_mode):
         return True
     if hasattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT"):

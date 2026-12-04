@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import os
 import shutil
 import threading
 from collections import OrderedDict
@@ -17,6 +18,8 @@ from pathlib import Path
 
 from .charset import lang_of_script_rel, read_rpyc_text, BASE_BUCKET
 from .models import AssetInfo, AssetKind
+from .utils import safe_join
+from .archives import _is_link_or_junction
 
 # 任意位置都安全删除的文件（可再生或与发布无关）
 JUNK_FILES = {"errors.txt", "log.txt", "traceback.txt", "thumbs.db",
@@ -93,10 +96,10 @@ def clean_junk(root: str) -> dict:
     def dir_size(p: Path) -> int:
         return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
 
-    # 目录垃圾：限已知安全位置（审核修复 中-8）
+    # 目录垃圾：限已知安全位置且跳过符号链接/Windows Junction
     for rel in _SAFE_JUNK_DIR_RELS:
         p = root_p / rel
-        if not p.is_dir():
+        if not p.is_dir() or _is_link_or_junction(p):
             continue
         try:
             freed += dir_size(p)
@@ -105,17 +108,23 @@ def clean_junk(root: str) -> dict:
         except OSError:
             continue
 
-    # 文件垃圾：任意位置可删（errors.txt 等属 by-design）
-    for p in sorted(root_p.rglob("*"), reverse=True):
-        try:
-            if p.is_file() and (p.name.lower() in JUNK_FILES
-                                  or p.suffix.lower() in JUNK_EXTS
-                                  or _is_rtools_tmp(p.name)):
-                freed += p.stat().st_size
-                p.unlink()
-                removed.append(p.relative_to(root_p).as_posix())
-        except OSError:
-            continue
+    # 文件垃圾：跳过任何符号链接/Junction 及其子路径，防止目录外删除
+    for dirpath, dirnames, filenames in os.walk(root_p, followlinks=False):
+        dp = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not _is_link_or_junction(dp / d)]
+        for fn in filenames:
+            p = dp / fn
+            try:
+                if _is_link_or_junction(p):
+                    continue
+                if p.is_file() and (p.name.lower() in JUNK_FILES
+                                      or p.suffix.lower() in JUNK_EXTS
+                                      or _is_rtools_tmp(p.name)):
+                    freed += p.stat().st_size
+                    p.unlink()
+                    removed.append(p.relative_to(root_p).as_posix())
+            except OSError:
+                continue
     return {"freed_bytes": freed, "removed": removed}
 
 
@@ -246,10 +255,10 @@ def quarantine_files(root: str, rels: list[str]) -> list[str]:
     qdir = root_p / "_rtools_quarantine"
     moved = []
     for rel in rels:
-        src = root_p / rel
-        if not src.exists():
+        src = safe_join(root_p, rel)
+        dst = safe_join(qdir, rel)
+        if src is None or dst is None or not src.exists() or _is_link_or_junction(src):
             continue
-        dst = qdir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
             src.rename(dst)

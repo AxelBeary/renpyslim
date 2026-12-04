@@ -51,9 +51,14 @@ _ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
 @app.middleware("http")
 async def guard_local_only(request: Request, call_next):
     host = request.headers.get("host", "").split(":")[0].lower()
-    if host and host not in _ALLOWED_HOSTS:
+    if host not in _ALLOWED_HOSTS:
         return JSONResponse({"ok": False, "error": "非本机请求，已拒绝"},
                             status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        sfs = (request.headers.get("sec-fetch-site") or "").lower()
+        if sfs == "cross-site":
+            return JSONResponse({"ok": False, "error": "跨站写请求，已拒绝"},
+                                status_code=403)
     # Origin 头只要存在就必须能解析出本机主机名：空串、"null"、
     # 非法值一律拒绝（旧版解析不出主机就放行，可被绕过）。
     # 不全局强制 Origin：普通本机 GET（地址栏导航、资源请求）可以没有它；
@@ -1264,7 +1269,9 @@ def api_slimapk(req: SlimApkReq):
                           progress=progress)
         r = dict(r)
         if r.get("keystore"):
-            r["keystore"] = dict(r["keystore"])   # 保证可 JSON 序列化
+            ks_safe = dict(r["keystore"])
+            ks_safe.pop("password", None)  # 密码已写入 0600 备忘文件，不经由无鉴权 API 暴露
+            r["keystore"] = ks_safe
         return r
 
     _dispatch_job(job_id, task)

@@ -34,15 +34,26 @@ def check_update(timeout: float = 6.0) -> Optional[dict]:
     try:
         req = urllib.request.Request(API_URL, headers={"User-Agent": "RenPySlim"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            raw = resp.read(256 * 1024)
+        data = json.loads(raw.decode("utf-8"))
         latest = str(data.get("tag_name", ""))
         if not latest:
             return None
+        from urllib.parse import urlparse
+        cand_url = str(data.get("html_url") or "")
+        parsed = urlparse(cand_url)
+        safe_url = (
+            cand_url
+            if parsed.scheme == "https"
+            and (parsed.hostname or "").lower() == "github.com"
+            and parsed.path.startswith(f"/{REPO}/")
+            else RELEASE_PAGE
+        )
         return {
             "update_available": _norm(latest) > _norm(__version__),
             "latest": latest,
             "current": __version__,
-            "url": data.get("html_url") or RELEASE_PAGE,
+            "url": safe_url,
         }
     except Exception:
         return None
