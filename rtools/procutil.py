@@ -305,3 +305,15 @@ def kill_children(scope=_ALL_SCOPES) -> None:
                  if scope is _ALL_SCOPES or owner == scope]
     for proc in procs:
         _kill_tree(proc)
+
+
+def decode_output(data: bytes) -> str:
+    """安全解码子进程输出：优先 UTF-8，失败回退系统本地编码（兼容中文 Windows GBK）。"""
+    import locale
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        enc = locale.getpreferredencoding(False) or "utf-8"
+        return data.decode(enc, errors="replace")

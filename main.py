@@ -205,8 +205,31 @@ def _make_icon_image():
     return img
 
 
+def _has_gui_session() -> bool:
+    """判断当前是否有可用的图形会话（无头 Linux 容器/SSH 返回 False）。"""
+    if sys.platform in ("win32", "darwin"):
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _open_browser_when_ready(host: str, port: int, url: str, timeout: float = 10.0) -> None:
+    """轮询等待本地端口就绪后再打开浏览器，避免冷启动慢时首屏连接被拒。"""
+    import socket
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.3):
+                webbrowser.open(url)
+                return
+        except OSError:
+            time.sleep(0.15)
+
+
 def _start_tray(url: str):
-    """启动托盘图标（失败不影响主功能，静默跳过）。"""
+    """启动托盘图标（失败或无图形会话时静默跳过）。"""
+    if os.environ.get("RENPYSLIM_NO_TRAY") == "1" or not _has_gui_session():
+        return None
     try:
         import pystray
     except Exception:
@@ -241,8 +264,9 @@ def main() -> None:
     if kind == "bad":
         _attach_parent_console()
         print(f"未知选项：{argv[0]}", file=sys.stderr)
-        print("用法：RenPySlim.exe [工程目录|压缩包]    或    "
-              "RenPySlim.exe --version / --help / <子命令>", file=sys.stderr)
+        prog = Path(sys.argv[0]).name or "renpyslim"
+        print(f"用法：{prog} [工程目录|压缩包]    或    "
+              f"{prog} --version / --help / <子命令>", file=sys.stderr)
         sys.exit(BAD_OPTION_EXIT)
 
     # 只有确认要用界面了才做依赖自检：--version 之类不依赖第三方包，
@@ -267,8 +291,12 @@ def main() -> None:
     if path_arg:
         url += "?open=" + urllib.parse.quote(path_arg, safe="")
 
-    # 延迟 1 秒等服务器就绪后再开浏览器
-    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    if os.environ.get("RENPYSLIM_NO_BROWSER") != "1" and _has_gui_session():
+        threading.Thread(
+            target=_open_browser_when_ready, args=(HOST, port, url), daemon=True
+        ).start()
+    else:
+        print(f"RenPySlim 本地服务已启动：{url}", flush=True)
     _start_tray(f"http://{HOST}:{port}/")
 
     import uvicorn

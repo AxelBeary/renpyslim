@@ -114,18 +114,24 @@ def _set_unix_mode(path: str, mode: Optional[int], is_dir: bool) -> None:
         # 只还原普通读写执行位，绝不还原 setuid/setgid/sticky：
         # 不可信包不能往用户目录里写 setuid 文件；3.12 的 data_filter
         # 也只保留 0o755，两个版本口径必须一致。
-        os.chmod(path, stat.S_IMODE(mode) & 0o755)
+        os.chmod(path, (stat.S_IMODE(mode) & 0o755) | 0o600)
     except OSError:
         pass
 
 
 def find_7zip() -> Optional[str]:
-    """找本机 7-Zip（用于解 RAR）。"""
-    exe = shutil.which("7z")
-    if exe:
-        return exe
-    for guess in (r"C:\Program Files\7-Zip\7z.exe",
-                  r"C:\Program Files (x86)\7-Zip\7z.exe"):
+    """找本机 7-Zip（用于解 RAR），兼容 Linux/macOS 的 7zz 与 Windows 7z。"""
+    for name in ("7zz", "7zzs", "7z"):
+        exe = shutil.which(name)
+        if exe:
+            return exe
+    for guess in (
+        r"C:\Program Files\7-Zip\7z.exe",
+        r"C:\Program Files (x86)\7-Zip\7z.exe",
+        "/opt/homebrew/bin/7zz",
+        "/usr/local/bin/7zz",
+        "/usr/bin/7z",
+    ):
         if Path(guess).exists():
             return guess
     return None

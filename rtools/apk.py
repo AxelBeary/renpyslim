@@ -131,7 +131,9 @@ def find_build_tools(sdk: str) -> tuple[Optional[str], Optional[str]]:
             return False
         if os.name == "nt":
             return True     # Windows 上 .exe/.bat 由系统按后缀执行
-        # POSIX：.exe/.bat 即使有执行位也跑不起来，只认真正可执行的文件
+        # POSIX（含 WSL 挂载盘）：.exe/.bat 即使有 0777 也跑不起来，显式拒绝
+        if path.suffix.lower() in (".exe", ".bat", ".cmd"):
+            return False
         return os.access(str(path), os.X_OK)
 
     # build-tools 的产物名按宿主平台不同：Windows 是 zipalign.exe +

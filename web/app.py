@@ -964,6 +964,27 @@ def _browse_release(token: int) -> None:
 
 def _browse_open_dialog(kind: str) -> str:
     """弹原生选择框并返回选中路径（取消为空串）。独立成函数便于回归测试替换。"""
+    import subprocess
+    if sys.platform.startswith("linux"):
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise OSError("当前为无图形界面环境，请直接粘贴路径")
+        if shutil.which("zenity"):
+            cmd = ["zenity", "--file-selection"]
+            if kind == "dir":
+                cmd.append("--directory")
+            elif kind == "font":
+                cmd += ["--file-filter=字体 | *.ttf *.otf *.ttc *.otc"]
+            elif kind == "apk":
+                cmd += ["--file-filter=APK | *.apk"]
+            else:
+                cmd += ["--file-filter=压缩包 | *.zip *.7z *.rar *.tar *.tar.bz2 *.tbz2 *.tar.gz *.tgz *.tar.xz"]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            return res.stdout.strip() if res.returncode == 0 else ""
+        if shutil.which("kdialog"):
+            cmd = ["kdialog", "--getexistingdirectory" if kind == "dir" else "--getopenfilename", str(Path.home())]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            return res.stdout.strip() if res.returncode == 0 else ""
+
     import tkinter as tk
     from tkinter import filedialog
     root = tk.Tk()
@@ -985,7 +1006,7 @@ def _browse_open_dialog(kind: str) -> str:
         else:
             p = filedialog.askopenfilename(
                 title="选择压缩包或成品文件",
-                filetypes=[("压缩包", "*.zip *.7z *.rar"),
+                filetypes=[("压缩包", "*.zip *.7z *.rar *.tar *.tar.bz2 *.tbz2 *.tar.gz *.tgz *.tar.xz"),
                            ("所有文件", "*.*")])
     finally:
         root.destroy()
@@ -1024,9 +1045,9 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
     # 各桌面环境的文件管理器；命中第一个存在的就用它打开目录。
     candidates = []
     if "gnome" in desktop or "unity" in desktop:
-        candidates.append(["nautilus", str(folder)])
+        candidates.append(["nautilus", "--select", str(target)] if select else ["nautilus", str(folder)])
     if "kde" in desktop:
-        candidates.append(["dolphin", str(folder)])
+        candidates.append(["dolphin", "--select", str(target)] if select else ["dolphin", str(folder)])
     if "xfce" in desktop:
         candidates.append(["thunar", str(folder)])
     candidates += [["xdg-open", str(folder)], ["gio", "open", str(folder)]]
@@ -1036,10 +1057,15 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
         if not shutil.which(cmd[0]):
             continue
         try:
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=20)
+            subprocess.Popen(
+                cmd,
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             return
-        except (OSError, subprocess.SubprocessError) as exc:
+        except OSError as exc:
             last_error = exc
             continue
     raise OSError(f"没有可用的文件管理器：{last_error}")

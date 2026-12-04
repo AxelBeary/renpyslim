@@ -35,3 +35,5 @@
 # 注意：不要给 rtools/vendor/** 写 "-text"。它的语义是"当二进制存原始字节"，
 # 会把工作区的 CRLF 原样写进 blob，反而制造全量 diff。vendor 的 blob 本来就是
 # LF，走默认的 text=auto 即可（升级时整包替换也不会产生噪音）。
+*.py text eol=lf
+*.bat text eol=crlf

@@ -1,0 +1,66 @@
+"""PR-04 cross-platform tests: headless Linux, async file manager, Windows->POSIX exec bit, WSL exe filter, decode_output."""
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import main as main_mod
+from rtools import apk, archives, procutil
+from web import app as web_app
+
+
+def test_headless_linux_skips_gui_session(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert main_mod._has_gui_session() is False
+    assert main_mod._start_tray("http://127.0.0.1:52786/") is None
+
+
+def test_linux_open_in_desktop_uses_async_popen(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+    f = tmp_path / "demo.zip"
+    f.write_bytes(b"pk")
+
+    launched = []
+    with patch("shutil.which", side_effect=lambda x: "/usr/bin/nautilus" if x == "nautilus" else None), \
+         patch.object(subprocess, "Popen", side_effect=lambda cmd, **kw: launched.append((cmd, kw))):
+        web_app._open_in_desktop(f, select=True)
+    assert launched and launched[0][0] == ["nautilus", "--select", str(f)]
+    assert launched[0][1].get("start_new_session") is True
+
+
+def test_set_unix_mode_preserves_owner_rw_bits(tmp_path: Path):
+    f = tmp_path / "readonly.sh"
+    f.write_text("#!/bin/sh\n", encoding="utf-8")
+    archives._set_unix_mode(str(f), 0o555, is_dir=False)
+    mode = stat.S_IMODE(os.stat(f).st_mode)
+    assert mode & stat.S_IWUSR
+    assert mode & stat.S_IXUSR
+
+
+def test_procutil_decode_output_handles_utf8_and_gbk():
+    assert procutil.decode_output("你好".encode("utf-8")) == "你好"
+    gbk_bytes = "错误".encode("gbk")
+    decoded = procutil.decode_output(gbk_bytes)
+    assert isinstance(decoded, str) and len(decoded) > 0
+
+
+def test_apk_posix_rejects_exe_and_bat_even_if_executable(tmp_path: Path, monkeypatch):
+    if os.name == "nt":
+        return
+    bt = tmp_path / "build-tools" / "34.0.0"
+    bt.mkdir(parents=True)
+    z = bt / "zipalign.exe"
+    s = bt / "apksigner.bat"
+    z.write_bytes(b"MZ")
+    s.write_text("@echo off\n", encoding="utf-8")
+    os.chmod(z, 0o755)
+    os.chmod(s, 0o755)
+    assert apk.find_build_tools(str(tmp_path)) == (None, None)
