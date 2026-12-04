@@ -98,6 +98,8 @@ def _local_path(raw: Optional[str], *, must_exist: bool,
     - POSIX：根 = "/"；realpath 已折叠 ".."，校验收敛到同一个根之下即可。
     """
     text = (raw or "").strip()
+    if len(text) >= 2 and ((text[0] == '"' and text[-1] == '"') or (text[0] == "'" and text[-1] == "'")):
+        text = text[1:-1].strip()
     if not text:
         return None, "路径为空"
     if "\x00" in text:
@@ -589,9 +591,29 @@ class SlimApkReq(BaseModel):
 @app.get("/api/env")
 def api_env():
     import rtools
+    env_info = dict(packager.check_environment())
+    env_info["sevenzip"] = bool(archives.find_7zip())
     return {"ok": True, "version": rtools.__version__,
-            "environment": packager.check_environment(),
+            "environment": env_info,
             "presets": {k: v.label for k, v in PRESETS.items()}}
+
+
+class ProbeReq(BaseModel):
+    path: str
+
+
+@app.post("/api/probe")
+def api_probe(req: ProbeReq):
+    """轻量只读探测路径类型（工程/成品/压缩包/APK），供前端智能引导。"""
+    p, err = _local_path(req.path, must_exist=True)
+    if err:
+        return JSONResponse({"ok": False, "error": err})
+    if p.suffix.lower() == ".apk":
+        return {"ok": True, "kind": "apk", "name": p.name}
+    if archives.is_archive(str(p)):
+        return {"ok": True, "kind": "archive", "name": p.name}
+    mode = _detect_mode(p)
+    return {"ok": True, "kind": mode, "name": p.name}
 
 
 # 工程/成品判定与 CLI、analysis 共用同一份实现：这是第三个曾经各写一份的

@@ -307,3 +307,11 @@ summary:focus-visible, [tabindex]:focus-visible {
   outline-offset: 2px;
 }
 #main-content:focus { outline: none; }
+
+/* PR-09: Progressive disclosure & pure-CSS savings breakdown bar */
+.bar-stack { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--border, #e2e8f0); margin: 10px 0; }
+.bar-seg-img { background: var(--accent, #d97706); }
+.bar-seg-aud { background: var(--ok, #16a34a); }
+.bar-seg-vid { background: #2563eb; }
+.bar-seg-fnt { background: #7c3aed; }
+body.ui-simple .expert-only { display: none !important; }

@@ -1443,3 +1443,33 @@ document.getElementById("queuelist").addEventListener("click", async e => {
 refreshQueue();
 setInterval(refreshQueue, 2000);
 tryResumeJob();
+
+/* ===================== PR-09 渐进式披露（极简/专家切换）与控件联动 ===================== */
+function applyUiMode(mode) {
+  const m = mode === "expert" ? "expert" : "simple";
+  try { localStorage.setItem("rps-ui-mode", m); } catch (_) {}
+  document.body.classList.toggle("ui-simple", m === "simple");
+  const btn = document.getElementById("uimodetog");
+  if (btn) btn.textContent = m === "expert" ? "专家模式" : "极简模式";
+  document.querySelectorAll("#optcard details").forEach(el => { el.open = (m === "expert"); });
+}
+function toggleUiMode() {
+  const cur = document.body.classList.contains("ui-simple") ? "simple" : "expert";
+  applyUiMode(cur === "simple" ? "expert" : "simple");
+}
+(function initProgressiveUI() {
+  let saved = "simple";
+  try { saved = localStorage.getItem("rps-ui-mode") || "simple"; } catch (_) {}
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => applyUiMode(saved));
+  } else {
+    applyUiMode(saved);
+  }
+  const vcb = document.getElementById("opt_videos");
+  const av1 = document.getElementById("opt_av1");
+  if (vcb && av1) {
+    const sync = () => { av1.disabled = !vcb.checked; if (!vcb.checked) av1.checked = false; };
+    vcb.addEventListener("change", sync);
+    sync();
+  }
+})();
