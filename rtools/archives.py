@@ -436,17 +436,20 @@ def _zip_write_file(zf: zipfile.ZipFile, filepath: str, arcname: Path) -> None:
     info = zipfile.ZipInfo.from_file(filepath, arcname)
     info.create_system = 3                  # 3 = Unix：权限位只在这套里有意义
     info.external_attr = _member_write_mode(os.stat(filepath)) << 16
-    info.compress_type = zf.compression
-    # 压缩等级的属性名 3.12 是私有的 _compresslevel、3.13 改成公开的
-    # compress_level，按特性嗅探两个版本都给同一档（沿用 _extract_tar
-    # 判断 data_filter 的写法）。不设的话会回落 zlib 默认级，与
-    # create_zip 文档写明的 9 级不符。
-    if hasattr(info, "compress_level"):
-        info.compress_level = zf.compresslevel
-    else:                                   # Python 3.12 及更早
-        info._compresslevel = zf.compresslevel
+    _PRECOMPRESSED_EXTS = {
+        ".webp", ".avif", ".jpg", ".jpeg", ".png", ".ogg", ".opus",
+        ".mp3", ".mp4", ".webm", ".mkv", ".m4a", ".rpa", ".zip", ".7z", ".woff2",
+    }
+    if Path(filepath).suffix.lower() in _PRECOMPRESSED_EXTS:
+        info.compress_type = zipfile.ZIP_STORED
+    else:
+        info.compress_type = zf.compression
+        if hasattr(info, "compress_level"):
+            info.compress_level = zf.compresslevel
+        else:
+            info._compresslevel = zf.compresslevel
     with open(filepath, "rb") as fsrc, zf.open(info, "w") as fdst:
-        shutil.copyfileobj(fsrc, fdst, 1024 * 8)
+        shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
 
 def _is_link_or_junction(entry: os.DirEntry) -> bool:
     """判断目录项是否为符号链接 / junction（一律不跟随）。

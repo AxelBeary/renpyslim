@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import pickle
 import zlib
 from pathlib import Path
@@ -204,31 +205,73 @@ class RpaArchive:
         except Exception:
             pass
 
+    def __enter__(self) -> "RpaArchive":
+        return self
+
+    def __exit__(self, *args) -> None:
+        self.close()
+
 
 class RpaWriter:
     """重建一个 RPA-3.0 封包，逐步骤对齐官方 archiver.rpy：
     开头写占位头部 -> 逐文件写入 -> 末尾写索引 -> 回头覆写真实头部。
     """
 
-    def __init__(self, path: str, key: int | None = None):
+    def __init__(self, path: str, key: int | None = None, *, dedup: bool = True):
         self.path = path
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.key = key if key is not None else OFFICIAL_KEY
+        self._dedup = dedup
         self._f = open(path, "wb")
         self._f.write(HEADER_PLACEHOLDER)
         self._entries: Dict[str, Entry] = {}
+        self._blob_index: Dict[tuple[int, str], tuple[int, int]] = {}
+        self.dedup_saved_bytes: int = 0
 
     def add(self, name: str, data: bytes) -> None:
         name = name.replace("\\", "/")
+        size = len(data)
+        if self._dedup and size > 0:
+            digest = hashlib.sha256(data).hexdigest()
+            hit = self._blob_index.get((size, digest))
+            if hit is not None:
+                off_hit, len_hit = hit
+                self._entries[name] = [(off_hit ^ self.key, len_hit ^ self.key, b"")]
+                self.dedup_saved_bytes += size
+                return
         # 官方在每个文件前写一段填充，这里保持一致，提高互操作性
         self._f.write(b"Made with Ren'Py.")
         offset = self._f.tell()
         self._f.write(data)
+        if self._dedup and size > 0:
+            self._blob_index[(size, digest)] = (offset, size)
         # 官方现行格式：偏移、长度都异或，前缀为空
-        self._entries[name] = [(offset ^ self.key, len(data) ^ self.key, b"")]
+        self._entries[name] = [(offset ^ self.key, size ^ self.key, b"")]
 
     def add_file(self, name: str, src: str) -> None:
-        self.add(name, Path(src).read_bytes())
+        name = name.replace("\\", "/")
+        p = Path(src)
+        size = p.stat().st_size
+        if self._dedup and size > 0:
+            h = hashlib.sha256()
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+            digest = h.hexdigest()
+            hit = self._blob_index.get((size, digest))
+            if hit is not None:
+                off_hit, len_hit = hit
+                self._entries[name] = [(off_hit ^ self.key, len_hit ^ self.key, b"")]
+                self.dedup_saved_bytes += size
+                return
+        self._f.write(b"Made with Ren'Py.")
+        offset = self._f.tell()
+        with open(p, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                self._f.write(chunk)
+        if self._dedup and size > 0:
+            self._blob_index[(size, digest)] = (offset, size)
+        self._entries[name] = [(offset ^ self.key, size ^ self.key, b"")]
 
     def close(self) -> None:
         index_off = self._f.tell()
