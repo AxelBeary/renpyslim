@@ -21,6 +21,8 @@ from pathlib import Path
 import pytest
 
 from rtools.archives import create_zip, extract_archive
+
+from tests.factories import fs_is_case_sensitive
 from rtools.rpa import RpaArchive, RpaError, RpaWriter
 
 
@@ -36,8 +38,9 @@ def test_zip_case_collision_keeps_both(tmp_path):
     files = {p.name: p.read_bytes() for p in (out / "a").iterdir()}
     assert set(files.values()) == {b"UPPER", b"lower"}, "两份内容都必须保留"
     assert len(files) == 2
-    if os.name == "nt":
-        # Windows 大小写不敏感：先到条目原名落盘，后到条目改名保留
+    if not fs_is_case_sensitive(tmp_path):
+        # Windows 与 macOS（默认 APFS）都大小写不敏感：先到条目原名落盘，
+        # 后到条目改名保留，否则两份内容会互相覆盖、静默丢一份资源
         assert files["CG.txt"] == b"UPPER"
         dup = [name for name in files if ".dup" in name]
         assert len(dup) == 1 and files[dup[0]] == b"lower"

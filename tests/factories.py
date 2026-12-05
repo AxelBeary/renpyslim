@@ -9,6 +9,21 @@ from PIL import Image
 from rtools import rpa
 
 
+def fs_is_case_sensitive(path: Path) -> bool:
+    """探测该目录所在文件系统是否区分大小写。
+
+    POSIX 不等于大小写敏感：macOS 默认的 APFS 就是不区分大小写的，
+    于是 a/CG.txt 与 a/cg.txt 会落到同一个文件上。凡是"两个变体并存"
+    的用例都得先问这一句，而不是拿 os.name 当判据。
+    """
+    probe = path / "RpsCaseProbe.tmp"
+    probe.write_text("x", encoding="utf-8")
+    try:
+        return not (path / "rpscaseprobe.tmp").exists()
+    finally:
+        probe.unlink(missing_ok=True)
+
+
 def make_tiny_png(path: Path, size: tuple[int, int] = (256, 256), *, mode: str = "RGB") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     im = Image.linear_gradient("L").resize(size).convert(mode)

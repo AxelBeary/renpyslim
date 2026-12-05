@@ -68,11 +68,14 @@ def test_local_path_network_flag_still_blocks_windows_unc():
 # ---------------------------------------------------------------------------
 
 def test_desktop_name_matches_platform():
-    expected = {"nt": "资源管理器", "darwin": "访达"}.get(os.name, "文件管理器")
+    # 判据是 sys.platform 而不是 os.name：macOS 的 os.name 也是 posix
+    expected = {"win32": "资源管理器", "darwin": "访达"}.get(sys.platform, "文件管理器")
     assert app_mod._DESKTOP_NAME == expected
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX 专属：桌面打开分支")
+@pytest.mark.skipif(sys.platform != "linux",
+                    reason="只有 Linux 依赖 DISPLAY/WAYLAND_DISPLAY；"
+                           "Windows 走资源管理器，macOS 走 LaunchServices")
 def test_open_in_desktop_requires_graphical_session(tmp_path, monkeypatch):
     """没有 DISPLAY/WAYLAND_DISPLAY 时必须明确失败，不能假装成功。"""
     monkeypatch.delenv("DISPLAY", raising=False)

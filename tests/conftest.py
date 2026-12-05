@@ -141,6 +141,11 @@ _EMBEDDED_SKIP_REASONS = {
     "本机无 Android build-tools": None,
     "build-tools": None,
     "本机无 keytool": None,
+    # 2026-12-05（macOS CI 首次跑通通用路径）：三条都是"环境能力不支持"，
+    # 不是靠本机路径糊过去的假跳过
+    "只有 Linux 依赖 DISPLAY": None,   # X11/Wayland 会话检查只对 Linux 成立
+    "文件系统大小写不敏感": None,      # macOS 默认 APFS；用例现场探测，不写死平台
+    "没有 libvorbis": None,           # 该 FFmpeg 构建缺编码器（Homebrew 默认不带）
 }
 _skipped_reasons: list[str] = []
 

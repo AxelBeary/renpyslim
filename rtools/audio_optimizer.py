@@ -1,6 +1,7 @@
 """音频优化：通过 FFmpeg 转 OGG / 重编码。"""
 from __future__ import annotations
 
+import functools
 import shutil
 import sys
 import uuid
@@ -27,6 +28,31 @@ def find_ffmpeg() -> Optional[str]:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _encoder_listing() -> str:
+    """`ffmpeg -encoders` 的输出（找不到 ffmpeg 或调用失败时为空串）。"""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return ""
+    try:
+        proc = run_quiet([ffmpeg, "-hide_banner", "-encoders"],
+                         capture_output=True, timeout=60)
+    except Exception:
+        return ""
+    return (proc.stdout or b"").decode("utf-8", "replace")
+
+
+def has_vorbis_encoder() -> bool:
+    """当前 FFmpeg 是否带 libvorbis 编码器。
+
+    不是所有 FFmpeg 都有：macOS 的 Homebrew ffmpeg（9.1 实测）只带 opus/lame，
+    没有 libvorbis——此时 `-c:a libvorbis` 会以 Unknown encoder 失败，OGG
+    相关任务全灭。调用方据此给可执行的提示，测试据此跳过（环境不具备，
+    而不是代码坏了）。
+    """
+    return "libvorbis" in _encoder_listing()
+
+
 def convert_audio(src: str, dst: str, bitrate_k: int) -> OptimizeResult:
     """转码音频（如 WAV/MP3 -> OGG）。三态返回（见 OptimizeResult）：
     成功 ok；压完没变小归 skipped；FFmpeg 出错等真错误归 failed。"""
@@ -43,6 +69,15 @@ def _transcode(src: str, dst: str, bitrate_k: int, ext: str) -> OptimizeResult:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("找不到 FFmpeg，无法处理音频。请安装 FFmpeg 或放入 bin 目录。")
+
+    if ext == ".ogg" and not has_vorbis_encoder():
+        # 别让用户对着 Unknown encoder 的输出猜：这是环境缺编码器，
+        # 不是文件坏了（macOS 的 Homebrew ffmpeg 默认不带 libvorbis）。
+        return OptimizeResult(
+            status="failed",
+            reason="当前 FFmpeg 没有 libvorbis 编码器，无法输出 OGG"
+                   "（macOS 的 Homebrew ffmpeg 默认不带 libvorbis）。"
+                   "请换用带 libvorbis 的 FFmpeg 构建。")
 
     src_p, dst_p = Path(src), Path(dst)
     # 审核修复（高-3）：tmp 名带随机后缀——a.wav→a.ogg 的转换 job 与

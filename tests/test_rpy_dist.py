@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest                                       # noqa: E402
 
 from rtools import pipeline                          # noqa: E402
-from rtools.audio_optimizer import find_ffmpeg       # noqa: E402
+from rtools.audio_optimizer import find_ffmpeg, has_vorbis_encoder  # noqa: E402
 from rtools.config import default_options            # noqa: E402
 
 
@@ -42,8 +42,9 @@ def _make_dist_with_rpy(tmp_path: Path) -> Path:
     return dist
 
 
-@pytest.mark.skipif(not find_ffmpeg(),
-                    reason="本机无 ffmpeg，无法验证 WAV→OGG 转换")
+@pytest.mark.skipif(not find_ffmpeg() or not has_vorbis_encoder(),
+                    reason="本机 ffmpeg 不可用或没有 libvorbis"
+                           "（macOS 的 Homebrew ffmpeg 默认不带），无法验证 WAV→OGG")
 def test_dist_with_rpy_unlocks_conversion(tmp_path):
     dist = _make_dist_with_rpy(tmp_path)
     opts = default_options()

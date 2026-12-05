@@ -24,6 +24,8 @@ import pytest
 
 from rtools import apk, archives, backup, jobstore, pipeline, procutil, remap, sdk
 
+from tests.factories import fs_is_case_sensitive
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -60,6 +62,9 @@ def test_tar_extraction_strips_setuid_bits(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX 专属：大小写敏感文件系统")
 def test_zip_case_variants_are_not_renamed_on_posix(tmp_path):
+    if not fs_is_case_sensitive(tmp_path):
+        pytest.skip("本机文件系统大小写不敏感（macOS 默认 APFS），"
+                    "两个变体会落到同一路径，无法验证并存")
     zpath = tmp_path / "case.zip"
     with zipfile.ZipFile(zpath, "w") as zf:
         zf.writestr("game/Logo.png", b"upper")

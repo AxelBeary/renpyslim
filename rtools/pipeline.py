@@ -881,6 +881,9 @@ def run_project(project_dir: str, options: OptimizeOptions,
                         out["skipped"] = True
                     else:
                         out["failed"] = True
+                        # 把原因带出来（如 macOS 的 ffmpeg 没有 libvorbis）：
+                        # 只报"音频失败 N 项"等于让用户自己猜。
+                        out["warn"] = f"{a.rel}：{res['reason']}"
                 else:
                     out["warn"] = f"{a.rel}：找不到字面引用，无法安全换格式，已跳过。"
             elif a.ext == ".ogg" and a.bitrate and \
@@ -910,6 +913,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                     out["skipped"] = True
                 else:
                     out["failed"] = True
+                    out["warn"] = f"{a.rel}：{res['reason']}"
             return out
         return a.rel, job
 
@@ -1488,6 +1492,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                             out["skipped"] = "audio"
                         else:
                             out["failed"] = "audio"
+                            out["warn"] = f"{a.rel}：{res['reason']}"
                 elif a.ext in (".ogg", ".mp3") and a.bitrate and \
                         a.bitrate > preset.audio_bitrate_k + 32:
                     # 同名同格式重编码，成品模式下安全（带增量缓存）
@@ -1521,6 +1526,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                         out["skipped"] = "audio"
                     else:
                         out["failed"] = "audio"
+                        out["warn"] = f"{a.rel}：{res['reason']}"
                 elif a.ext == ".wav":
                     if ref_index is not None:
                         out["warn"] = (f"{a.rel}：成品带源码但没查到它的字面引用，"
