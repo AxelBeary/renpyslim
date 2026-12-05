@@ -1,15 +1,41 @@
-# RenPySlim 交接状态（截至 2026-12-05：v0.19.0 已发版；发版后补丁在 main，未发版）
+# RenPySlim 交接状态（截至 2026-12-05：v0.19.1 已发版）
 
 > 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
 
-## 当前版本：v0.19.0（已发布 2026-12-05；发版后补丁在 main，未发版）
+## 当前版本：v0.19.1（已发布 2026-12-05）
 
 > 版本号唯一来源是 `rtools/__init__.py` 的 `__version__`，`updater` 直接读它
 > 与 GitHub 的 `releases/latest` 比对，没有第二处硬编码。
 > `pyproject.toml` 的 `version` 由测试钉住必须与它一致（v0.19.0 起）。
-> 发版：`git tag v0.19.0 && git push origin v0.19.0`，release.yml 自动构建
+> 发版：`git tag v0.19.1 && git push origin v0.19.1`，release.yml 自动构建
 > 两个 exe 并发布（发布前会跑全量 pytest，红了不发版）。
 
+
+### v0.19.1（2026-12-05）：发版后补丁版
+
+v0.19.0 发出后，这批十个 PR 的 Linux/macOS 路径第一次真正跑 CI，暴露的问题全部修完，
+集中在补丁版发布。**Windows exe 本身不受下面第 1 条影响**（它只在 POSIX 生效），
+重打包是为了带上 2–4 条的修复与文档口径。
+
+1. **procutil 会话登记只增不删**（真 bug，仅 POSIX）：`_OWN_SESSION_PIDS` 的注释从
+   v0.18 就写着"退出后摘牌，否则 pid 复用会错杀无关进程组"，代码一直没写。现在
+   正常/超时/取消三条路径都摘牌——Linux 用例当场抓住，WSL Ubuntu 另做了独立实测。
+2. **macOS 发版流水线首次跑通**：lock 在 Windows 上生成，缺 macOS 独有的传递依赖
+   （macholib、pyobjc-*）；而且带 hash 的 lock **无论 `-r` 还是 `-c`** 都会把 pip 顶进
+   `--require-hashes`（两次实测）。改为从 lock 派生"纯版本"约束，`macholib` 补进 lock
+   并加跨平台兄弟依赖守卫。产物仍只作构建产物上传，不进 Release。
+3. **macOS 测试套件 5 条平台假设**：APFS 大小写不敏感（改现场探测）、桌面文案
+   （`os.name` → `sys.platform`）、DISPLAY 检查只对 Linux 成立、Homebrew ffmpeg
+   不带 libvorbis（新增 `has_vorbis_encoder()` 探测，并把音频失败原因透传到 warn）。
+   CI 探针另修两处：macOS 系统 PATH 里没有 `python`；`cli.py env` 的 JSON 没有
+   `version` 字段。
+4. **文档与本地化**：8 份 README（中 + 7 译）的安全机制表补"写接口令牌"行；
+   SECURITY 支持版本表抬到 0.19.x 并补令牌边界；CONTRIBUTING / ARCHITECTURE 的 lock
+   口径改写为"Windows 用 `-r`、macOS 用派生约束"；AGENTS 中英同步 macOS 验证口径。
+
+**验证**：Windows / Linux / macOS / PR Fast Gate / Release（Windows）/ Release（macOS）
+六条流水线全绿；本机 `pytest tests -q` 600 passed / 23 skipped；ruff F,E9 与
+`node --check` 通过。
 ### v0.19.0（2026-12-05）：十个 PR 落地 + 外部评审闭环 + 会话令牌 + 可安装包
 
 本版把 2026-12-04 的十个 PR 与随后两轮外部评审的结论收口，并补掉两处
@@ -83,8 +109,8 @@ v0.19.0 推上去后，这批十个 PR 的 Linux/macOS 路径**第一次**真正
 **验证**：Windows / Linux / macOS / PR Fast Gate / Release-macOS 五条流水线全绿；
 本机 `pytest tests -q` 600 passed / 23 skipped；ruff F,E9 全绿。
 
-**未发版**：以上都在 main 上，没有打新标签。要发就走补丁版 `v0.19.1`——
-Windows exe 本身不受这轮修复影响，重新打包只为带上 macOS 发版能力与错误提示改进。
+以上补丁已随 **v0.19.1** 发布（见下节）。
+
 ### v0.18.0（已发布 2026-11-28）：Linux 源码运行 + 交叉审计修复 + 编码卫生
 
 本版三批内容：
