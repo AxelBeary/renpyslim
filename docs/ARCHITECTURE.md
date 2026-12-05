@@ -353,7 +353,8 @@ build_exe.bat                                # 产出 dist\RenPySlim.exe
   （bat 用 `.venv\Scripts\python.exe` 同一条命令，CI 用流水线解释器），
   不得在任何一方内联重复参数（防配方分叉）。
 - 依赖双口径：`ci.yml` 按下限装最新（上游破坏性发布的 canary）+ `pip check`；
-  `release.yml` 额外以 `-c requirements-lock.txt` 冻结构建。改依赖的四步仪式与
+  `release.yml` 额外以 `-r requirements-lock.txt` 整份安装（该文件带 sha256，
+pip 会自动进 `--require-hashes`；不能用 `-c`，hash 会与内联包冲突）。改依赖的四步仪式与
   下限口径见 `docs/CONTRIBUTING.md`「依赖更新」，由 `tests/test_deps_lock.py` 机械对账。
 - 测试文件按功能命名：test_core（RPA/引用/字体/图片）、test_features（第二批功能）、
   test_archives、test_font_tool、test_progress、test_empty_shell、test_rpy_dist；

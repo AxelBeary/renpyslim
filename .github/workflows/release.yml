@@ -20,9 +20,19 @@ jobs:
           python-version: "3.13"
 
       - name: Install dependencies
-        # -c requirements-lock.txt：exe 构建的依赖版本（含 PyInstaller 与传递依赖）
-        # 逐字冻结、可复现；ci.yml 不锁版本，继续当上游破坏性发布的 canary。
-        run: pip install -c requirements-lock.txt -r requirements.txt -r requirements-dev.txt pyinstaller
+        # 直接按 -r 装 frozen lock（含 PyInstaller 与全部传递依赖），exe 构建逐字可复现。
+        #
+        # 为什么不再用 `-c requirements-lock.txt ... pyinstaller`：
+        # lock 自 2026-12-05 起带 sha256，pip 见到任一 hash 就会全局切进
+        # --require-hashes 模式，而该模式要求**所有**需求都 pin 到 ==（带 hash）。
+        # 内联的 `pyinstaller` 没 pin，实测报错：
+        #   In --require-hashes mode, all requirements must have their versions
+        #   pinned with ==. These do not: pyinstaller from ...
+        # 因此改为只装 lock 这一份清单——它已经把 PyInstaller 及其依赖冻结齐全。
+        #
+        # ci.yml 仍然不锁版本（装最新解析版当上游破坏性发布的 canary）。
+        run: pip install -r requirements-lock.txt
+        # 安全语义：pip 因 hash 自动进入校验模式，制品被替换即安装失败。
 
       # 发布前先跑一遍回归，红了就不发版
       - name: Sanity tests

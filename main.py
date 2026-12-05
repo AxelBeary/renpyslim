@@ -323,9 +323,18 @@ def main() -> None:
     port = _pick_port()
     runtime.write_port(port)
 
+    # 会话令牌：只在真正拉起 GUI 时启用（web.app 读到环境变量才校验）。
+    # 交给浏览器的路径是 URL 参数，前端落到 sessionStorage 后立刻从地址栏抹掉。
+    # 只校验写操作，所以 CI 的 `curl /api/env` 与发版的 urllib 探活不受影响。
+    from web.app import issue_token
+    token = issue_token()
+
     url = f"http://{HOST}:{port}/"
+    qs = []
     if path_arg:
-        url += "?open=" + urllib.parse.quote(path_arg, safe="")
+        qs.append("open=" + urllib.parse.quote(path_arg, safe=""))
+    qs.append("t=" + urllib.parse.quote(token, safe=""))
+    url += "?" + "&".join(qs)
 
     if os.environ.get("RENPYSLIM_NO_BROWSER") != "1" and _has_gui_session():
         threading.Thread(

@@ -92,13 +92,48 @@ CLI/Web 也没有入口能设——改它们不改变任何行为。已在字段
 - api_slimapk 剥 password 不破坏前端（前端只读 keystore/memo）。
 - RPA 去重的读取端兼容性：用独立实现按 Ren'Py loader 语义重放，6/6 条目逐字节一致。
 
-### 仍未做（明确挂账，不假装已修）
+### 曾挂账、现已完成（2026-12-05 下午）
 
-- **一次性随机会话 Token**：当前只有 Host 校验 + Sec-Fetch-Site 写请求校验，
-  同机其它进程仍可调用本地接口。加 Token 会动 main.py 的注入链路与全部前端
-  fetch，属独立改动，需要单独评估（也要考虑对 CLI/自动化调用的影响）。
-- **lockfile 增补 --hash**：按 docs/CONTRIBUTING.md 的依赖更新四步走，
-  需重生成并同步 THIRD_PARTY_NOTICES，属发版周期的事。
+**① 会话令牌 —— 已实现，只保护写操作**
+
+设计（每条都是为了不弄坏现有用法）：
+- 只校验 POST/PUT/PATCH/DELETE。GET 全是只读查询，拦它既没有安全收益
+  （拿不到改动能力），又会打断 CI 的 `curl /api/env` 探活、发版 .app 的
+  urllib 探活、以及浏览器地址栏直连。
+- 令牌由 `main.py` 启动 GUI 时生成（`secrets.token_urlsafe(32)`），
+  经 URL 的 `?t=...` 交给浏览器；前端存进 sessionStorage 后立刻
+  `history.replaceState` 从地址栏抹掉（别留在历史记录/截图里），
+  之后每次写请求带 `X-RenPySlim-Token`。
+  不用 Cookie：Cookie 会被同机其它进程从浏览器之外的通道拿到，
+  而这里防的正是"同机另一个进程冒充本页面"。
+- 比较用 `secrets.compare_digest`，避免按字节短路泄漏时序。
+- **未设 `RENPYSLIM_TOKEN` 时不校验**（旧行为）：裸跑 `uvicorn web.app:app`
+  与现有全部 TestClient 用例都不用改，只有 main.py 真正拉起 GUI 才启用。
+
+实测（真起 uvicorn，不是只跑 TestClient）：GET `/api/env` 无令牌 200、
+POST 无令牌 403、带对令牌 200。
+
+**② lockfile 增补 sha256 —— 已实现，并修掉一个会炸发版的连带问题**
+
+- 每个 pin 都列出该版本在 PyPI 上**全部制品**的 sha256（44 个包 / 近千条）。
+  必须列全：实测只改单个 hash 时 pip 会退回到"没被列出的那个制品"（sdist）
+  照样装成功；把某包所有 hash 都改错才会被拒。所以"列全"是防篡改生效的前提。
+- 实测：干净 venv 里 `pip install -r requirements-lock.txt` 成功，全部依赖可 import。
+- **连带发现（不修会炸发版）**：pip 见到任一 hash 就全局进入 `--require-hashes`，
+  而该模式要求所有需求都 pin 到 ==。release.yml 原来的写法是
+  `pip install -c requirements-lock.txt -r requirements.txt ... pyinstaller`，
+  内联的 pyinstaller 没 pin → 实测报
+  `In --require-hashes mode, all requirements must have their versions pinned with ==`。
+  已把 release.yml / release-macos.yml 改成 `pip install -r requirements-lock.txt`
+  （该文件已含 PyInstaller 及全部传递依赖），并加了一条守护测试防止改回去。
+- 顺带修正：原注释写"release.yml 以 -c 消费"已过时，四处文档同步更新。
+
+### 仍然没做（诚实记录）
+
+- lock 目前没有按平台拆分（Windows 专用的 pywin32-ctypes / colorama 也在里面）。
+  实测它们在 PyPI 都有 sdist，Linux/macOS 上 `-r` 全量安装不会因缺制品失败；
+  但如果你以后遇到"在 macOS 上装 lock 报某个 Windows-only 包"，
+  那就是该按平台拆 requirements 的信号（用 `platform_system` 标记或分成多份）。
 
 ### 补记：safe_join 的冒号口径（本轮调整）
 

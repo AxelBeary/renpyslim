@@ -23,6 +23,29 @@ let HISTORY = null;            // null = 还没加载过；[] = 加载过且为�
 let MODAL = { resolve: null, lastFocus: null };
 let TOAST_TIMER = null;
 
+/* ===================== 会话令牌（只影响写操作） =====================
+   宿主进程启动时生成令牌，通过 URL 的 ?t=... 交给浏览器（见 main.py）。
+   浏览器把它存进 sessionStorage 并在每个写请求上带 X-RenPySlim-Token。
+   为什么不用 Cookie：Cookie 会被同机其它进程从浏览器之外的通道拿到，
+   而这里要防的正是"同机另一个进程冒充本页面调接口"。
+   GET 不需要令牌（只读查询），所以地址栏直连、CI 探活都照旧。 */
+const TOKEN_KEY = "rps-token";
+function takeTokenFromUrl() {
+  try {
+    const u = new URL(location.href);
+    const t = u.searchParams.get("t");
+    if (t) {
+      sessionStorage.setItem(TOKEN_KEY, t);
+      // 从地址栏抹掉，避免令牌留在历史记录/被截图带走
+      u.searchParams.delete("t");
+      history.replaceState(null, "", u.pathname + (u.search || "") + u.hash);
+      return t;
+    }
+    return sessionStorage.getItem(TOKEN_KEY) || "";
+  } catch (_) { return ""; }
+}
+const API_TOKEN = takeTokenFromUrl();
+
 async function api(url, body, method) {
   /* 审核修复（中-29）：网络异常（服务退出/点了退出工具）捕下来
      返回统一失败结构，不再变成未捕获 rejection 断掉轮询链 */
@@ -33,6 +56,11 @@ async function api(url, body, method) {
       if (body !== undefined) {
         opts.headers = { "Content-Type": "application/json" };
         opts.body = JSON.stringify(body);
+      }
+      // 写操作才带令牌；GET 不带（与后端"只校验写"的口径对齐）
+      if (API_TOKEN) {
+        opts.headers = opts.headers || {};
+        opts.headers["X-RenPySlim-Token"] = API_TOKEN;
       }
     }
     const r = await fetch(url, opts);

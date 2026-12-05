@@ -47,6 +47,43 @@ app = FastAPI(title="Ren'Py 工具箱")
 # 网站，一律拒收。正常自用完全无感。
 _ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
 
+# ---------------------------------------------------------------------------
+# 会话令牌（2026-12-05）：堵住"同机其它进程随便调本地接口"
+# ---------------------------------------------------------------------------
+# Host / Origin / Sec-Fetch-Site 三道只挡得住**浏览器**发起的跨站请求；
+# 同一台机器上的另一个进程（另一个用户的可执行文件、跑歪的脚本）直接
+# `curl 127.0.0.1:52786/api/shutdown` 是拦不住的——Host 头它自己就能编。
+# 令牌补的就是这个缺口。
+#
+# 设计取舍（每一条都是为了不弄坏现有用法）：
+#  1. **只校验写操作**（POST/PUT/PATCH/DELETE）。GET 全是只读查询，
+#     拦它们既无安全收益（拿不到改动能力），又会打断 CI/发版流水线里
+#     的 `curl /api/env` 探活与浏览器地址栏直连。
+#  2. 令牌由宿主进程生成，**经 URL 参数**交给浏览器（`/?t=...`），
+#     前端读取后存进 sessionStorage，之后每次 api() 调用带上自定义头
+#     `X-RenPySlim-Token`。不用 Cookie：Cookie 会被同机的其它进程
+#     借浏览器之外的通道拿到，且要处理 SameSite/过期等一堆边界。
+#  3. **未设令牌时不校验**（`RENPYSLIM_TOKEN` 为空 = 旧行为）。
+#     这样 `uvicorn web.app:app` 裸跑、以及现有全部 TestClient 用例
+#     都不用改；只有 main.py 真正拉起 GUI 时才启用。
+#  4. 比较用 `secrets.compare_digest`，避免按字节短路泄漏时序。
+_TOKEN_ENV = "RENPYSLIM_TOKEN"
+_TOKEN_HEADER = "x-renpyslim-token"
+_READ_ONLY_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _expected_token() -> str:
+    """当前进程要求的令牌；空串表示不校验（测试/裸 uvicorn 的旧行为）。"""
+    return os.environ.get(_TOKEN_ENV, "").strip()
+
+
+def issue_token() -> str:
+    """生成并登记本次会话的令牌（由 main.py 在启动 uvicorn 前调用）。"""
+    import secrets
+    tok = secrets.token_urlsafe(32)
+    os.environ[_TOKEN_ENV] = tok
+    return tok
+
 
 @app.middleware("http")
 async def guard_local_only(request: Request, call_next):
@@ -54,11 +91,21 @@ async def guard_local_only(request: Request, call_next):
     if host not in _ALLOWED_HOSTS:
         return JSONResponse({"ok": False, "error": "非本机请求，已拒绝"},
                             status_code=403)
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
+    if request.method not in _READ_ONLY_METHODS:
         sfs = (request.headers.get("sec-fetch-site") or "").lower()
         if sfs == "cross-site":
             return JSONResponse({"ok": False, "error": "跨站写请求，已拒绝"},
                                 status_code=403)
+        # 会话令牌：只对写操作生效（见上方设计取舍第 1 条）
+        expected = _expected_token()
+        if expected:
+            import secrets
+            got = request.headers.get(_TOKEN_HEADER, "")
+            if not secrets.compare_digest(got, expected):
+                return JSONResponse(
+                    {"ok": False, "error": "缺少或错误的会话令牌，已拒绝",
+                     "need_token": True},
+                    status_code=403)
     # Origin 头只要存在就必须能解析出本机主机名：空串、"null"、
     # 非法值一律拒绝（旧版解析不出主机就放行，可被绕过）。
     # 不全局强制 Origin：普通本机 GET（地址栏导航、资源请求）可以没有它；

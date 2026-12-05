@@ -308,3 +308,68 @@ def test_probe_ui_maps_every_backend_kind():
         assert kind in mapping, f"kind {kind} 没有对应文案键"
         key = mapping[kind]
         assert len(re.findall(r"\b%s:" % key, i18n)) == 8, f"{key} 八语不全"
+
+# --------------------------------------------------------------------------
+# 会话令牌（只保护写操作）
+# --------------------------------------------------------------------------
+def test_token_guard_blocks_writes_but_not_reads(monkeypatch):
+    """配了令牌后：写操作必须带对令牌；只读 GET 不能受影响。
+
+    这是设计取舍的机械表达——GET 若也被拦，CI 的 `curl /api/env` 探活、
+    发版 .app 的 urllib 探活、以及浏览器地址栏直连全部会断。
+    """
+    from fastapi.testclient import TestClient
+    from web import app as web_app
+
+    # 不 reload 模块：reload 会重建 app 对象，别的测试文件已经 import 的
+    # 那份引用就落后了，出现"单跑绿、全量红"的串味。改用 monkeypatch 精确
+    # 改环境变量，用例结束自动还原。
+    H = {"host": "127.0.0.1:52786"}
+    c = TestClient(web_app.app)
+
+    # 未配置令牌 == 旧行为
+    monkeypatch.delenv("RENPYSLIM_TOKEN", raising=False)
+    assert c.post("/api/probe", json={"path": "C:/"}, headers=H).status_code == 200
+
+    # issue_token() 内部直接写 os.environ（那是 main.py 真实启用的方式），
+    # 这一改会越过 monkeypatch 的自动还原，泄漏到后面的测试，
+    # 造成"单跑绿、全量红"。这里显式登记还原，别依赖 fixture 收尾。
+    monkeypatch.setenv("RENPYSLIM_TOKEN", "placeholder")
+    tok = web_app.issue_token()
+    monkeypatch.setenv("RENPYSLIM_TOKEN", tok)   # 登记真实值，用例结束自动还原
+    assert tok and len(tok) > 20
+    c2 = TestClient(web_app.app)
+
+    # 写：无令牌 / 错令牌一律 403
+    assert c2.post("/api/probe", json={"path": "C:/"}, headers=H).status_code == 403
+    assert c2.post("/api/probe", json={"path": "C:/"},
+                   headers={**H, "x-renpyslim-token": "nope"}).status_code == 403
+    assert c2.delete("/api/history", headers=H).status_code == 403
+    # 写：正确令牌放行
+    assert c2.post("/api/probe", json={"path": "C:/"},
+                   headers={**H, "x-renpyslim-token": tok}).status_code == 200
+    # 读：永远不要令牌
+    assert c2.get("/api/env", headers=H).status_code == 200
+    # monkeypatch 在用例结束时会自动把 RENPYSLIM_TOKEN 还原成原值，
+    # 不需要（也不该）手工 reload 模块。
+
+
+def test_main_enables_token_for_gui():
+    """GUI 启动路径必须真的启用令牌，否则这道防护等于没装。
+
+    坏法：main.py 忘了 issue_token，或前端 URL 没带 ?t=——
+    防护默认关闭，一切测试照旧绿，但同机其它进程仍可随意调接口。
+    """
+    root = Path(__file__).resolve().parent.parent
+    main_src = (root / "main.py").read_text(encoding="utf-8")
+    assert "issue_token()" in main_src, "main.py 没有生成会话令牌"
+    assert '"t="' in main_src or "'t='" in main_src, "URL 没有把令牌交给浏览器"
+
+    app_src = (root / "web/static/app.js").read_text(encoding="utf-8")
+    assert "X-RenPySlim-Token" in app_src, "前端写请求没有带令牌头"
+    assert "searchParams.get(\"t\")" in app_src or "searchParams.get('t')" in app_src, (
+        "前端没有从 URL 取令牌"
+    )
+    assert "history.replaceState" in app_src, (
+        "令牌应立刻从地址栏抹掉，别留在历史记录里"
+    )

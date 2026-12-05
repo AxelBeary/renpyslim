@@ -34,8 +34,12 @@ python main.py            # 启动图形界面（开发模式）
 Dependabot 看不见（它只评估实际解析出的版本）。分工：
 
 - `requirements.txt` / `requirements-dev.txt`：人工抬下限（安全告警与发版周期驱动）
-- `requirements-lock.txt`：逐条精确 pin（含传递依赖与 PyInstaller），`release.yml`
-  以 `-c` 消费它，保证 exe 构建可复现；`ci.yml` 故意不锁，装最新版当预警
+- `requirements-lock.txt`：逐条精确 pin（含传递依赖与 PyInstaller）**并带每个
+  制品的 sha256**；`release.yml` / `release-macos.yml` 以 `-r` 整份安装它
+  （pip 见到 hash 会自动进 `--require-hashes`，装到被替换的包即失败）。
+  **不能再用 `-c`**：约束文件里的 hash 与内联 `pip install pyinstaller` 会冲突，
+  实测报 `all requirements must have their versions pinned with ==`。
+  `ci.yml` 故意不锁，装最新版当预警
 - `.github/dependabot.yml`：pip 生态 `open-pull-requests-limit: 0`，版本 bump PR 归零，
   安全更新 PR 不受此限照推（实测 `ignore` + `update-types` 压不住，别再加回去）
 

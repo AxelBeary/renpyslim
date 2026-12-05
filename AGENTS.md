@@ -195,6 +195,14 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
    开启前必须征得用户同意（Ren'Py 按文件名自动加载图片，查不到引用不等于没用）。
 5. `slimapk --gen-key` 会换新签名身份（玩家需卸载重装），提示用户后果后再用。
 6. 不要把本地网页服务（127.0.0.1）以任何方式暴露到网络。
+7. **本地服务的写接口需要会话令牌**（2026-12-05 起）：`main.py` 拉起 GUI 时
+   会生成令牌并经 URL 的 `?t=...` 交给浏览器，前端落到 sessionStorage 后
+   从地址栏抹掉，每次写请求带 `X-RenPySlim-Token` 头。
+   口径是**只校验写操作**（POST/PUT/PATCH/DELETE）——GET 一律不要令牌，
+   所以 `curl 127.0.0.1:PORT/api/env` 这类只读探活、CI 与发版 smoke 都不受影响。
+   直接 `uvicorn web.app:app` 裸跑或没设 `RENPYSLIM_TOKEN` 时**不校验**（旧行为），
+   自动化脚本若要调写接口，二选一：设环境变量 `RENPYSLIM_TOKEN=<tok>` 并在请求里
+   带同名值，或干脆走无头 CLI（推荐——Agent 本来就不该操作图形界面）。
 
 ## 修改本仓库代码
 
@@ -207,7 +215,8 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
   → 按 `requirements-lock.txt` 头部口径重生成冻结清单 → 跑 `python -m pytest tests -q`
   （含 test_deps_lock 守卫）→ 同步 THIRD_PARTY_NOTICES 与 STATUS。下限＝首个无已知 CVE
   且实测通过的版本（理由写在 requirements.txt 头注释）；exe 构建按 lock 冻结
-  （release.yml 用 `-c`），CI 装最新当预警。
+  （release.yml 用 `-r` 整份安装，lock 带 sha256，pip 自动进 `--require-hashes`），
+  CI 装最新当预警。
 - 安全红线与架构约束：见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - PR 提交清单：见 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)
 
@@ -473,6 +482,16 @@ Notes:
 5. `slimapk --gen-key` creates a new signing identity (players must reinstall);
    warn the user before using it.
 6. Never expose the local web service (127.0.0.1) to any network.
+7. **Write endpoints of the local service require a session token** (since 2026-12-05):
+   `main.py` mints one when it starts the GUI and hands it to the browser via
+   `?t=...`; the frontend stores it in sessionStorage, strips it from the address bar,
+   and sends `X-RenPySlim-Token` on every write. Only **writes** (POST/PUT/PATCH/DELETE)
+   are checked — GET never needs a token, so read-only probes such as
+   `curl 127.0.0.1:PORT/api/env` and the CI / release smoke tests are unaffected.
+   Running bare `uvicorn web.app:app` (or without `RENPYSLIM_TOKEN`) skips the check
+   (the old behaviour). Automation that must call a write endpoint should either set
+   `RENPYSLIM_TOKEN` and send the same value, or just use the headless CLI
+   (preferred — agents should not drive the GUI anyway).
 
 ## Modifying this repository's code
 
@@ -488,8 +507,9 @@ commands mirror `.github/workflows/ci.yml` verbatim:
   recipe in its header → rerun `python -m pytest tests -q` (incl. the test_deps_lock
   guards) → sync THIRD_PARTY_NOTICES and STATUS. A floor is "the lowest version free
   of known CVEs and verified locally" (rationale in the requirements.txt header);
-  exe builds are frozen against the lock (`-c` in release.yml) while CI installs
-  latest as an early warning.
+  exe builds are frozen against the lock (`-r` in release.yml; the lock carries
+  sha256 so pip enters `--require-hashes`), while CI installs latest as an early
+  warning.
 - Security red lines & architecture constraints: see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - PR checklist: see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)
 

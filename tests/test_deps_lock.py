@@ -3,11 +3,22 @@
 背景（2026-10-13 v0.16.2）：requirements 用的是 `>=` 下限，仓库过去没有
 lockfile，于是出现两个只有跑起来才会发现的洞——
 1. 下限写得太旧：pillow>=10.0 / py7zr>=0.21 在旧 Python 上会解析到带 CVE 的
-   版本，而 Dependabot 只看"实际解析出的版本"，这类洞它永远不报；
+   版本，而 Dependabot 只看“实际解析出的版本”，这类洞它永远不报；
 2. requirements-lock.txt 是手写的，写错、漏包、和清单脱节都没有护栏。
 
 本文件把这两件事变成机械核对：lock 必须是精确 pin、必须覆盖两份清单的每个
 直接依赖且不低于其下限、安全底线版本不许回落。顺序不影响判定（排序只是美观）。
+
+2026-12-05 起 lock 带 sha256（每行 name==version 后跟该版本在 PyPI 上
+**全部制品**的 hash，见文件头部）。因此解析器要认得“续行”：
+
+    name==1.2.3 \\
+        --hash=sha256:... \\
+        --hash=sha256:...
+
+这套 hash 不是装饰——`pip install -r requirements-lock.txt` 会自动进入
+`--require-hashes` 模式（pip 的规则：出现任何一个 hash 即全量校验），
+装到被替换过的包会直接失败。本文件同时守住“hash 不许形同虚设”。
 
 版本比较一律用 packaging.version.Version，不用自写的元组切分：后者会把
 预发布/dev/post 标记归零（12.3.0rc1 被当成等于 12.3.0），而 CVE 修复版
@@ -25,10 +36,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 MANIFESTS = ("requirements.txt", "requirements-dev.txt")
 
-# 安全底线：锁到"首个修复该包已知高危 CVE 的版本"，低于它就等于放行有洞的包。
+# 安全底线：锁到“首个修复该包已知高危 CVE 的版本”，低于它就等于放行有洞的包。
 # 来源：GHSA/CVE —— pillow CVE-2026-59205/59204/59200/59199（high，12.3.0 修）、
 # py7zr CVE-2026-23879（high，1.1.3 修；0.20.0 及以下另有 CVE-2022-44900 critical）。
-# 2026-11-23：pillow 底线 12.3.0 → 13.0.0。Dependabot 在 12.3.0 上报出 43 条
+# 2026-11-23：pillow 底线 12.3.0 -> 13.0.0。Dependabot 在 12.3.0 上报出 43 条
 # 未修 CVE（6 critical / 24 high，含 FPX 堆溢出、Ghostscript 参数注入 RCE、
 # TIFF 编码器越界等），首个修复版即 13.0.0；本工具直接 Image.open() 他人游戏
 # 素材，正是这些洞的攻击面。上游若再出修复版，抬下限的同时记得改这里。
@@ -47,6 +58,10 @@ BUILD_TOOLS = ("pyinstaller",)
 _REQ_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9._-]+)\s*(?P<op>>=|==)\s*(?P<ver>\d[^\s;#\[]*)$"
 )
+
+# lock 的一个条目：name==version [\]，随后若干 `    --hash=sha256:<64 hex>` 续行。
+_LOCK_ENTRY = re.compile(r"^(?P<name>[A-Za-z0-9._-]+)==(?P<ver>[^\s\\]+)\s*\\?$")
+_LOCK_HASH = re.compile(r"^\s*--hash=(?P<algo>[a-z0-9]+):(?P<digest>[0-9a-f]+)\s*\\?$")
 
 
 def _canon(name: str) -> str:
@@ -75,33 +90,108 @@ def _read_lines(filename: str) -> list:
     return lines
 
 
-def _lock_map() -> dict:
-    """lock 的 name->version 表；同名重复直接报错（静默后写覆盖前写会藏住洞）。"""
-    out: dict = {}
-    for line in _read_lines("requirements-lock.txt"):
-        if "==" not in line:
+def _parse_lock() -> tuple[dict, dict]:
+    """把 lock 解析成 (name->version, name->[sha256...])。
+
+    续行（--hash=...）归到上一条 name==version 名下；没有归属的 hash 续行、
+    或条目后的续行既不是 hash 也不是新条目，一律当场报错——静默忽略等于
+    让 hash 悄悄失效。
+    """
+    vers: dict = {}
+    hashes: dict = {}
+    current = None
+    for raw in (ROOT / "requirements-lock.txt").read_text(encoding="utf-8").splitlines():
+        line = re.sub(r"(^|\s)#.*$", "", raw).strip()
+        if not line:
             continue
-        name, _, ver = line.partition("==")
-        key = _canon(name.strip())   # 去空格：防 `pkg ==1.0` 与 `pkg==1.0` 归一化后并存
-        assert key not in out, (
-            f"requirements-lock.txt 里 {name.strip()} 出现多次"
-            f"（{out.get(key)} 与 {ver.strip()}），请重生成而不是手改"
+        m = _LOCK_ENTRY.match(line)
+        if m:
+            key = _canon(m.group("name"))
+            assert key not in vers, (
+                f"requirements-lock.txt 里 {m.group('name')} 出现多次"
+                f"（{vers.get(key)} 与 {m.group('ver')}），请重生成而不是手改"
+            )
+            vers[key] = m.group("ver")
+            hashes[key] = []
+            current = key
+            continue
+        h = _LOCK_HASH.match(line)
+        if h:
+            assert current is not None, f"lock 里出现了没有归属的 hash 行：{line!r}"
+            assert h.group("algo") == "sha256", (
+                f"lock 只收 sha256（sha1/md5 不足以防篡改）：{line!r}"
+            )
+            digest = h.group("digest")
+            assert len(digest) == 64, f"sha256 长度不对：{line!r}"
+            hashes[current].append(digest)
+            continue
+        raise AssertionError(
+            f"requirements-lock.txt 有无法解析的行：{line!r}"
+            "（只允许 name==version 与其后的 --hash=sha256: 续行）"
         )
-        out[key] = ver.strip()
-    return out
+    return vers, hashes
+
+
+def _lock_map() -> dict:
+    """lock 的 name->version 表（其余守卫沿用这个入口）。"""
+    return _parse_lock()[0]
 
 
 def test_lock_entries_are_exact_pins():
-    """lock 的每一行都必须是 name==version：不接受 >=，也不接受 -e / URL 依赖。"""
+    """lock 的每个条目都必须是 name==version：不接受 >=，也不接受 -e / URL 依赖。
+
+    逐行检查时要跳过 hash 续行——那是以 `--hash=` 开头的合法续行，
+    按旧口径（每行都必须含 ==）会被判成“非精确 pin”。
+    """
     for line in _read_lines("requirements-lock.txt"):
+        if _LOCK_HASH.match(line):
+            continue                      # 合法的 --hash 续行
         assert "==" in line, f"lock 中出现非精确 pin 的行：{line!r}"
-        name, _, ver = line.partition("==")
-        assert name.strip() and ver.strip(), f"lock 行残缺：{line!r}"
         assert not line.startswith(("-", "http://", "https://", "file:")), (
             f"lock 混入非常规条目：{line!r}"
         )
-        assert "==" not in ver, f"lock 行重复拆分：{line!r}"
+    for name, ver in _parse_lock()[0].items():
+        assert name and ver, f"lock 条目残缺：{name!r} {ver!r}"
         _ver(ver)  # 版本号本身必须合 PEP 440
+
+
+def test_every_locked_package_has_hashes():
+    """每个 pin 都必须带 sha256，且同一个 hash 不重复。
+
+    没有 hash 的条目在 --require-hashes 模式下会让整次安装直接报错；
+    重复 hash 则说明生成脚本出错（同一制品被列两遍）。
+    """
+    vers, hashes = _parse_lock()
+    missing = [n for n in vers if not hashes.get(n)]
+    assert not missing, f"这些包没有 sha256：{missing}"
+    for name, hs in hashes.items():
+        assert len(hs) == len(set(hs)), f"{name} 的 hash 有重复条目"
+
+
+# PyPI 上确实只有一个制品的包：它们无法“多列”，也不算缺陷。
+# 目前是 pystray（纯 Python，只发了一个 wheel）。清单要与真实制品数对上，
+# 不能为了让守卫好写就硬要求 >=2；但新增例外必须在这里写明理由。
+_SINGLE_ARTIFACT_ALLOWED = {"pystray"}
+
+
+def test_lock_declares_all_artifacts_not_just_one():
+    """每个包要列出它在 PyPI 上的**全部**制品 hash（sdist + 各平台 wheel）。
+
+    这条不是洁癖：只列一部分制品时，pip 会退回到“没被列出的那个制品”继续装。
+    实测把 fastapi 的**单个** hash 改错，安装照样成功（它去装了 sdist）；
+    把该包所有 hash 都改错才会被拒。所以“列全”是 hash 真正生效的前提。
+
+    守卫能做到的是：不允许出现“只有一个 hash 但该包其实有多个制品”的情况。
+    真正与 PyPI 对账请用文件头部给的重生成脚本（它会取 urls[] 的全量 digest）。
+    """
+    vers, hashes = _parse_lock()
+    single = [n for n, hs in hashes.items()
+              if len(hs) < 2 and n not in _SINGLE_ARTIFACT_ALLOWED]
+    assert not single, (
+        f"这些包只列了一个制品 hash，防篡改会形同虚设：{single}"
+    )
+    for n in _SINGLE_ARTIFACT_ALLOWED:
+        assert n in vers, f"例外表里的 {n} 已不在 lock 中，请同步清理例外"
 
 
 def test_manifest_direct_deps_are_pinned_not_below_floor():
@@ -153,19 +243,54 @@ def test_security_baseline_not_regressed():
 
 
 def test_build_tool_is_frozen():
-    """PyInstaller 走内联安装，只有 lock 冻结它才可复现、可被 Dependabot 盯上。"""
+    """PyInstaller 必须被 lock 冻结，exe 构建才可复现、才被 Dependabot 盯上。
+
+    注意 release.yml 现在按 **-r** 装这份 lock（带 hash 后不能再走 -c：
+    约束文件里的 hash 与内联 `pip install pyinstaller` 会互相打架，
+    实测报 “all requirements must have their versions pinned”）。
+    """
     locked = _lock_map()
     for tool in BUILD_TOOLS:
         assert _canon(tool) in locked, f"{tool} 未被 lock 冻结，exe 构建不可复现"
 
 
 def test_lock_body_is_sorted():
-    """body 必须按整行 casefold 升序（与 requirements-lock.txt 头部重生成口径逐字一致）。
+    """条目必须按 name==version 整行 casefold 升序（与文件头部重生成口径一致）。
 
-    固定顺序不是为了好看：乱序的 lock 会让下次 `pip freeze` 重生成产生整片 diff，
+    固定顺序不是为了好看：乱序的 lock 会让下次重生成产生整片 diff，
     把“到底哪个包变了”埋进噪声里，而依赖审查只需要看那一两行。
+    hash 续行跟随其所属条目，不参与排序。
     """
-    body = _read_lines("requirements-lock.txt")
-    assert body == sorted(body, key=str.casefold), (
-        "requirements-lock.txt 的 pin 行乱序，请按该文件头部口径重生成（而不是手改）"
+    entries = []
+    for raw in (ROOT / "requirements-lock.txt").read_text(encoding="utf-8").splitlines():
+        line = re.sub(r"(^|\s)#.*$", "", raw).strip()
+        m = _LOCK_ENTRY.match(line)
+        if m:
+            entries.append(f"{m.group('name')}=={m.group('ver')}")
+    assert entries == sorted(entries, key=str.casefold), (
+        "requirements-lock.txt 的条目乱序，请按该文件头部口径重生成（而不是手改）"
     )
+
+def test_release_workflows_install_lock_as_requirements_not_constraints():
+    """发版流水线必须以 -r 装 lock，不能再用 -c 约束 + 内联包。
+
+    lock 带 sha256 后，pip 见到任一 hash 就全局进入 --require-hashes 模式，
+    该模式要求所有需求都 pin 到 ==。内联的 `pip install pyinstaller` 没 pin，
+    实测直接报 “all requirements must have their versions pinned with ==”。
+    这条守的是"别把发版改回去"——它只在打 tag 时才跑，坏了要等发版才发现。
+    """
+    import re
+    root = Path(__file__).resolve().parent.parent
+    for name in ("release.yml", "release-macos.yml"):
+        text = (root / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        # 只看真正执行的 run 行，注释里提到 -c 是说明性文字，不算违规
+        runs = [ln for ln in text.splitlines()
+                if ln.strip().startswith(("run:", "pip install"))]
+        joined = chr(10).join(runs)
+        assert "requirements-lock.txt" in joined, f"{name} 没有装 lock"
+        assert "-c requirements-lock.txt" not in joined, (
+            f"{name} 又用 -c 把 lock 当约束文件了：hash 模式会与内联包冲突"
+        )
+        assert re.search(r"-r requirements-lock\.txt", joined), (
+            f"{name} 应当以 -r 安装整份 lock"
+        )
