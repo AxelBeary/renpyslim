@@ -71,6 +71,11 @@
 
   <!-- ===================== 主区 ===================== -->
   <div class="main" id="main-content" tabindex="-1">
+    <!-- 会话令牌缺失横幅（2026-12-05）：工具已在另一个窗口运行时，新标签页
+         拿不到令牌，写操作会 403。与其让用户看到每条操作都失败，不如在
+         首屏就说清"怎么办"。由 app.js 的 loadEnv() 按后端 token_required 决定是否显示。 -->
+    <div class="box warn hidden" id="tokwarn" role="alert" style="margin-bottom:12px"
+         data-i18n="need_token_hint">本页面没有写入权限（工具可能已在另一个窗口运行）。请从托盘图标「打开 RenPySlim」重新打开界面。</div>
     <div class="topbar">
       <h1 id="viewtitle">—</h1>
       <div class="envlights" id="envlights"></div>

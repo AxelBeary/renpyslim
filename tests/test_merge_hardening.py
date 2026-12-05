@@ -373,3 +373,64 @@ def test_main_enables_token_for_gui():
     assert "history.replaceState" in app_src, (
         "令牌应立刻从地址栏抹掉，别留在历史记录里"
     )
+
+
+def test_pyproject_version_matches_runtime_version():
+    """pyproject 的 version 必须与 rtools.__version__ 一致。
+
+    坏法：v0.19.0 之前 pyproject 被写成 0.18.1，而 __version__ 还是 0.18.0——
+    pip install . 装出来的包自称 0.18.1、renpyslim --version 说 0.18.0，
+    发版时还可能把标签打成旧号。版本号只该有一处事实源（rtools/__init__.py），
+    这里用机械对账把第二处钉住。
+    """
+    import tomllib
+
+    import rtools
+
+    root = Path(__file__).resolve().parent.parent
+    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert data["project"]["version"] == rtools.__version__, (
+        "pyproject.toml 的 version=" + data["project"]["version"]
+        + " 与 rtools.__version__=" + rtools.__version__ + " 不一致"
+    )
+
+
+def test_ui_can_explain_missing_session_token(monkeypatch):
+    """没有令牌的标签页必须被解释清楚，而不是让每条操作都报原始中文错误。
+
+    坏法：托盘图标/第二个实例打开的是**不带** ?t= 的地址，页面能看不能动，
+    用户点什么都只看到"缺少或错误的会话令牌"。正确口径是三件事同时成立：
+    ① 服务端在 /api/env 里如实报告"要不要令牌"（裸 uvicorn / 测试为 False，
+    不会误报）；② 前端只在"服务端要、本页没有"时显示横幅；③ 403 带
+    need_token 时给可执行指引（从托盘图标重新打开）。
+    """
+    from fastapi.testclient import TestClient
+
+    import web.app as web_app
+
+    root = Path(__file__).resolve().parent.parent
+    headers = {"host": "127.0.0.1:52786"}
+    client = TestClient(web_app.app)
+
+    monkeypatch.delenv("RENPYSLIM_TOKEN", raising=False)
+    assert client.get("/api/env", headers=headers).json()["token_required"] is False
+
+    monkeypatch.setenv("RENPYSLIM_TOKEN", "tok-for-test")
+    assert client.get("/api/env", headers=headers).json()["token_required"] is True
+
+    app_src = (root / "web/static/app.js").read_text(encoding="utf-8")
+    assert "d.token_required && !API_TOKEN" in app_src, "前端没有按服务端口径判断写权限"
+    assert 't("need_token_hint")' in app_src, "403 need_token 没有换成可执行指引"
+
+    html = (root / "web/static/index.html").read_text(encoding="utf-8")
+    assert 'id="tokwarn"' in html and 'data-i18n="need_token_hint"' in html, (
+        "页面缺少令牌缺失横幅（八语翻译由 tests/test_i18n.py 兜底）"
+    )
+
+    main_src = (root / "main.py").read_text(encoding="utf-8")
+    assert "_start_tray(url, display)" in main_src, (
+        "托盘图标必须用带令牌的地址打开界面，否则点开就是只读页"
+    )
+    assert "RenPySlim 已启动：{display}" in main_src, (
+        "控制台/托盘提示不该打印带令牌的地址"
+    )

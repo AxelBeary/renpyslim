@@ -72,6 +72,10 @@ async function api(url, body, method) {
 
 /* 后台返回的统一错误文案：旧版本后台缺接口时给"升级"人话，而不是 undefined */
 function apiErr(d, fallback) {
+  /* 写操作被令牌挡下时，后端的原始文案（中文、且不说明怎么修）不该直接
+     丢给用户：换成"从托盘图标重新打开"的可执行指引。第二实例交接、
+     手动开新标签页、收藏夹进入都会走到这里。 */
+  if (d && d.need_token) return t("need_token_hint");
   if (d && typeof d.error === "string" && d.error) return d.error;
   /* 旧后台缺接口时（404/405 落到静态文件路由）没有 ok 字段：统一提示升级 */
   if (d && d.ok === undefined) return t("api_too_old");
@@ -195,6 +199,13 @@ let ENV = null;
 async function loadEnv() {
   const d = await api("/api/env");
   ENV = d;
+  /* 令牌口径的真相在服务端：只有服务端要求令牌、而本页又没有时，
+     才提示"这个标签页写不了"。裸 uvicorn / 测试环境 token_required=false，
+     不会误报。 */
+  if (d && d.token_required && !API_TOKEN) {
+    const w = document.getElementById("tokwarn");
+    if (w) w.classList.remove("hidden");
+  }
   document.getElementById("footver").textContent = "v" + (d.version || "?");
   if (d.environment && d.environment.sdk_path)
     document.getElementById("sdkpath").value = d.environment.sdk_path;

@@ -247,8 +247,12 @@ def _open_browser_when_ready(host: str, port: int, url: str, timeout: float = 10
             time.sleep(0.15)
 
 
-def _start_tray(url: str):
-    """启动托盘图标（失败或无图形会话时静默跳过）。"""
+def _start_tray(url: str, display_url: str = ""):
+    """启动托盘图标（失败或无图形会话时静默跳过）。
+
+    url 是带会话令牌的地址（点开才有写权限），display_url 是不含令牌的
+    展示地址（工具提示/日志）。两者分开：令牌只该出现在浏览器地址里。
+    """
     if os.environ.get("RENPYSLIM_NO_TRAY") == "1" or not _has_gui_session():
         return None
     try:
@@ -264,7 +268,7 @@ def _start_tray(url: str):
                              lambda icon, _item: (icon.stop(), runtime.terminate())),
         )
         icon = pystray.Icon("renpyslim", _make_icon_image(),
-                            f"RenPySlim 运行中 · {url}", menu)
+                            f"RenPySlim 运行中 · {display_url or url}", menu)
         threading.Thread(target=icon.run, daemon=True).start()
         return icon
     except Exception:
@@ -315,9 +319,14 @@ def main() -> None:
     # 已有实例在运行：不重复启动，把路径转给老实例（新开一个标签页）
     existing = _running_instance_port()
     if existing:
+        # 老实例的会话令牌在本进程里拿不到（令牌只存在它的内存/环境里），
+        # 所以这里打开的标签页是**只读**的：页面会显示"没有写入权限"的横幅，
+        # 并指引用户从托盘图标重新打开（托盘用的是带令牌的地址）。
         webbrowser.open(f"http://{HOST}:{existing}/"
                         + ("?open=" + urllib.parse.quote(path_arg, safe="")
                            if path_arg else ""))
+        print("RenPySlim 已在运行。新开的标签页没有写入权限，"
+              "要从托盘图标「打开 RenPySlim」重新打开界面才能操作。", flush=True)
         return
 
     port = _pick_port()
@@ -329,25 +338,28 @@ def main() -> None:
     from web.app import issue_token
     token = issue_token()
 
-    url = f"http://{HOST}:{port}/"
+    base = f"http://{HOST}:{port}/"
     qs = []
     if path_arg:
         qs.append("open=" + urllib.parse.quote(path_arg, safe=""))
     qs.append("t=" + urllib.parse.quote(token, safe=""))
-    url += "?" + "&".join(qs)
+    url = base + "?" + "&".join(qs)     # 带令牌：只交给浏览器
+    # 打印/托盘提示一律用不含令牌的地址：控制台输出经常被贴进 issue，
+    # 托盘提示还可能被截图，令牌不该出现在这两处。
+    display = base
 
     if os.environ.get("RENPYSLIM_NO_BROWSER") != "1" and _has_gui_session():
         threading.Thread(
             target=_open_browser_when_ready, args=(HOST, port, url), daemon=True
         ).start()
     else:
-        print(f"RenPySlim 本地服务已启动：{url}", flush=True)
-    _start_tray(f"http://{HOST}:{port}/")
+        print(f"RenPySlim 本地服务已启动：{display}", flush=True)
+    _start_tray(url, display)
 
     import uvicorn
     from web.app import app  # noqa: F401
 
-    print(f"RenPySlim 已启动：{url}")
+    print(f"RenPySlim 已启动：{display}")
     print("退出方式：托盘图标右键→退出工具，或界面里的“退出工具”按钮。")
     try:
         uvicorn.run(app, host=HOST, port=port, log_level="warning")

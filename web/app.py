@@ -642,6 +642,9 @@ def api_env():
     env_info["sevenzip"] = bool(archives.find_7zip())
     return {"ok": True, "version": rtools.__version__,
             "environment": env_info,
+            # 是否需要会话令牌：前端据此判断"这个标签页有没有写权限"，
+            # 只读环境（裸 uvicorn / 测试）为 False，行为与从前一致。
+            "token_required": bool(_expected_token()),
             "presets": {k: v.label for k, v in PRESETS.items()}}
 
 

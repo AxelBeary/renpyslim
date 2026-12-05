@@ -200,7 +200,8 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
    从地址栏抹掉，每次写请求带 `X-RenPySlim-Token` 头。
    口径是**只校验写操作**（POST/PUT/PATCH/DELETE）——GET 一律不要令牌，
    所以 `curl 127.0.0.1:PORT/api/env` 这类只读探活、CI 与发版 smoke 都不受影响。
-   直接 `uvicorn web.app:app` 裸跑或没设 `RENPYSLIM_TOKEN` 时**不校验**（旧行为），
+   会话是否需要令牌可读 `GET /api/env` 的 `token_required` 字段（不需要时前端不会
+   提示缺权限）；裸跑 `uvicorn web.app:app` 或没设 `RENPYSLIM_TOKEN` 时**不校验**（旧行为），
    自动化脚本若要调写接口，二选一：设环境变量 `RENPYSLIM_TOKEN=<tok>` 并在请求里
    带同名值，或干脆走无头 CLI（推荐——Agent 本来就不该操作图形界面）。
 
@@ -488,7 +489,9 @@ Notes:
    and sends `X-RenPySlim-Token` on every write. Only **writes** (POST/PUT/PATCH/DELETE)
    are checked — GET never needs a token, so read-only probes such as
    `curl 127.0.0.1:PORT/api/env` and the CI / release smoke tests are unaffected.
-   Running bare `uvicorn web.app:app` (or without `RENPYSLIM_TOKEN`) skips the check
+   Whether a token is required is reported by `GET /api/env` (`token_required`),
+   so a page without one can say so. Running bare `uvicorn web.app:app` (or without
+   `RENPYSLIM_TOKEN`) still skips the check
    (the old behaviour). Automation that must call a write endpoint should either set
    `RENPYSLIM_TOKEN` and send the same value, or just use the headless CLI
    (preferred — agents should not drive the GUI anyway).

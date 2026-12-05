@@ -1,6 +1,7 @@
 # 依赖冻结清单（lockfile）：由 pip freeze 生成并逐条精确 pin，含传递依赖与构建工具。
 # 两个用途：
-#   1) release.yml 以 -c 约束安装，exe 构建版本可复现、可审计；
+#   1) release.yml 以 -r 整份安装（带 hash，pip 自动进入 --require-hashes），
+#      exe 构建版本可复现、可审计；
 #   2) 让 Dependabot 的安全告警覆盖 starlette/pydantic/anyio 等传递依赖
 #      ——只有 >= 下限的清单看不见它们，抬下限也护不到它们。
 # 重生成口径（每次动依赖后必做，详见 docs/CONTRIBUTING.md「依赖更新」四步）。

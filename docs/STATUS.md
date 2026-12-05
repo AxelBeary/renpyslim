@@ -1,14 +1,62 @@
-# RenPySlim 交接状态（截至 2026-11-28：v0.18.0 已发版）
+# RenPySlim 交接状态（截至 2026-12-05：v0.19.0 已备好，等打标签）
 
 > 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
 
-## 当前版本：v0.18.0（已发布）
+## 当前版本：v0.19.0（已备好，等 tag）
 
 > 版本号唯一来源是 `rtools/__init__.py` 的 `__version__`，`updater` 直接读它
 > 与 GitHub 的 `releases/latest` 比对，没有第二处硬编码。
-> 发版：`git tag v0.18.0 && git push origin v0.18.0`，release.yml 自动构建
+> `pyproject.toml` 的 `version` 由测试钉住必须与它一致（v0.19.0 起）。
+> 发版：`git tag v0.19.0 && git push origin v0.19.0`，release.yml 自动构建
 > 两个 exe 并发布（发布前会跑全量 pytest，红了不发版）。
 
+### v0.19.0（2026-12-05）：十个 PR 落地 + 外部评审闭环 + 会话令牌 + 可安装包
+
+本版把 2026-12-04 的十个 PR 与随后两轮外部评审的结论收口，并补掉两处
+"会静默骗用户"的发版前缺陷。
+
+1. **功能面（十个 PR 批次）**：配置规则 `renpyslim.toml`、分辨率降采样、
+   Opus 音频、RPA 内容寻址去重与 by-type 分包、AST/pickletools 混合引用扫描、
+   Live2D/Spine 图集保护、Remap v2 链式回调、离线 HTML 差异报告、`/api/probe`、
+   极简/专家 UI 切换、SDK 浏览按钮、macOS `.app` 助手与构建脚本，以及
+   `pyproject.toml` 真正能 `pip install .`（含前端静态文件与托盘图标的 data-files）。
+   其中"已实现但尚未接进主流水线"的六项（分辨率降采样、Opus、toml 规则、
+   RPA 分包、Remap v2、HTML 报告）在本版仍是带单测的能力函数：没有调用点、
+   默认不生效，`OptimizeOptions` 对应字段已就地标注，别当成已上线。
+2. **外部评审闭环**：十条 PR 的 24 条问题逐条研判，决策与理由全部写进
+   `docs/AUDIT-2026-12-05-REVIEW.md`（✅ 已修 / ❌ 不采纳并写明依据）。
+   会静默改坏游戏的三条（多帧动画被压成单帧、JPEG 重编码叠一次损失、
+   RPA 索引长度拿 stat 当写入长度）与会静默骗用户的三条（cache 未初始化变量、
+   `/api/reveal` 不看返回码、i18n 缺词）全部修掉并有回归用例。
+3. **安全**：本地服务写接口增加会话令牌（只校验 POST/PUT/PATCH/DELETE，
+   GET 不拦，CI 的 `curl /api/env` 探活不受影响）；`requirements-lock.txt`
+   每个 pin 列出该版本全部制品的 sha256，`release.yml` / `release-macos.yml`
+   改为 `-r` 整份安装（带 hash 后不能再走 `-c` 加内联 pyinstaller）。
+4. **发版前补的两处缺陷（本版新修）**：
+   - **令牌没覆盖到的两个入口**：托盘图标与"第二个实例"打开的都是不带
+     `?t=` 的地址，页面能看不能动——点任何按钮都只报"缺少或错误的会话令牌"。
+     托盘改为用带令牌的地址打开（工具提示仍用不带令牌的展示地址，令牌不再
+     出现在控制台输出里）；第二个实例跨进程拿不到令牌（令牌只活在运行中的
+     那个进程里），所以它打开的页面会显示八语横幅，并把 403 换成"从托盘图标
+     重新打开"的指引，而不是让用户逐条撞错误。**这是已知限制**：拖文件到
+     已运行的窗口后落到的那一页是只读的，要操作请从托盘重新打开。（把令牌
+     写进受保护文件能让它自动可用，但那等于把令牌交给同机同用户进程，与这道
+     防护的目的相悖，故不做。）
+   - **版本号漂移**：`pyproject.toml` 写着 0.18.1、`__version__` 是 0.18.0，
+     `pip install .` 与 `--version` 会各说各话。本版两处对齐到 0.19.0，并加
+     `test_pyproject_version_matches_runtime_version` 钉死。
+5. **验证（本机实测）**：`pytest tests -q` **599 passed / 23 skipped**；
+   `ruff --select F,E9` 与 `node --check` 全绿；`pip check` 无破损依赖；
+   干净 venv 里 `pip install -r requirements-lock.txt` 成功且依赖可导入；
+   `pip wheel .` 产出的 wheel 含 `web/static/*` 与三个图标；PyInstaller 6.22.3
+   按 `RenPySlim.spec` 在 Python 3.13 本机构建出两个 exe（`RenPySlim.exe`
+   32.1 MB / `RenPySlim-cli.exe` 22.7 MB），`--version` 报 `renpyslim 0.19.0`，
+   参数错误按契约走 JSON 加退出码 1；真起 GUI（无浏览器、无托盘）实测
+   `GET /api/env` → `token_required: true`、无令牌 POST → 403 加 `need_token`。
+
+**已知限制（诚实记录）**：lock 仍未按平台拆分（Windows 专用的 pywin32-ctypes /
+pefile 也在里面，实测它们在 PyPI 都有 sdist，macOS/Linux 上 `-r` 全量装不会失败）；
+macOS 二进制/公证与 Linux AppImage 分发仍未做。
 ### v0.18.0（已发布 2026-11-28）：Linux 源码运行 + 交叉审计修复 + 编码卫生
 
 本版三批内容：
