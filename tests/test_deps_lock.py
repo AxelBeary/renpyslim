@@ -303,8 +303,12 @@ def test_release_workflows_install_lock_as_requirements_not_constraints():
 
     mac_text = (wf / "release-macos.yml").read_text(encoding="utf-8")
     mac = runs_of("release-macos.yml")
-    assert "-c requirements-lock.txt" in mac, (
-        "release-macos.yml 用 -r 会因缺 macOS 专属依赖而失败（v0.19.0 实测）"
+    assert "requirements-lock.txt" in mac_text, "macOS 的版本约束要从 lock 派生"
+    assert "-c _constraints.txt" in mac, (
+        "release-macos.yml 应当用从 lock 派生的纯版本清单作约束"
+    )
+    assert "-c requirements-lock.txt" not in mac, (
+        "带 hash 的 lock 即便当 -c 用也会触发 --require-hashes，macOS 上必然失败"
     )
     assert "upload-artifact" in mac_text, "macOS 产物应只作构建产物上传"
     assert "gh release" not in mac_text, (
