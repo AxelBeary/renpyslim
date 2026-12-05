@@ -1,8 +1,8 @@
-# RenPySlim 交接状态（截至 2026-12-05：v0.19.0 已备好，等打标签）
+# RenPySlim 交接状态（截至 2026-12-05：v0.19.0 已发版；发版后补丁在 main，未发版）
 
 > 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
 
-## 当前版本：v0.19.0（已备好，等 tag）
+## 当前版本：v0.19.0（已发布 2026-12-05；发版后补丁在 main，未发版）
 
 > 版本号唯一来源是 `rtools/__init__.py` 的 `__version__`，`updater` 直接读它
 > 与 GitHub 的 `releases/latest` 比对，没有第二处硬编码。
@@ -57,6 +57,34 @@
 **已知限制（诚实记录）**：lock 仍未按平台拆分（Windows 专用的 pywin32-ctypes /
 pefile 也在里面，实测它们在 PyPI 都有 sdist，macOS/Linux 上 `-r` 全量装不会失败）；
 macOS 二进制/公证与 Linux AppImage 分发仍未做。
+
+#### 发版后补记（2026-12-05 晚，未发版）
+
+v0.19.0 推上去后，这批十个 PR 的 Linux/macOS 路径**第一次**真正跑了 CI，暴露三类
+问题，全部已修并落在 main：
+
+1. **procutil 会话登记只增不删**（真 bug，仅 POSIX）：`_OWN_SESSION_PIDS` 的注释
+   从 v0.18 就写着"退出后摘牌，否则 pid 复用会错杀无关进程组"，但代码一直没写。
+   Linux 的 `test_procutil_clears_own_session_pid_after_exit` 当场抓住。现在正常/
+   超时/取消三条路径都摘牌（WSL Ubuntu 实测：跑完集合为空）。**Windows exe 不受
+   影响**——own_session 分支只在 POSIX 走。
+2. **macOS 发版装不起来**：lock 在 Windows 上生成，缺 macOS 独有的传递依赖
+   （`macholib`、`pyobjc-framework-Quartz`/`pyobjc-core`）；而且 pip 只要在**任一
+   输入**里见到 hash 就全局进 `--require-hashes`（把带 hash 的 lock 当 `-c` 用也
+   一样，两次实测）。macOS 改为从 lock 派生"纯版本"约束（唯一事实源仍是 lock），
+   产物只作 upload-artifact 冒烟、不进 Release。实测该流水线**首次跑通**：
+   构建 .app → ad-hoc 签名 → 起服务打 `/api/env` 冒烟 → dmg/zip → 79 MB artifact。
+3. **macOS 测试套件的 5 条平台假设**：APFS 大小写不敏感（改用现场探测）、桌面文案
+   拿 `os.name` 当判据（改 `sys.platform`）、DISPLAY 检查只对 Linux 成立、
+   Homebrew ffmpeg 不带 libvorbis（新增 `has_vorbis_encoder()` 探测，并把音频失败
+   原因透传到 warn，别只报"音频失败 N 项"）。另修 CI 探针两处：macOS 系统 PATH 里
+   没有 `python`；`cli.py env` 的结果 JSON 里没有 `version` 字段。
+
+**验证**：Windows / Linux / macOS / PR Fast Gate / Release-macOS 五条流水线全绿；
+本机 `pytest tests -q` 600 passed / 23 skipped；ruff F,E9 全绿。
+
+**未发版**：以上都在 main 上，没有打新标签。要发就走补丁版 `v0.19.1`——
+Windows exe 本身不受这轮修复影响，重新打包只为带上 macOS 发版能力与错误提示改进。
 ### v0.18.0（已发布 2026-11-28）：Linux 源码运行 + 交叉审计修复 + 编码卫生
 
 本版三批内容：

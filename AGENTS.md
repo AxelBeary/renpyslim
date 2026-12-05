@@ -104,6 +104,7 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
 **已知边界（不要夸大）**
 
 - **macOS 二进制/签名公证、Linux AppImage/可执行包分发没有做**，issue 里也列为后续里程碑。
+  2026-12-05 起 macOS 的**全量测试与 .app 构建**已在 GitHub 的 macOS runner 上跑通（CI（macOS）与 Release（macOS）双绿，产物只作构建产物上传、不进 Release）；**真机双击与签名公证仍未验证**，别把 CI 绿当成直接给玩家可用。
   真实可用的分发形态仍只有 Windows exe（官方 Ren'Py 的 exe 形态）。
 - **分发打包（`full` / `package`）的 Linux 路径已实测**：官方 SDK 在两种环境跑通
   `package --platforms linux` 并产出 tar.bz2——Ubuntu 24.04 / aarch64 的 proot（官方
@@ -229,7 +230,7 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
 | `找不到 Ren'Py SDK` | 用 `--sdk` 指定 SDK 目录，或先 `env` 体检 |
 | 压缩包解不开 | 确认是否需要 `--password`；RAR 需要系统装有 unrar 类工具时看报错提示；tar 系不需要密码 |
 | `renpy.sh 没有执行权限` | 按提示跑 `chmod +x <SDK目录>/renpy.sh`（从 Windows 盘 / 备份里解出来的 SDK 常丢执行位） |
-| 音频没变小 | 检查 FFmpeg 是否在 PATH（`env` 可见） |
+| 音频没变小 / 报没有 libvorbis 编码器 | 检查 FFmpeg 是否在 PATH（`env` 可见）；macOS 的 Homebrew ffmpeg 默认不带 libvorbis，OGG 相关会明确报错，需换带 libvorbis 的构建 |
 | `磁盘空间不足` 报错 | 预检已给出所需/可用空间；清理目标磁盘，或用 `--work-root` / `--output` 指到空间充足的磁盘后重试（仅 `optimize` / `full` 支持这两个参数；`analyze` / `slimapk` 请清理空间或换盘） |
 | JSON 里中文乱码 | 是终端编码问题，不是工具问题；stdout 本身是 UTF-8 |
 | `test_deps_lock` 报红 | 冻结清单 requirements-lock.txt 与两份清单脱节、或版本跌回已知有洞的版本；先把依赖升到实测通过版再按该文件头部口径重生成 lock |
@@ -362,7 +363,10 @@ failure; the `passed / failed` counts are the real signal.
 
 - **macOS binaries / signing and notarisation, and Linux AppImage / executable-package
   distribution are not done**; the issue lists them as later milestones. The only real
-  distribution form is still the Windows exe.
+  distribution form is still the Windows exe. Since 2026-12-05 the full test suite and
+  the .app build run on GitHub macOS runners (CI (macOS) and Release (macOS) both green;
+  artefacts are uploaded as build artefacts only, never published). Real-hardware
+  launch and notarisation remain unverified.
 - **Packaging (`full` / `package`) on Linux has been smoke-tested**: the official
   SDK produced a tar.bz2 from `package --platforms linux` in two environments —
   Ubuntu 24.04 / aarch64 under proot (official ARM64 SDK 8.6.1) and WSL Ubuntu
@@ -524,7 +528,7 @@ commands mirror `.github/workflows/ci.yml` verbatim:
 | `找不到 Ren'Py SDK` | Pass `--sdk <dir>` or run `env` first |
 | Archive won't extract | Check whether `--password` is needed; for RAR, ensure an unrar-compatible tool is installed and follow the error prompt; tar has no encryption |
 | `renpy.sh is not executable` | Run `chmod +x <sdk>/renpy.sh` as the message says (SDKs copied from a Windows disk or a backup often lose the exec bit) |
-| Audio unchanged | Ensure FFmpeg is on PATH (visible in `env`) |
+| Audio unchanged / reports no libvorbis encoder | Ensure FFmpeg is on PATH (visible in `env`); the Homebrew ffmpeg build on macOS ships without libvorbis, so OGG work fails with an explicit message — use a build that has it |
 | `磁盘空间不足` / "not enough disk space" | The pre-check reports required vs available; clean that disk, or pass `--work-root` / `--output` pointing at a roomier disk and retry (only `optimize` / `full` accept them; for `analyze` / `slimapk`, clean up or switch drives) |
 | Garbled Chinese in JSON | Terminal encoding issue only; stdout is UTF-8 |
 | `test_deps_lock` failures | requirements-lock.txt drifted from the two manifests, or a version fell back to one with known CVEs; upgrade to verified versions, then regenerate the lock per its header recipe |
