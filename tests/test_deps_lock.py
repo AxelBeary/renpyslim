@@ -272,25 +272,65 @@ def test_lock_body_is_sorted():
     )
 
 def test_release_workflows_install_lock_as_requirements_not_constraints():
-    """发版流水线必须以 -r 装 lock，不能再用 -c 约束 + 内联包。
+    """Windows 发版按 -r 装整份 lock；macOS 冒烟构建按 -c 约束，两边故意不同。
 
-    lock 带 sha256 后，pip 见到任一 hash 就全局进入 --require-hashes 模式，
-    该模式要求所有需求都 pin 到 ==。内联的 `pip install pyinstaller` 没 pin，
-    实测直接报 “all requirements must have their versions pinned with ==”。
-    这条守的是"别把发版改回去"——它只在打 tag 时才跑，坏了要等发版才发现。
+    两次实测把口径钉在这里：
+    - Windows（release.yml）：lock 带 sha256 后 pip 自动进 --require-hashes，
+      内联的 pip install pyinstaller 没 pin 会当场报 all requirements must
+      have their versions pinned，所以必须 -r 整份装。
+    - macOS（release-macos.yml）：同一份 lock 在 Windows 上生成，天生缺
+      macOS 独有的传递依赖（pyinstaller->macholib、pystray->
+      pyobjc-framework-Quartz->pyobjc-core），而 pyobjc 只发 macOS wheel，
+      塞进跨平台 hash 清单会让 Windows 侧无制品可装。因此 macOS 退回
+      版本冻结 + 约束模式；前提是那边产物只作 upload-artifact 冒烟、不进
+      Release——下面三条一起守。
     """
-    import re
     root = Path(__file__).resolve().parent.parent
-    for name in ("release.yml", "release-macos.yml"):
-        text = (root / ".github" / "workflows" / name).read_text(encoding="utf-8")
-        # 只看真正执行的 run 行，注释里提到 -c 是说明性文字，不算违规
-        runs = [ln for ln in text.splitlines()
-                if ln.strip().startswith(("run:", "pip install"))]
-        joined = chr(10).join(runs)
-        assert "requirements-lock.txt" in joined, f"{name} 没有装 lock"
-        assert "-c requirements-lock.txt" not in joined, (
-            f"{name} 又用 -c 把 lock 当约束文件了：hash 模式会与内联包冲突"
+    wf = root / ".github" / "workflows"
+
+    def runs_of(name: str) -> str:
+        text = (wf / name).read_text(encoding="utf-8")
+        # 只看真正执行的 run 行：注释里提到 -c / -r 是说明性文字，不算违规
+        return chr(10).join(ln for ln in text.splitlines()
+                            if ln.strip().startswith(("run:", "pip install")))
+
+    win = runs_of("release.yml")
+    assert "requirements-lock.txt" in win, "release.yml 没有装 lock"
+    assert re.search(r"-r requirements-lock\.txt", win), (
+        "release.yml 必须以 -r 安装整份 lock（hash 校验是 Windows exe 的完整性依据）"
+    )
+    assert "-c requirements-lock.txt" not in win
+
+    mac_text = (wf / "release-macos.yml").read_text(encoding="utf-8")
+    mac = runs_of("release-macos.yml")
+    assert "-c requirements-lock.txt" in mac, (
+        "release-macos.yml 用 -r 会因缺 macOS 专属依赖而失败（v0.19.0 实测）"
+    )
+    assert "upload-artifact" in mac_text, "macOS 产物应只作构建产物上传"
+    assert "gh release" not in mac_text, (
+        "macOS 产物若也发进 Release，就必须与 exe 同级做 hash 校验；否则只该作冒烟产物"
+    )
+
+
+
+
+# 有些依赖只在**别的平台**上被要求，却必须出现在这份 Windows 生成的 lock 里：
+# release.yml（Windows，hash 校验）与 macOS 的约束安装都从这份 lock 取版本，
+# 在 Windows 上重生成会把这类条目漏掉（v0.19.0 实测：macholib 缺失导致
+# macOS 发版报 “In --require-hashes mode, all requirements must have their
+# versions pinned”）。
+_CROSS_PLATFORM_SIBLINGS = {
+    # PyInstaller 在 macOS 上要 macholib，Windows 上不装 → 只会被漏掉
+    "macholib": "PyInstaller 的 macOS 传递依赖",
+}
+
+def test_cross_platform_siblings_are_frozen():
+    """别的平台才需要的传递依赖也得 pin 住，否则那条平台的发版装不起来。"""
+    vers, hashes = _parse_lock()
+    for name, why in _CROSS_PLATFORM_SIBLINGS.items():
+        key = _canon(name)
+        assert key in vers, (
+            f"{name}（{why}）不在 lock 里：在 Windows 上重生成 lock 会把这条漏掉，"
+            "macOS 发版的 --require-hashes 安装会当场失败"
         )
-        assert re.search(r"-r requirements-lock\.txt", joined), (
-            f"{name} 应当以 -r 安装整份 lock"
-        )
+        assert hashes.get(key), f"{name} 没有 sha256，--require-hashes 下等于没锁"

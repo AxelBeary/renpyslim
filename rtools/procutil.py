@@ -151,6 +151,9 @@ def _kill_tree(proc) -> None:
             # 直接子进程可能已退出、孙进程仍活着占着管道；poll() 非空
             # 也不能提前返回，否则超时收尾会把管道一直挂住。
             _kill_process_group(proc.pid)
+            # 组已经收掉，登记立刻摘除：留着等于让这条 pid 一直占着
+            # "我创建的会话"身份，pid 被系统复用后会错杀无关进程组。
+            _OWN_SESSION_PIDS.discard(proc.pid)
         elif proc.poll() is not None:
             return                      # 已经退出，无需再杀
         else:
@@ -283,6 +286,12 @@ def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
                 # 会让这一刻之后到达的 _kill_tree 看不出"这是我们的会话"，
                 # 退化成只杀直接子进程。活着的继续留着，由 _kill_tree 收完尾
                 # 自己摘——两条路径不会同时摘同一个 pid。
+                #
+                # 2026-12-05：上面这段话一直只有注释、没有代码（_OWN_SESSION_PIDS
+                # 只增不删），Linux CI 的 test_procutil_clears_own_session_pid_
+                # after_exit 当场抓住。现在按上面写的口径真正摘牌。
+                if own_session and proc.poll() is not None:
+                    _OWN_SESSION_PIDS.discard(proc.pid)
     return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 

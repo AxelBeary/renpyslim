@@ -275,7 +275,10 @@ def test_partial_results_include_all_finished_jobs(tmp_path):
         release.set()
 
     assert "error" not in run.outcome, run.outcome.get("error")
-    assert finished == [0, 1, 2, 3]
+    # 线程池只保证"四个都跑了"，不保证完成顺序：Linux 3.13 跑出过
+    # [0, 2, 1, 3]（v0.19.0 发出的第一次 CI 实测）。按集合断言，
+    # 否则这条用例是在赌调度。
+    assert sorted(finished) == [0, 1, 2, 3]
     partial = run.outcome["partial"]
     saved = sum(r.get("saved", 0) for r in partial)
     assert saved == sum(10 * (i + 1) for i in range(4)), \
