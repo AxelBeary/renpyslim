@@ -15,10 +15,13 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import pickle
 import zlib
 from pathlib import Path
 from typing import BinaryIO, Dict, List, Tuple
+
+logger = logging.getLogger(__name__)
 
 PREFIX_LEN = 25
 OFFICIAL_KEY = 0x42424242   # 官方固定密钥（减少版本间差异）
@@ -249,29 +252,49 @@ class RpaWriter:
         self._entries[name] = [(offset ^ self.key, size ^ self.key, b"")]
 
     def add_file(self, name: str, src: str) -> None:
+        """按文件内容写条目，索引长度以**实际写入字节数**为准。
+
+        不能拿 stat().st_size 当写入长度：stat 与读循环之间存在时间窗，
+        源文件在这期间被改写（同进程的另一个优化器、杀软隔离、外部工具
+        也在处理 _rtools_work）就会对不上——索引记 100 而写了 200，
+        read() 的短读校验会报"数据被截断"，更糟的是写多了会**污染紧随
+        其后的条目**（offset 没错，于是静默读到别人的字节）。
+        实测复现：文件从 100 增长到 200 后，条目只读回 100 字节。
+        """
         name = name.replace("\\", "/")
         p = Path(src)
-        size = p.stat().st_size
-        if self._dedup and size > 0:
+        size_hint = p.stat().st_size
+        digest = None
+        if self._dedup and size_hint > 0:
             h = hashlib.sha256()
             with open(p, "rb") as fh:
                 for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                     h.update(chunk)
             digest = h.hexdigest()
-            hit = self._blob_index.get((size, digest))
+            hit = self._blob_index.get((size_hint, digest))
             if hit is not None:
                 off_hit, len_hit = hit
                 self._entries[name] = [(off_hit ^ self.key, len_hit ^ self.key, b"")]
-                self.dedup_saved_bytes += size
+                self.dedup_saved_bytes += size_hint
                 return
         self._f.write(b"Made with Ren'Py.")
         offset = self._f.tell()
+        written = 0
         with open(p, "rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 self._f.write(chunk)
-        if self._dedup and size > 0:
-            self._blob_index[(size, digest)] = (offset, size)
-        self._entries[name] = [(offset ^ self.key, size ^ self.key, b"")]
+                written += len(chunk)
+        if written != size_hint:
+            # 不失败：写进去的就是写进去的，以实际字节为准，但那说明
+            # 源文件在读取期间变过，要留下痕迹（否则体积/去重统计会对不上）
+            logger.warning("%s 在写入封包期间大小发生变化（stat %d -> 实写 %d），"
+                           "索引按实际写入长度记录。", src, size_hint, written)
+        # 去重索引只在"哈希与长度来自同一份内容"时才可登记：
+        # 文件变过的话 digest 对应的已经不是这 written 个字节，登记就会把
+        # 后续同内容文件错误地指向一段被改过的数据。
+        if self._dedup and written > 0 and digest and written == size_hint:
+            self._blob_index[(written, digest)] = (offset, written)
+        self._entries[name] = [(offset ^ self.key, written ^ self.key, b"")]
 
     def close(self) -> None:
         index_off = self._f.tell()

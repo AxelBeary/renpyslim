@@ -1,6 +1,7 @@
 """通用小工具：各处共用的小函数归一到这里，避免复制粘贴。"""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import unicodedata
 from typing import Iterable, Optional
@@ -27,8 +28,18 @@ def safe_join(base: Path, member: str) -> Optional[Path]:
     if norm.startswith("/"):
         return None
     parts = [seg for seg in norm.split("/") if seg and seg != "."]
-    # .. 穿越、盘符（C: 之类，合法文件名里不会出现冒号）一律拒绝
-    if not parts or any(seg == ".." or ":" in seg for seg in parts):
+    if not parts or any(seg == ".." for seg in parts):
+        return None
+    # 冒号要分两种情况（原注释写"合法文件名里不会出现冒号"，在 POSIX 上是错的）：
+    # - **盘符**必须一律拒绝：C:/x、D:x 这种在 Windows 上会被解析成绝对路径，
+    #   是 zip-slip 的经典写法，且 Windows 上冒号还意味着 NTFS 备用数据流
+    #   （a.txt:b 会写到 a.txt 的隐藏流里）。这条与平台无关，永远拒。
+    # - **仅出现在文件名中部的冒号**在 POSIX 上完全合法（"12:30.png"），
+    #   以前被一并拒掉属于误杀；只在 Windows 上继续拒。
+    if any(":" in seg for seg in parts) and os.name == "nt":
+        return None
+    # 盘符形态与平台无关地拦住（也是下面 resolve 之前最便宜的一道）
+    if len(parts[0]) >= 2 and parts[0][1] == ":":
         return None
     base_res = base.resolve()
     out = base.joinpath(*parts)

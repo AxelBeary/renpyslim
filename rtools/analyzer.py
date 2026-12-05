@@ -211,13 +211,26 @@ def analyze(assets: list[AssetInfo], root: str, mode: str,
 
 def find_case_mismatches(game_dir: str, ref_index) -> list[dict]:
     """只读体检：检测脚本引用的相对路径与磁盘真实文件名的大小写错配（防 Windows 正常、Linux/Mac/Android 崩溃）。"""
+    import os
     import re
     from pathlib import Path
+    from .archives import _is_link_or_junction
     gdir = Path(game_dir)
     actual_by_lower: dict[str, str] = {}
-    for p in gdir.rglob("*"):
-        if p.is_file():
-            rel = p.relative_to(gdir).as_posix()
+    # 走 os.walk + 显式跳过链接，不用 rglob：junction/软链会让 rglob 穿到
+    # 树外（成环时路径过长抛错），把无关文件也算成"本工程的文件"，
+    # 于是报告里出现用户目录里根本不存在的错配。
+    for dirpath, dirnames, filenames in os.walk(gdir, followlinks=False):
+        dp = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not _is_link_or_junction(dp / d)]
+        for fn in filenames:
+            fp = dp / fn
+            try:
+                if _is_link_or_junction(fp) or not fp.is_file():
+                    continue
+                rel = fp.relative_to(gdir).as_posix()
+            except (OSError, ValueError):
+                continue
             actual_by_lower[rel.lower()] = rel
 
     pat = re.compile(r'["\']([^"\'\n]+?\.(?:png|jpg|jpeg|webp|ogg|opus|mp3|wav|mp4|webm|ttf|otf))["\']', re.I)

@@ -271,9 +271,17 @@ async function analyze() {
     const note = document.getElementById("probenote");
     if (note) {
       if (probe && probe.ok) {
-        const k = probe.kind;
-        const key = k === "apk" ? "probe_apk" : k === "archive" ? "probe_archive"
-          : k === "file" ? "probe_file" : "probe_dir";
+        // kind -> 文案键必须逐一对上：backend 会返回 project/dist/apk/
+        // archive/file 五种，漏一个就会显示成别的意思（dist 曾落进
+        // probe_dir，把"成品"说成"工程"，正好是最容易误判的一种）。
+        const PROBE_KEYS = {
+          project: "probe_dir",
+          dist: "probe_dist",
+          apk: "probe_apk",
+          archive: "probe_archive",
+          file: "probe_file",
+        };
+        const key = PROBE_KEYS[probe.kind] || "probe_dir";
         note.textContent = tf(key, { name: probe.name || "" });
         note.classList.remove("hidden");
       } else {

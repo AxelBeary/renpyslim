@@ -13,12 +13,15 @@ rtools/vendor/unrpyc/；署名见 THIRD_PARTY_NOTICES.md）。
 """
 from __future__ import annotations
 
+import logging
 import sys
 import os
 from pathlib import Path
 
 from .models import SKIP_DIRS
 from .archives import _is_link_or_junction
+
+logger = logging.getLogger(__name__)
 
 
 # vendored unrpyc 要求 unrpyc.py 与 decompiler/ 包在同一个
@@ -57,6 +60,15 @@ def decompile_scripts(root: str, progress=None,
     """
     unrpyc = _import_unrpyc()
     root_p = Path(root)
+    # root 自身是软链/junction 时 os.walk 的 dirnames 过滤管不到起点，
+    # 反编译会直接在树外**生成 .rpy 文件**（比 clean_junk 的删除更难收拾）。
+    # 不拒绝（用户可能就是故意指向那个目录），但要说清楚实际动的是哪。
+    try:
+        if _is_link_or_junction(root_p):
+            logger.warning("反编译：目标目录本身是符号链接/junction，"
+                           "产物会写进其真实路径 %s", os.path.realpath(root_p))
+    except OSError:
+        pass
     files = []
     candidates = []
     for dirpath, dirnames, filenames in os.walk(root_p, followlinks=False):

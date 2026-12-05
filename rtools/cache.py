@@ -121,12 +121,21 @@ def store_self(optimized: str, action_key: str) -> None:
 
 
 def _prune_if_needed() -> None:
-    """缓存总体积超上限时，从最旧的文件开始淘汰到 90% 以下。"""
+    """缓存总体积超上限时，从最旧的文件开始淘汰到 90% 以下。
+
+    限频判据（_last_prune）本来就是"读-改-写"三步，而本工具的优化任务
+    是线程池并行跑的：多个 worker 同时进来都能读到旧时间戳，于是同时
+    开始扫盘淘汰——_PRUNE_LOCK 声明出来就是为了堵这个窗口，之前它只被
+    声明、从未使用，等于没有互斥。这里把它真正用上（临界区只保住
+    "判定 + 记录时间戳"，扫盘删文件的耗时部分放锁外，避免把并行写缓存
+    的 worker 一起卡住）。
+    """
     import time
     now = time.time()
-    if now - _last_prune[0] < _PRUNE_MIN_INTERVAL:
-        return
-    _last_prune[0] = now
+    with _PRUNE_LOCK:
+        if now - _last_prune[0] < _PRUNE_MIN_INTERVAL:
+            return
+        _last_prune[0] = now
     try:
         files = []
         for f in CACHE_DIR.rglob("*"):

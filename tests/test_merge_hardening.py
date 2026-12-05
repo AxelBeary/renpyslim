@@ -216,3 +216,95 @@ def test_clean_junk_does_not_count_through_links(tmp_path: Path):
     res = cleanup.clean_junk(str(proj))
     assert res["freed_bytes"] < 1_000_000, "体积统计穿过了链接"
     assert (outside / "huge.bin").exists(), "树外文件被删了"
+
+# --------------------------------------------------------------------------
+# 第二轮复核（2026-12-05 下半天）新确证的缺陷
+# --------------------------------------------------------------------------
+def test_rpa_add_file_indexes_actual_written_bytes(tmp_path: Path):
+    """add_file 的索引长度必须以**实际写入**为准，不能拿 stat 值充数。
+
+    坏法：stat() 与读循环之间文件被改写（并行优化、杀软隔离、外部工具），
+    索引记 100 而写了 200 —— 读回来只有 100 字节（短读校验兜住，不静默），
+    写多了更糟：会污染紧随其后的条目。实测文件从 100 涨到 200 后条目被截断。
+    """
+    from rtools import rpa
+
+    src = tmp_path / "a.bin"
+    src.write_bytes(b"A" * 100)
+    out = tmp_path / "x.rpa"
+
+    real_stat = Path.stat
+
+    def short_stat(self, *a, **k):
+        st = real_stat(self, *a, **k)
+        if self.name == "a.bin":
+            vals = list(st)
+            vals[6] = 100          # 谎报 st_size
+            import os as _os
+            return _os.stat_result(vals)
+        return st
+
+    orig_open = open
+
+    def grow_open(p, mode="r", *a, **k):
+        if mode == "rb" and str(p).endswith("a.bin"):
+            Path(p).write_bytes(b"A" * 200)   # 读之前长大了
+        return orig_open(p, mode, *a, **k)
+
+    w = rpa.RpaWriter(str(out), dedup=False)
+    with patch.object(Path, "stat", short_stat):
+        with patch("builtins.open", grow_open):
+            w.add_file("a.bin", str(src))
+    w.add("b.bin", b"B" * 10)      # 后面还有一个条目
+    w.close()
+
+    with rpa.RpaArchive(str(out)) as arc:
+        assert arc.read("a.bin") == b"A" * 200, "索引长度与实际写入不符"
+        assert arc.read("b.bin") == b"B" * 10, "后续条目被污染"
+
+
+def test_cache_prune_lock_is_actually_used():
+    """_PRUNE_LOCK 不能是摆设：限频判据是读-改-写，并行 worker 会一起扫盘。"""
+    import inspect
+    from rtools import cache
+    src = inspect.getsource(cache._prune_if_needed)
+    assert "_PRUNE_LOCK" in src, "_PRUNE_LOCK 被声明却没用，并行下等于没有互斥"
+
+
+def test_safe_join_rejects_drive_letters_but_not_posix_colons(tmp_path: Path):
+    """盘符一律拒；POSIX 上文件名中部的冒号是合法的，不该误杀。
+
+    坏法：旧版对任何含冒号的段都返回 None，POSIX 上 "12:30.png" 这种
+    完全合法的资源名会被静默跳过（Windows 上仍要拒：冒号是 NTFS 数据流）。
+    """
+    from rtools.utils import safe_join
+    # 这三条在任何平台都必须拒（盘符是 zip-slip 的经典写法；
+    # Windows 上冒号还意味着 NTFS 备用数据流）
+    assert safe_join(tmp_path, "C:/Windows/win.ini") is None
+    assert safe_join(tmp_path, "D:x") is None
+    assert safe_join(tmp_path, "//server/share/x") is None
+    # 这一条只在 POSIX 上验证：Windows 上 os.name=="nt" 分支仍然拒冒号
+    # （那是刻意的），所以 Windows 跑这段没有判别力，但也不算误报。
+    if os.name != "nt":
+        assert safe_join(tmp_path, "12:30.png") is not None
+
+def test_probe_ui_maps_every_backend_kind():
+    """前端"识别为：…"必须覆盖后端所有 kind，且八语都有键。
+
+    坏法：PROBE_KEYS 漏了 dist 时，成品会被显示成"工程"——正好是最容易
+    误判的一种；缺键则退化成显示英文键名。两种都不报错，只是说错话。
+    """
+    import re
+    root = Path(__file__).resolve().parent.parent
+    appjs = (root / "web/static/app.js").read_text(encoding="utf-8")
+    i18n = (root / "web/static/i18n.js").read_text(encoding="utf-8")
+
+    m = re.search(r"const PROBE_KEYS = \{(.*?)\};", appjs, re.S)
+    assert m, "app.js 里找不到 PROBE_KEYS 映射"
+    mapping = dict(re.findall(r"(\w+): \"(probe_\w+)\"", m.group(1)))
+
+    # 后端 /api/probe 能返回的全部 kind（detect_mode 的两种 + 三种特判）
+    for kind in ("project", "dist", "apk", "archive", "file"):
+        assert kind in mapping, f"kind {kind} 没有对应文案键"
+        key = mapping[kind]
+        assert len(re.findall(r"\b%s:" % key, i18n)) == 8, f"{key} 八语不全"
