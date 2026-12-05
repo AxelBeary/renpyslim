@@ -143,6 +143,7 @@ Puedes fijar otro puerto con la variable `RENPYTOOLS_PORT`.
 | Seguridad al abrir/localizar | Todas las rutas se normalizan antes de usarse (se colapsan los `..`, solo rutas absolutas locales, se rechazan UNC/recursos de red); abrir la carpeta o seleccionar el archivo se hace mediante la API del Shell del sistema (sin construir líneas de comandos) y nunca se ejecutan archivos |
 | Privacidad del historial | El historial de tareas solo guarda resúmenes y rutas de resultados, sin registros completos, y se puede borrar con un clic |
 | Solo local | El servicio escucha únicamente en 127.0.0.1 y verifica el origen de las peticiones — inaccesible desde fuera |
+| Token de escritura | Al iniciar se genera un token de sesión (URL → sessionStorage → `X-RenPySlim-Token`) que solo se exige para escrituras; otros procesos de la misma máquina no pueden suplantar la página |
 | Lint automático tras optimizar | La comprobación estática oficial está integrada en el flujo y se archiva como validation.txt |
 | Lista de cambios | Cada ejecución escribe changelog.json con cada modificación |
 

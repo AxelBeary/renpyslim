@@ -166,6 +166,7 @@ bu port doluyken sistem tarafından atanan boş bir porta otomatik geçer;
 | Güvenli açma/konumlandırma | Tüm yol parametreleri kullanılmadan önce normalize edilir (`..` katlanır, yalnızca bu makinenin mutlak yolları, UNC/ağ paylaşımları reddedilir); klasörü açma veya dosyayı seçme sistem Shell API'siyle yapılır (komut satırı birleştirilmez), dosyalar asla çalıştırılmaz |
 | Geçmiş gizliliği | Görev geçmişi yalnızca özeti ve çıktı yollarını saklar, tam günlüğü saklamaz; tek tıkla temizlenebilir |
 | Yalnızca yerel kullanım | Hizmet yalnızca 127.0.0.1'i dinler, istek kaynağını doğrular; dış ağdan erişim mümkün değildir |
+| Yazma API jetonu | Başlatmada bir oturum jetonu üretilir (URL → sessionStorage → `X-RenPySlim-Token`) ve yalnızca yazma isteklerinde istenir; aynı makinedeki diğer süreçler sayfayı taklit edemez |
 | Optimizasyon sonrası otomatik lint | Resmî statik denetim akışa gömülüdür, çıktı validation.txt olarak saklanır |
 | Değişiklik listesi | Her çalıştırmada changelog.json yazılır, her değişiklik kaydedilir |
 

@@ -173,6 +173,7 @@ python cli.py history --limit 20                   # 查看任务历史（--clea
 | 打开/定位安全 | 所有路径参数先归一化再使用（折叠 `..`、只收本机绝对路径、拒绝 UNC/网络共享），打开目录或选中文件交系统文件管理器（Windows Shell API / macOS `open` / Linux 文件管理器与 `xdg-open`，均不拼命令行、不经 shell），绝不执行文件 |
 | 历史隐私 | 任务历史只记摘要与产物路径、不记完整日志，可一键清空 |
 | 本地专用 | 服务只听 127.0.0.1，并校验请求来源，外网无法访问 |
+| 写接口令牌 | 启动界面时生成一次性会话令牌（URL 下发 → sessionStorage → `X-RenPySlim-Token`），只校验写操作；同机其它进程无法冒充页面改文件 |
 | 优化后自动 lint | 官方静态检查内置到流程，输出存档 validation.txt |
 | 修改清单 | 每次执行输出 changelog.json，记录每一处改动 |
 

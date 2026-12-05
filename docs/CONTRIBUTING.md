@@ -35,11 +35,15 @@ Dependabot 看不见（它只评估实际解析出的版本）。分工：
 
 - `requirements.txt` / `requirements-dev.txt`：人工抬下限（安全告警与发版周期驱动）
 - `requirements-lock.txt`：逐条精确 pin（含传递依赖与 PyInstaller）**并带每个
-  制品的 sha256**；`release.yml` / `release-macos.yml` 以 `-r` 整份安装它
+  制品的 sha256**；`release.yml`（Windows，发版产物）以 `-r` 整份安装它
   （pip 见到 hash 会自动进 `--require-hashes`，装到被替换的包即失败）。
-  **不能再用 `-c`**：约束文件里的 hash 与内联 `pip install pyinstaller` 会冲突，
-  实测报 `all requirements must have their versions pinned with ==`。
-  `ci.yml` 故意不锁，装最新版当预警
+  **不能再用 `-c` 直接指向它**：约束文件里的 hash 同样会触发 hash 模式，与内联
+  `pip install pyinstaller` 冲突，实测报 `all requirements must have their
+  versions pinned with ==`。`release-macos.yml` 因此改为"从 lock 派生纯版本约束"
+  （`-c _constraints.txt`）：这份 lock 在 Windows 上生成，缺 macOS 独有的
+  pyobjc-*，而 pyobjc 只发 macOS wheel、进不了跨平台 hash 清单（2026-12-05 两次
+  实测）。macOS 产物只作 upload-artifact 冒烟、**不进 Release**，这条前提由
+  `tests/test_deps_lock.py` 守着。`ci.yml` 故意不锁，装最新版当预警
 - `.github/dependabot.yml`：pip 生态 `open-pull-requests-limit: 0`，版本 bump PR 归零，
   安全更新 PR 不受此限照推（实测 `ignore` + `update-types` 压不住，别再加回去）
 
@@ -48,8 +52,11 @@ Dependabot 看不见（它只评估实际解析出的版本）。分工：
 1. 升到目标版本并跑门禁（三条逐字同 ci.yml）：`python -m pytest tests -q` +
    `ruff check --select F,E9 --exclude rtools/vendor rtools web cli.py main.py tests`
    + `python -m pip check`
-2. 重生成 lock：`python -m pip freeze` 覆盖 body，**保留文件头部的 `#` 注释行**
-   （具体命令见 requirements-lock.txt 头部；别用 `-Encoding ascii`，中文注释会被压成问号）
+2. 重生成 lock：按 `requirements-lock.txt` 头部脚本办——`pip freeze` 出 name==version，
+   再查 PyPI JSON 取该版本**全部制品**的 sha256，每个 pin 后跟 `--hash` 续行；
+   **保留文件头部的 `#` 注释行**（别用 `-Encoding ascii`，中文注释会被压成问号）。
+   顺手补回**只在别的平台才装**的传递依赖（目前是 macholib，见 lock 内注释），
+   否则别的平台按清单安装时会因缺 pin 失败
 3. 复跑 `python -m pytest tests -q`，确认 `tests/test_deps_lock.py` 五道守卫绿
 4. 同步 `docs/THIRD_PARTY_NOTICES.md` 的对应表（运行时依赖表填“使用版本”列；
    构建/测试工具表只有协议与用途两栏，不填版本）与 `docs/STATUS.md`

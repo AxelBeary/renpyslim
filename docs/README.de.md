@@ -165,6 +165,7 @@ wird automatisch ein vom System zugewiesener freier Port verwendet. Mit der Umge
 | Sicheres Öffnen/Zeigen | Alle Pfadparameter werden vor der Verwendung normalisiert (`..` wird aufgelöst, nur lokale absolute Pfade, UNC/Netzwerkfreigaben abgelehnt); Ordner öffnen oder Dateien markieren läuft über die Windows-Shell-API (ohne zusammengesetzte Befehlszeile), Dateien werden niemals ausgeführt |
 | Verlauf und Privatsphäre | Der Aufgabenverlauf speichert nur Zusammenfassungen und Pfade zu Ergebnissen, keine vollständigen Protokolle, und lässt sich mit einem Klick leeren |
 | Nur für den lokalen Rechner | Der Dienst hört nur auf 127.0.0.1 und prüft die Herkunft der Anfragen – aus dem Netz ist er nicht erreichbar |
+| Token für Schreib-APIs | Beim Start wird ein Sitzungs-Token erzeugt (URL → sessionStorage → `X-RenPySlim-Token`); es wird nur für schreibende Anfragen verlangt, andere Prozesse desselben Rechners können die Seite nicht imitieren |
 | Automatisches lint nach der Optimierung | Der offizielle statische Check ist in den Ablauf eingebaut und speichert validation.txt ins Archiv |
 | Änderungsliste | Jeder Durchlauf schreibt eine changelog.json, die jede einzelne Änderung festhält |
 

@@ -162,6 +162,7 @@ il bascule automatiquement sur un port libre attribué par le système. Tu peux 
 | Ouverture/localisation sûres | Tous les chemins sont normalisés avant usage (les `..` sont résolus, seuls des chemins absolus locaux sont acceptés, UNC/partages réseau refusés) ; l'ouverture du dossier ou la sélection du fichier passe par l'API Shell du système (aucune ligne de commande concaténée), jamais par exécution du fichier |
 | Confidentialité de l'historique | L'historique des tâches ne garde que des résumés et les chemins des résultats, jamais les journaux complets, et s'efface en un clic |
 | Réservé au local | Le service n'écoute que sur 127.0.0.1 et vérifie la provenance des requêtes : aucun accès possible depuis l'extérieur |
+| Jeton d'écriture | Un jeton de session est créé au démarrage (URL → sessionStorage → `X-RenPySlim-Token`) et exigé uniquement pour les écritures ; les autres processus de la machine ne peuvent pas se faire passer pour la page |
 | Lint automatique après optimisation | Le vérificateur statique officiel est intégré au parcours ; le résultat est archivé dans validation.txt |
 | Liste des modifications | Chaque exécution produit changelog.json, qui consigne chaque changement |
 

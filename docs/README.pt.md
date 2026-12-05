@@ -158,6 +158,7 @@ usa automaticamente uma porta livre atribuída pelo sistema. Use a variável de 
 | Abertura/localização segura | Todos os caminhos são normalizados antes do uso (recolhendo `..`, só caminhos absolutos desta máquina, recusa UNC/compartilhamentos de rede); abrir a pasta ou selecionar o arquivo usa a API do Shell do sistema (sem montar linha de comando) e nunca executa arquivos |
 | Privacidade do histórico | O histórico de tarefas guarda apenas o resumo e os caminhos dos artefatos, não o log completo, e pode ser limpo com um clique |
 | Somente local | O serviço escuta apenas em 127.0.0.1 e verifica a origem das requisições; inacessível pela internet |
+| Token de escrita | Um token de sessão é gerado na inicialização (URL → sessionStorage → `X-RenPySlim-Token`) e exigido apenas para escritas; outros processos na mesma máquina não conseguem se passar pela página |
 | Lint automático após a otimização | A verificação estática oficial faz parte do fluxo, com saída arquivada em validation.txt |
 | Lista de alterações | Cada execução gera o changelog.json, registrando todas as modificações |
 

@@ -4,9 +4,9 @@
 
 | Version / 版本 | Supported / 支持状态 |
 |---|---|
-| 0.17.x | ✅ 接收安全报告 receiving security reports |
-| 0.10 – 0.16 | ⚠️ 仅按需回移修复，请升级到 0.17.x fixes backported case-by-case; please upgrade |
-| < 0.10 | ❌ 请升级 please upgrade |
+| 0.19.x | ✅ 接收安全报告 receiving security reports |
+| 0.18.x | ⚠️ 仅按需回移修复，请升级到 0.19.x fixes backported case-by-case; please upgrade |
+| < 0.18 | ❌ 请升级 please upgrade |
 
 ## 报告漏洞 / Reporting a Vulnerability
 
@@ -36,6 +36,10 @@
 - 打开目录/定位文件走系统 Shell API：不拼命令行、不执行文件本身（v0.17.1）
 - 引擎目录保护（renpy/、lib/、assets/x-renpy/ 绝不写）
 - 隔离区只移不删
+- 写接口需要会话令牌（v0.19.0 起）：`main.py` 启动界面时生成一次性令牌，经 URL
+  交给浏览器、落到 sessionStorage，写请求带 `X-RenPySlim-Token`；**只校验写操作**
+  （GET 放行），令牌不打印到控制台/托盘提示。它防的是"同机其它进程冒充本页调接口"，
+  **不是外网暴露的许可证**——把服务开给网络仍等于交出本机文件读写能力
 
 若你发现可绕过以上任一项的构造，请务必按上述渠道报告。
 

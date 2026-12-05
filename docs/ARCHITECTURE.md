@@ -204,7 +204,8 @@ has_renpy_layout）。全程不解包、不建工作目录、不改原包；CLI 
 ### 平台分层（Windows / POSIX，v0.18.0 / issue #26 第一阶段）
 
 口径：**Windows 仍是一等公民**（发行版 exe 只有 Windows 一份，签名与分发形态不变），
-**Linux 源码运行已支持**；macOS 只做了代码层通用化，未上真机验证。
+**Linux 源码运行已支持**；macOS 的代码层通用化已在 GitHub macOS runner 上跑通
+全量测试与 .app 构建（2026-12-05），**真机与公证仍未验证**。
 所有平台差异集中在下面三处，业务模块不再各写一套 if：
 
 - **SDK 启动器解析：`rtools/sdk.py`**——唯一的"先找启动器再执行"入口。
@@ -353,8 +354,11 @@ build_exe.bat                                # 产出 dist\RenPySlim.exe
   （bat 用 `.venv\Scripts\python.exe` 同一条命令，CI 用流水线解释器），
   不得在任何一方内联重复参数（防配方分叉）。
 - 依赖双口径：`ci.yml` 按下限装最新（上游破坏性发布的 canary）+ `pip check`；
-  `release.yml` 额外以 `-r requirements-lock.txt` 整份安装（该文件带 sha256，
-pip 会自动进 `--require-hashes`；不能用 `-c`，hash 会与内联包冲突）。改依赖的四步仪式与
+  `release.yml`（Windows，发版产物）额外以 `-r requirements-lock.txt` 整份安装
+  （该文件带 sha256，pip 会自动进 `--require-hashes`；直接拿它当 `-c` 也触发 hash
+  模式，会与内联包冲突）。`release-macos.yml` 用从 lock 派生的纯版本约束
+  （`-c _constraints.txt`），因为 pyobjc-* 只发 macOS wheel、进不了跨平台 hash 清单；
+  macOS 产物只作构建产物、不进 Release。改依赖的四步仪式与
   下限口径见 `docs/CONTRIBUTING.md`「依赖更新」，由 `tests/test_deps_lock.py` 机械对账。
 - 测试文件按功能命名：test_core（RPA/引用/字体/图片）、test_features（第二批功能）、
   test_archives、test_font_tool、test_progress、test_empty_shell、test_rpy_dist；
@@ -365,9 +369,11 @@ pip 会自动进 `--require-hashes`；不能用 `-c`，hash 会与内联包冲�
   执行位、越界与特殊条目拦截）；issue #41 新增 test_archives_zip_mode（zip 执行位
   往返、setuid 剥离、Windows 写的条目不被凭空加执行位）。测试数量以
   `pytest tests -q` 实际收集为准，文档不写死。
-- 平台 CI 双跑：`ci.yml` 覆盖 Windows 主流程；`.github/workflows/ci-linux.yml` 在
+- 平台 CI 三跑：`ci.yml` 覆盖 Windows 主流程；`.github/workflows/ci-linux.yml` 在
   ubuntu-latest 上跑 Python 3.12 / 3.13 矩阵（`pip check` + ruff + 全量 pytest +
-  CLI 冒烟 + 无头 Web 启动），是"非 Windows 不能坏"的护栏。
+  CLI 冒烟 + 无头 Web 启动）；`.github/workflows/ci-macos.yml` 在 macOS runner 上
+  装 Homebrew ffmpeg/7-Zip 后跑全量测试与最小 PATH 冒烟，是"非 Windows 不能坏"
+  的护栏（macOS 侧 2026-12-05 才首次全绿）。
   Linux 的源码运行说明见 AGENTS.md「Linux / macOS 源码运行」；
   打包路径尚未在装有官方 Linux SDK 的真机上实跑过，别把 CI 绿灯当成打包已验证。
 - 真实样本 E2E 惯例：优化 → lint/启动验证 → 对比体积，产物路径在 _sample/

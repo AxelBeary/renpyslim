@@ -58,7 +58,8 @@ python cli.py env [--sdk SDK路径]
 ## Linux / macOS 源码运行
 
 > 口径：**Windows 是一等公民，Linux 源码运行已支持**（issue #26 第一阶段）。
-> 发行版 exe 仍然只有 Windows 一份；macOS 只做了代码层的通用化，**未在真机验证**。
+> 发行版 exe 仍然只有 Windows 一份；macOS 的代码层通用化已在 GitHub macOS runner 上
+> 跑通全量测试与 .app 构建（2026-12-05），**真机与公证仍未验证**。
 > 别把本节读成"全平台支持"。
 
 在 Linux / WSL Ubuntu 上按上面的「运行方式」装依赖、跑 `python cli.py ...` 即可。
@@ -302,8 +303,9 @@ python cli.py env [--sdk PATH_TO_SDK]
 ## Running from source on Linux / macOS
 
 > Scope: **Windows stays first-class; running from source on Linux is supported**
-> (issue #26, first milestone). The released exe is still Windows-only; macOS has only
-> been made code-portable and is **not verified on real hardware**. Do not read this
+> (issue #26, first milestone). The released exe is still Windows-only; the macOS port runs
+> the full test suite and the .app build on GitHub macOS runners (2026-12-05), but real-hardware
+> launch and notarisation are **still unverified**. Do not read this
 > section as "supports every platform".
 
 On Linux / WSL Ubuntu, install dependencies and run `python cli.py ...` exactly as in

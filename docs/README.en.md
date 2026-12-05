@@ -142,6 +142,7 @@ falls back to a system-assigned free port. Set `RENPYTOOLS_PORT` to override.
 | Open/reveal safety | Every path parameter is normalized before use (collapsing `..`, local absolute paths only, UNC/network shares rejected); opening a folder or selecting a file goes through the Windows Shell API (no command line is assembled), and files are never executed |
 | History privacy | Task history keeps only summaries and artifact paths, never full logs, and can be cleared in one click |
 | Local-only | The service listens on 127.0.0.1 only and verifies request origins — unreachable from the network |
+| Write-API token | A per-session token is minted at start-up (URL → sessionStorage → `X-RenPySlim-Token`) and required for writes only; other processes on the same machine cannot impersonate the page |
 | Auto lint after optimization | The official static check is built into the pipeline, archived as validation.txt |
 | Change log | Every run writes changelog.json recording each modification |
 
