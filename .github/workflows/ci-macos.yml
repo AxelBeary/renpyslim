@@ -51,6 +51,9 @@ jobs:
           import json, os, pathlib
           raw = pathlib.Path(os.environ['RUNNER_TEMP'], 'env.json').read_text()
           data = json.loads(raw)
+          # env 的结果 JSON 只有 ok + environment（版本号走 --version），
+          # 别按想象取 version 字段（v0.19.0 实测 KeyError）
           assert data['ok'], data
-          print('env ok:', data['version'])
+          env = data['environment']
+          print('env ok; sdk=', env.get('sdk_version'), 'ffmpeg=', bool(env.get('ffmpeg')))
           "
