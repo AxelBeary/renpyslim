@@ -39,10 +39,18 @@ jobs:
       - name: Run pytest
         run: python -m pytest tests -q
       - name: Minimal PATH probe (simulate Finder .app launch)
+        # Finder 双击 .app 时只有 /usr/bin:/bin:/usr/sbin:/sbin 的 PATH。
+        # 这条探针确认工具在这种收窄 PATH 下仍能启动并输出 JSON——解释器
+        # 本身必须用绝对路径：macOS 的系统 PATH 里没有 python，拿它当被测
+        # 环境会变成"找不到 python"而不是"测工具"（v0.19.0 实测踩过）。
         run: |
-          python cli.py --version
-          PATH="/usr/bin:/bin:/usr/sbin:/sbin" python cli.py env | python -c "
-          import json, sys
-          data = json.load(sys.stdin)
+          PY="$(command -v python)"
+          "$PY" cli.py --version
+          PATH="/usr/bin:/bin:/usr/sbin:/sbin" "$PY" cli.py env > "$RUNNER_TEMP/env.json"
+          "$PY" -c "
+          import json, os, pathlib
+          raw = pathlib.Path(os.environ['RUNNER_TEMP'], 'env.json').read_text()
+          data = json.loads(raw)
           assert data['ok'], data
+          print('env ok:', data['version'])
           "
