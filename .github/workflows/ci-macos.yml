@@ -16,7 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest]
-        python-version: ["3.12", "3.13"]
+        # 只跑 3.13（2026-12-10 用户拍板）。macOS runner 排队本来就慢，
+        # 双版本矩阵经常排到 15 分钟被平台取消、留下一个假红叉；
+        # macOS 这条流水线的价值是"平台适配探针"，不是版本矩阵覆盖
+        # —— 版本覆盖由 CI（主）与 CI（Linux）的 3.12/3.13 矩阵负责。
+        python-version: ["3.13"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
