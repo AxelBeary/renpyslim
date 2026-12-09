@@ -13,6 +13,8 @@ dist/
 # 旧名遗留配方 RenPyToolbox.spec 已于 2026-10-13 删除（发版不用它），不预留反选。
 !RenPySlim.spec
 .pytest_cache/
+# pytest 在 cache 目录不可写时会在仓库根留下这类目录（受限令牌 / ACL 异常时常见）
+pytest-cache-files-*/
 .ruff_cache/
 .qoder/
 _test_*/
