@@ -6,6 +6,18 @@ from pathlib import Path
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 
+# 版本资源（exe 右键"属性 → 详细信息"里的产品名/版本/版权）。
+# 生成逻辑放在 scripts/version_info.py 里以便单测；SPECPATH 是 PyInstaller
+# 注入的 spec 所在目录。只有 Windows 的 PE 有版本资源，其他平台留 None。
+sys.path.insert(0, str(Path(SPECPATH).resolve()))  # noqa: F821  (SPECPATH 由 PyInstaller 注入)
+from scripts.version_info import write_version_info  # noqa: E402
+
+if IS_WIN:
+    version_file_gui = write_version_info("RenPySlim.exe")
+    version_file_cli = write_version_info("RenPySlim-cli.exe")
+else:
+    version_file_gui = version_file_cli = None
+
 hiddenimports = [
     # main.py 在函数体内 `from cli import main as cli_main` 分流无头 CLI，
     # cli.py 再静态 import pipeline/packager。这三项从 v0.17 起就显式列在
@@ -84,9 +96,13 @@ if IS_WIN:
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
-        upx=True,
+        # 故意不用 UPX：PyInstaller + UPX 是杀软误报的经典触发组合，
+        # 而且是否压上取决于构建机装没装 upx.exe（GitHub runner 没装），
+        # 等于让"本地构建"和"发版构建"产出不同结构的 exe。宁可大一点。
+        upx=False,
         console=False,
         icon=icon_file,
+        version=version_file_gui,
     )
 else:
     exe_gui = EXE(
@@ -145,7 +161,8 @@ exe_cli = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=IS_WIN,
+    upx=False,  # 同 GUI：不用 UPX，避免杀软误报与"本地/CI 产物结构不同"
     console=True,
     icon=icon_file if IS_WIN else None,
+    version=version_file_cli,
 )

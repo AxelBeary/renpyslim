@@ -37,6 +37,16 @@ RenPySlim 帮 Ren'Py 游戏开发者把作品**变小、变整齐、打包发布
 **普通用户**：到 [Releases](https://github.com/AxelBeary/renpyslim/releases)
 下载 `RenPySlim.exe`，双击运行，浏览器自动打开操作页面。
 
+> **首次运行可能被 Windows 拦一下，这是正常的**：本项目的 exe 目前没有代码签名
+> 证书（开源项目暂时拿不到免费可信的代码签名证书），所以下载后可能出现
+> "未知发布者"或 SmartScreen 的"Windows 已保护你的电脑"。点"更多信息 → 仍要运行"即可。
+>
+> 想确认下到的是原版，而不是被人换过：同一个 Release 里附带 `SHA256SUMS.txt`，
+> 用 `certutil -hashfile RenPySlim.exe SHA256` 算出的哈希与它逐字比对即可。
+> 注意校验和只能证明"文件没被改动过"，不能证明"是谁发布的"——后者只有数字签名能给。
+>
+> 本工具默认不联网，唯一例外是检查新版本（比对 GitHub Releases）。
+
 **开发者**：
 
 ```
