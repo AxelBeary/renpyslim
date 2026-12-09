@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -9,7 +10,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from rtools import apk, archives, cleanup, updater, utils
+from rtools import apk, archives, cleanup, procutil, updater, utils
 from web import app as web_app
 
 
@@ -90,3 +91,28 @@ def test_updater_rejects_javascript_and_foreign_urls():
 def test_apk_cmd_dangerous_includes_extended_chars():
     for ch in ("!", ";", "(", ")", "\n", "\r", "&", "%"):
         assert ch in apk._CMD_DANGEROUS
+
+
+def test_run_quiet_only_accepts_argv_lists():
+    """命令注入回归：外部命令只走参数列表，命令行字符串与 shell=True 都拒绝。"""
+    with pytest.raises(TypeError):
+        procutil.run_quiet("echo hello")
+    with pytest.raises(ValueError):
+        procutil.run_quiet([sys.executable, "-c", "pass"], shell=True)
+
+    proc = procutil.run_quiet(
+        [sys.executable, "-c", "print('ok')"], capture_output=True)
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == b"ok"
+    assert list(proc.args)[:1] == [sys.executable]
+
+
+def test_frontend_avoids_raw_html_sinks_for_untrusted_data():
+    """XSS 回归：不新增 outerHTML/document.write，更新提示不再拼 innerHTML。"""
+    app_js = (Path(__file__).resolve().parent.parent
+              / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "outerHTML" not in app_js
+    assert "document.write" not in app_js
+    assert "insertAdjacentHTML" not in app_js
+    # 更新提示的版本号/链接来自远端接口，必须走 textContent / DOM API
+    assert 'updbox").innerHTML' not in app_js

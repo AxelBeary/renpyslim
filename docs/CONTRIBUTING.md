@@ -27,6 +27,17 @@ python main.py            # 启动图形界面（开发模式）
    `app.js`（业务逻辑）。不引外部 CSS/JS、不加载网络资源、不引入打包器；
    新增文案必须八语齐全（I18N 的 zh/en/ru/es/pt/tr/de/fr 字典，缺一会被测试拦下）。
 
+## 工作区卫生 / Workspace hygiene
+
+- 本地中间产物一律不入库（`.gitignore` 已覆盖）：`build/`、`dist/`、`_tmp/`、
+  `__pycache__/`、`*.egg-info/`、`.pytest_cache/`、`.ruff_cache/`。它们都是可再生的
+  构建/测试残留，不需要留在工作区。
+- 验证用的临时 worktree 放系统临时目录（如 `%TEMP%/rps-verify`），验证完即清理：
+  目录还在用 `git worktree remove <path>`，目录已不在时用 `git worktree prune`。
+  仓库根 `git worktree list` 应只剩主工作树，旧 worktree 的元数据要随清。
+- 清理走系统回收站（可恢复），不用 `rm -rf`；递归清理前先枚举符号链接 / junction，
+  避免镜像式删除顺着链接波及别处的数据。
+
 ## 依赖更新 / Dependency updates
 
 口径（2026-10-13 起）：**下限 = 首个无已知 CVE 且实测通过的版本**。不再追求“越宽容越好”：

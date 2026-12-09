@@ -1057,26 +1057,33 @@ def _browse_open_dialog(kind: str) -> str:
             if kind == "dir"
             else 'POSIX path of (choose file with prompt "选择文件")'
         )
-        res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=_BROWSE_CHILD_TIMEOUT)
+        res = subprocess.run(["osascript", "-e", script], shell=False,
+                             capture_output=True, text=True, timeout=_BROWSE_CHILD_TIMEOUT)
         return res.stdout.strip() if res.returncode == 0 else ""
     if sys.platform.startswith("linux"):
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             raise OSError("当前为无图形界面环境，请直接粘贴路径")
         if shutil.which("zenity"):
-            cmd = ["zenity", "--file-selection"]
+            # 安全（命令注入修复）：每个参数都是写死的字面量（kind 只用来
+            # 选过滤串，绝不参与命令行拼接），显式 shell=False。
+            args = ["zenity", "--file-selection"]
             if kind == "dir":
-                cmd.append("--directory")
+                args.append("--directory")
             elif kind == "font":
-                cmd += ["--file-filter=字体 | *.ttf *.otf *.ttc *.otc"]
+                args.append("--file-filter=字体 | *.ttf *.otf *.ttc *.otc")
             elif kind == "apk":
-                cmd += ["--file-filter=APK | *.apk"]
+                args.append("--file-filter=APK | *.apk")
             else:
-                cmd += ["--file-filter=压缩包 | *.zip *.7z *.rar *.tar *.tar.bz2 *.tbz2 *.tar.gz *.tgz *.tar.xz"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=_BROWSE_CHILD_TIMEOUT)
+                args.append("--file-filter=压缩包 | *.zip *.7z *.rar *.tar *.tar.bz2 *.tbz2 *.tar.gz *.tgz *.tar.xz")
+            res = subprocess.run(args, shell=False, capture_output=True,
+                                 text=True, timeout=_BROWSE_CHILD_TIMEOUT)
             return res.stdout.strip() if res.returncode == 0 else ""
         if shutil.which("kdialog"):
-            cmd = ["kdialog", "--getexistingdirectory" if kind == "dir" else "--getopenfilename", str(Path.home())]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=_BROWSE_CHILD_TIMEOUT)
+            mode = ("--getexistingdirectory" if kind == "dir"
+                    else "--getopenfilename")
+            args = ["kdialog", mode, str(Path.home())]
+            res = subprocess.run(args, shell=False, capture_output=True,
+                                 text=True, timeout=_BROWSE_CHILD_TIMEOUT)
             return res.stdout.strip() if res.returncode == 0 else ""
 
     import tkinter as tk
@@ -1139,20 +1146,25 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
     # 各桌面环境的文件管理器；命中第一个存在的就用它打开目录。
     candidates = []
     if "gnome" in desktop or "unity" in desktop:
-        candidates.append(["nautilus", "--select", str(target)] if select else ["nautilus", str(folder)])
+        candidates.append(("nautilus", "--select", str(target)) if select
+                          else ("nautilus", str(folder)))
     if "kde" in desktop:
-        candidates.append(["dolphin", "--select", str(target)] if select else ["dolphin", str(folder)])
+        candidates.append(("dolphin", "--select", str(target)) if select
+                          else ("dolphin", str(folder)))
     if "xfce" in desktop:
-        candidates.append(["thunar", str(folder)])
-    candidates += [["xdg-open", str(folder)], ["gio", "open", str(folder)]]
+        candidates.append(("thunar", str(folder)))
+    candidates += [("xdg-open", str(folder)), ("gio", "open", str(folder))]
 
     last_error: Optional[Exception] = None
     for cmd in candidates:
         if not shutil.which(cmd[0]):
             continue
         try:
+            # 安全（命令注入修复）：固定可执行文件 + 参数列表，显式
+            # shell=False；target 只作为单个参数传入，不参与命令行拼接。
             proc = subprocess.Popen(
-                cmd,
+                list(cmd),
+                shell=False,
                 start_new_session=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

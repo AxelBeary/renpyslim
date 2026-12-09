@@ -155,3 +155,25 @@
 
 批次验收线：`python -m pytest tests -q` 全绿（数量以实际收集为准）；ruff F/E9 全绿；
 `python -m pip check` 无冲突。
+## 九、2026-12-04/05 v0.19.0 + v0.19.1 批次（外部审查十项 + 补丁版）
+
+来源：2026-12-04 全量代码审计（十项 PR）+ 2026-12-05 外部评审闭环。本批次已全部落地并随 **v0.19.1** 发版；逐条判据与修法留痕见 `docs/AUDIT-2026-12-05-REVIEW.md`，状态汇总见 `docs/STATUS.md`。
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| P1 | 配置规则 `renpyslim.toml` + `pyproject` 可 `pip install .`（含 data-files 资产） | 规则可被 pip 读取，补齐 data-files | ✅ |
+| P2 | 图片分辨率降采样 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
+| P3 | Opus 音频 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
+| P4 | RPA 内容寻址去重 + by-type 分包 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
+| P5 | AST / pickletools 混合引用扫描 | 已实现并接进 project/dist 两条路径 | ✅ |
+| P6 | Live2D / Spine 纹理保护 | 已接进 project/dist 两条路径 | ✅ |
+| P7 | Remap v2 链式回调 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
+| P8 | 离线 HTML 差异报告 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
+| P9 | `/api/probe` + 极简/专家 UI 切换 + SDK 浏览按钮 | 界面与接口已落地 | ✅ |
+| P10 | macOS `.app` 助手与构建脚本 | ad-hoc 签名 + 产物仅作 build artifact 上传 | ✅ |
+| S1 | 会话令牌（只校验写接口） | POST/PUT/PATCH/DELETE 校验，GET 放行 | ✅ |
+| S2 | `requirements-lock.txt` 逐条 pin + sha256 | release.yml 改 `-r` 整份安装 | ✅ |
+
+批次验收线：`python -m pytest tests -q` 600 passed / 23 skipped；ruff F,E9 全绿；Windows / Linux / macOS / PR Fast Gate / Release 五条流水线全绿。v0.19.1 另修 procutil 会话登记、macOS 发版流程与 5 条平台假设。
+
+外部评审未采纳项（如给 `build.classify` 加 `game/**.rpy -> None`）均附理由，不在本表重复。

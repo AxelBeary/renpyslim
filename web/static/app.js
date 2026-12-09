@@ -212,12 +212,29 @@ async function loadEnv() {
   renderEnv();
   api("/api/update").then(u => {
     if (u && u.info && u.info.update_available) {
+      const info = u.info || {};
+      /* 安全（XSS）：版本号与链接来自远端更新接口，属于不可信数据。
+         只接受 http(s) 链接，且整块提示用 DOM 属性 + textContent 构造，
+         不拼 innerHTML——版本号里带 <img onerror=...> 也只会当纯文本。 */
+      const url = typeof info.url === "string" && /^https?:\/\//i.test(info.url)
+        ? info.url : "";
+      const text = tf("upd_found", { v: info.latest });
       const chip = document.getElementById("updchip");
-      chip.href = u.info.url; chip.textContent = tf("upd_found", { v: u.info.latest });
+      if (url) chip.href = url;
+      chip.textContent = text;
       chip.classList.remove("hidden");
-      document.getElementById("updbox").innerHTML =
-        `<div class="box warn"><a href="${esc(u.info.url)}" target="_blank" ` +
-        `style="color:inherit">${tf("upd_found", { v: u.info.latest })}</a></div>`;
+      const box = document.getElementById("updbox");
+      const wrap = document.createElement("div");
+      wrap.className = "box warn";
+      const link = document.createElement("a");
+      if (url) link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.style.color = "inherit";
+      link.textContent = text;
+      wrap.appendChild(link);
+      box.textContent = "";           // 清掉上一次的提示，再挂新的
+      box.appendChild(wrap);
     }
   }).catch(() => {});
 }
@@ -281,8 +298,10 @@ function renderRecent() {
   const row = document.getElementById("recentrow");
   if (!RECENT.length) { row.classList.add("hidden"); return; }
   row.classList.remove("hidden");
+  /* 安全（XSS）：路径来自 /api/recent（用户输入落盘后又读回），一律 esc()；
+     点击行为改走下面的事件委托，不再往 HTML 里塞 inline onclick。 */
   document.getElementById("recentbox").innerHTML = RECENT.map(p =>
-    `<span class="chip" title="${esc(p)}" onclick="useRecent(this)" ` +
+    `<span class="chip" title="${esc(p)}" ` +
     `data-path="${esc(p)}" style="margin-right:6px">` +
     `${esc(p.length > 34 ? "…" + p.slice(-33) : p)}</span>`).join("");
 }
@@ -427,8 +446,12 @@ function renderReport(r, mode, targets) {
   for (const e of r.entries.slice(0, 300)) {
     const a = e.asset;
     const issues = e.issues.map(i => tf("issue_tpl", { m: esc(i.message), s: esc(i.suggestion) })).join("<br>");
-    html += `<tr><td class="pri-${e.priority}">${t("pri")[e.priority]}</td>` +
-      `<td><span class="badge">${t("kinds")[a.kind] || a.kind}` +
+    /* 安全（XSS）：priority / kind 目前是后端枚举，但仍按不可信数据处理——
+       进 HTML 之前一律 esc()，不假设下游永远只给那三种/四种值。 */
+    const pri = String(e.priority);
+    const kind = String(a.kind);
+    html += `<tr><td class="pri-${esc(pri)}">${esc(t("pri")[pri] || pri)}</td>` +
+      `<td><span class="badge">${esc(t("kinds")[kind] || kind)}` +
       `${a.in_rpa ? t("kind_rpa") : ""}</span></td>` +
       `<td style="word-break:break-all">${esc(a.rel)}</td><td>${fmtSize(a.size)}</td>` +
       `<td>${issues || "—"}</td></tr>`;
@@ -531,6 +554,11 @@ document.addEventListener("click", e => {
   if (btn.hasAttribute("data-copy")) copyPath(btn.getAttribute("data-copy"));
   else if (btn.hasAttribute("data-open-dir")) revealPath(btn.getAttribute("data-open-dir"), false);
   else revealPath(btn.getAttribute("data-locate"), true);
+});
+/* 最近路径标签同样是动态生成的：行为走委托，HTML 里不放内联事件处理器 */
+document.addEventListener("click", e => {
+  const chip = e.target.closest("span[data-path]");
+  if (chip) useRecent(chip);
 });
 
 /* ===================== 报告导出（全量，不受表格 300 行截断影响） ===================== */
@@ -858,7 +886,10 @@ async function tryResumeJob() {
   pollJob(gen);
 }
 
-/* ===================== 结果渲染 ===================== */
+/* ===================== 结果渲染 =====================
+   安全约定（XSS）：拼进 innerHTML 的字符串里，动态值一律先过 esc()；
+   结构性标签只用代码里的字面量。纯文本提示优先用 textContent / DOM API
+   构造（见 loadEnv 的更新提醒），不把远端/用户数据拼进 HTML。 */
 function optimizeActions(o) {
   const acts = [];
   if (!o) return "";

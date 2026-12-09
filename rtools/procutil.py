@@ -198,6 +198,29 @@ def check_cancelled(scope=None) -> None:
         raise TaskCancelled("任务已取消。")
 
 
+def argv_list(cmd) -> list:
+    """把外部命令规整成「参数列表」，永不经 shell 解释（安全：命令注入）。
+
+    所有外部调用一律是「固定可执行文件 + 参数列表」。这里显式兜住两件事，
+    让口径不依赖调用方自觉：
+
+    1. 拒绝命令行字符串。拼好的命令行一旦带 `;`、`&&`、`|`、`$(...)`
+       之类元字符，交给 shell 就是命令注入；而字符串本身没有可靠的切分方式
+       （路径里可以合法地出现空格），所以直接报错，不猜；
+    2. 统一成 list，并把 Path 等 os.PathLike 元素转成 str，后续 Popen
+       只吃列表。
+    """
+    if isinstance(cmd, (str, bytes)):
+        raise TypeError(
+            "外部命令必须传参数列表（例如 ['ffmpeg', '-i', src]），"
+            "不接受命令行字符串：字符串需要交给 shell 解释，"
+            "正是命令注入的来源。")
+    argv = [os.fspath(a) if isinstance(a, os.PathLike) else str(a) for a in cmd]
+    if not argv:
+        raise ValueError("外部命令参数列表为空。")
+    return argv
+
+
 def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run 的静默版：Windows 下不弹控制台窗口。
 
@@ -216,6 +239,13 @@ def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
     # ffmpeg/renpy，跑完的产物与报告对不上。
     check_cancelled()
 
+    # 安全（命令注入修复）：先规整成参数列表；显式禁止 shell=True——
+    # 只要经过 shell，拼进来的路径/密码/别名就可能被解释成第二条命令。
+    argv = argv_list(cmd)
+    if kwargs.pop("shell", False):
+        raise ValueError(
+            "run_quiet 不支持 shell=True：请传参数列表，不要拼命令行。")
+
     capture = kwargs.pop("capture_output", False)
     if capture:
         kwargs.setdefault("stdout", subprocess.PIPE)
@@ -228,7 +258,8 @@ def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
         kwargs["start_new_session"] = True
         own_session = True
     timeout = kwargs.pop("timeout", None)
-    with subprocess.Popen(cmd, **kwargs) as proc:
+    # shell=False 显式写出：固定可执行文件 + 参数列表，不经 shell 解释
+    with subprocess.Popen(argv, shell=False, **kwargs) as proc:
         with _ACTIVE_LOCK:
             _ACTIVE[proc] = _SCOPE.get()
             if own_session:
@@ -292,7 +323,7 @@ def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
                 # after_exit 当场抓住。现在按上面写的口径真正摘牌。
                 if own_session and proc.poll() is not None:
                     _OWN_SESSION_PIDS.discard(proc.pid)
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def kill_children(scope=_ALL_SCOPES) -> None:
