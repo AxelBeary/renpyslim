@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from rtools import apk, cache, scanner, updater
+from rtools import apk, cache, scanner, toolpath, updater
 
 _MB = 1024 * 1024
 
@@ -144,7 +144,10 @@ def test_find_ffprobe_missing_returns_none(monkeypatch):
     """无 ffprobe 的环境：返回 None，不抛错（不依赖真实安装）。"""
     monkeypatch.setattr(scanner, "_ffprobe_cache", None)
     monkeypatch.setattr(scanner, "_ffprobe_looked", False)
-    monkeypatch.setattr(scanner.shutil, "which", lambda name: None)
+    monkeypatch.setattr(toolpath.shutil, "which", lambda name: None)
+    # ffprobe 现在会退一步看 ffmpeg 旁边，本机装了 ffmpeg 也不能让这条用例
+    # 依赖环境——把那条退路钉死为空。
+    monkeypatch.setattr(toolpath, "find_ffmpeg", lambda: None)
     assert scanner.find_ffprobe() is None   # 不抛错，返回 None
 
 
@@ -158,7 +161,7 @@ def test_find_ffprobe_prefers_path(monkeypatch):
         calls.append(name)
         return "C:/fake/ffprobe.exe"
 
-    monkeypatch.setattr(scanner.shutil, "which", fake_which)
+    monkeypatch.setattr(toolpath.shutil, "which", fake_which)
     assert scanner.find_ffprobe() == "C:/fake/ffprobe.exe"
     assert scanner.find_ffprobe() == "C:/fake/ffprobe.exe"
     assert calls == ["ffprobe"]   # 第二次走缓存，不再 which

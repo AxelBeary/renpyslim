@@ -2,30 +2,18 @@
 from __future__ import annotations
 
 import functools
-import shutil
-import sys
 import uuid
 from pathlib import Path
 from typing import Optional
 
+from . import toolpath
 from .image_optimizer import OptimizeResult
 from .procutil import TaskCancelled, check_cancelled, run_quiet
 
 
 def find_ffmpeg() -> Optional[str]:
-    """按顺序找 ffmpeg：PATH -> 程序旁 bin 目录 -> 源码目录 bin。"""
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    candidates = []
-    if getattr(sys, "frozen", False):       # PyInstaller 打包后
-        candidates.append(Path(sys.executable).parent / "bin" / "ffmpeg.exe")
-    candidates.append(Path(__file__).resolve().parent.parent / "bin" / "ffmpeg.exe")
-    candidates.append(Path(__file__).resolve().parent.parent / "bin" / "ffmpeg")
-    for c in candidates:
-        if c.exists():
-            return str(c)
-    return None
+    """按统一口径找 ffmpeg：PATH -> App Paths -> 程序旁 bin -> 常见安装位。"""
+    return toolpath.find_ffmpeg()
 
 
 @functools.lru_cache(maxsize=1)

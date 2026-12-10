@@ -18,6 +18,7 @@ from typing import Optional
 
 from . import archives as archives_mod
 from . import sdk as sdk_mod
+from . import toolpath
 from .procutil import run_quiet
 
 # 归档后缀识别走 archives.archive_suffix：.tar.bz2 这类双后缀必须按最长匹配，
@@ -310,8 +311,10 @@ def check_environment(sdk: Optional[str] = None) -> dict:
     result = {
         "sdk_path": sdk_path,
         "sdk_version": sdk_version(sdk_path) if sdk_path else None,
-        "ffmpeg": shutil.which("ffmpeg"),
-        "java": shutil.which("java"),
+        # 与各处优化器同一口径找 ffmpeg / java：PATH 之外还看 App Paths、
+        # 注册表记录的安装目录与常见安装位，避免“装了却体检报没有”。
+        "ffmpeg": toolpath.find_ffmpeg(),
+        "java": toolpath.find_java(),
         "rapt": bool(sdk_path and (Path(sdk_path) / "rapt").exists()),
     }
     result["android_ready"] = bool(result["java"] and result["rapt"])

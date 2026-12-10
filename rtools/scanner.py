@@ -6,8 +6,6 @@
 from __future__ import annotations
 
 import json
-import shutil
-import sys
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -18,6 +16,7 @@ from .models import (
 from .procutil import run_quiet
 from .utils import safe_join
 from . import rpa
+from . import toolpath
 
 ASSET_EXTS = IMAGE_EXTS | AUDIO_EXTS | VIDEO_EXTS | FONT_EXTS
 
@@ -36,18 +35,7 @@ def find_ffprobe() -> Optional[str]:
     global _ffprobe_cache, _ffprobe_looked
     if _ffprobe_looked:
         return _ffprobe_cache
-    found = shutil.which("ffprobe")
-    if not found:
-        candidates = []
-        if getattr(sys, "frozen", False):   # PyInstaller 打包后
-            candidates.append(Path(sys.executable).parent / "bin" / "ffprobe.exe")
-        candidates.append(Path(__file__).resolve().parent.parent / "bin" / "ffprobe.exe")
-        candidates.append(Path(__file__).resolve().parent.parent / "bin" / "ffprobe")
-        for c in candidates:
-            if c.exists():
-                found = str(c)
-                break
-    _ffprobe_cache = found
+    _ffprobe_cache = toolpath.find_ffprobe()
     _ffprobe_looked = True
     return _ffprobe_cache
 

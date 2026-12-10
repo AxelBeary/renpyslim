@@ -26,6 +26,7 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import toolpath
 from .procutil import run_quiet
 
 logger = logging.getLogger(__name__)
@@ -134,21 +135,12 @@ def _set_unix_mode(path: str, mode: Optional[int], is_dir: bool) -> None:
 
 
 def find_7zip() -> Optional[str]:
-    """找本机 7-Zip（用于解 RAR），兼容 Linux/macOS 的 7zz 与 Windows 7z。"""
-    for name in ("7zz", "7zzs", "7z"):
-        exe = shutil.which(name)
-        if exe:
-            return exe
-    for guess in (
-        r"C:\Program Files\7-Zip\7z.exe",
-        r"C:\Program Files (x86)\7-Zip\7z.exe",
-        "/opt/homebrew/bin/7zz",
-        "/usr/local/bin/7zz",
-        "/usr/bin/7z",
-    ):
-        if Path(guess).exists():
-            return guess
-    return None
+    """找本机 7-Zip（用于解 RAR），兼容 Linux/macOS 的 7zz 与 Windows 7z。
+
+    查找口径统一走 toolpath：PATH → App Paths → 注册表记录的安装目录 →
+    常见安装位，装到别的盘（如 D:\\小厂\\7-Zip）也能找到。
+    """
+    return toolpath.find_7zip()
 
 
 def _zip_is_encrypted(path: str) -> bool:

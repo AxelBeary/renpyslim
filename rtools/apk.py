@@ -26,6 +26,7 @@ from . import analyzer as analyzer_mod
 from . import charset as charset_mod
 from . import remap as remap_mod
 from . import sdk as sdk_mod
+from . import toolpath
 from .audio_optimizer import convert_audio, reencode_audio
 from .backup import BackupError, ensure_free_space
 from .config import PRESETS, DEFAULT_PRESET, CharsetOptions
@@ -186,17 +187,8 @@ def _short_path_fallback(p: Path, what: str,
 
 
 def _find_java() -> Optional[str]:
-    """找 java：PATH -> JAVA_HOME。"""
-    found = shutil.which("java")
-    if found:
-        return found
-    java_home = os.environ.get("JAVA_HOME")
-    if java_home:
-        name = "java.exe" if os.name == "nt" else "java"
-        cand = Path(java_home) / "bin" / name
-        if cand.exists():
-            return str(cand)
-    return None
+    """找 java：PATH -> App Paths -> JAVA_HOME -> JDK 常见安装位。"""
+    return toolpath.find_java()
 
 
 # 回退 .bat 时密码里出现这些字符会被 cmd.exe 解释（拆参/注入）
@@ -222,33 +214,11 @@ def _apksigner_cmd(signer: str) -> list:
 
 
 def find_keytool() -> Optional[str]:
-    """找 keytool（JDK 自带）：PATH -> JAVA_HOME -> 常见安装目录。"""
-    kt = shutil.which("keytool")
-    if kt:
-        return kt
-    java_home = os.environ.get("JAVA_HOME")
-    if java_home:
-        name = "keytool.exe" if os.name == "nt" else "keytool"
-        cand = Path(java_home) / "bin" / name
-        if cand.exists():
-            return str(cand)
-    if os.name != "nt":
-        # POSIX：按发行版惯例找一遍 JDK 安装位（有 keytool 的就是 JDK，
-        # 光有 jre 不算）。找不到就返回 None，由调用方给“请先装 JDK”的提示。
-        for base in (Path("/usr/lib/jvm"), Path("/usr/java"),
-                     Path("/opt/java"), Path("/opt/jdk")):
-            if base.is_dir():
-                for exe in sorted(base.rglob("keytool")):
-                    if exe.is_file():
-                        return str(exe)
-        return None
-    for base in (Path(r"C:\Program Files\Eclipse Adoptium"),
-                 Path(r"C:\Program Files\Java"),
-                 Path(r"C:\Program Files (x86)\Java")):
-        if base.is_dir():
-            for exe in base.rglob("keytool.exe"):
-                return str(exe)
-    return None
+    """找 keytool（JDK 自带）：PATH -> App Paths -> JAVA_HOME -> JDK 安装位。
+
+    有 keytool 的就是 JDK，光有 jre 不算；找不到返回 None，由调用方提示装 JDK。
+    """
+    return toolpath.find_keytool()
 
 
 def generate_keystore(dest_dir: str, password: Optional[str] = None,
