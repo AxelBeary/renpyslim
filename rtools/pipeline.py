@@ -1788,6 +1788,22 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     flush_view.with_aggregate(_aggregate)
     _run_jobs_or_flush(p, "optimize", dist_jobs, cancel, flush_view)
 
+
+    # 有源码、开了转换，却一张也没转成：说明脚本里没有可静态识别的图片引用
+    # （动态拼名 / 外部资源表）。必须说清楚，否则用户以为「转了只是没省」
+    # （2026-12-10 KSRE：316 个脚本、1897 张图，ref_index 命中 0）。
+    if (has_rpy and preset.png_to_webp
+            and not rename_map and not remap_map):
+        _img_candidates = sum(
+            1 for a in all_assets
+            if a.kind == AssetKind.IMAGE
+            and a.ext in (".png", ".jpg", ".jpeg")
+            and a.size >= preset.min_size_kb * 1024)
+        if _img_candidates:
+            report.warnings.append(
+                f"本次没有转换任何图片：{_img_candidates} 张图在脚本里找不到可静态识别的引用"
+                "（成品用字符串拼路径、或图片清单放在外部表里时必然如此），"
+                "只做了同名压缩与字体瘦身。要换格式，请改用工程模式在源码上处理。")
     if conv_skipped:
         _preset_zh = {"conservative": "保守", "balanced": "均衡",
                       "aggressive": "极限"}.get(options.preset, options.preset)

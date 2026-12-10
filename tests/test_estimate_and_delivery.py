@@ -137,3 +137,23 @@ def test_conversion_bigger_than_original_warns(tmp_path, monkeypatch):
                             str(tmp_path / "w"), str(tmp_path / "o"))
     assert any("比原文件还大" in w for w in res["warnings"]), res["warnings"]
     assert any("均衡" in w for w in res["warnings"])
+
+def test_no_static_image_refs_warns(tmp_path):
+    """有源码、开了转换却一张没转成（脚本动态拼名）时必须说明，别让人以为转了。"""
+    import os
+
+    from PIL import Image
+    from rtools import pipeline
+    from rtools.config import OptimizeOptions
+
+    dist = make_renpy_dist(tmp_path, "DynGame", with_rpa=False)
+    img = dist / "game" / "images" / "bg_room.png"
+    Image.frombytes("RGB", (512, 512), os.urandom(512 * 512 * 3)).save(img)
+    # 脚本只写「用名字拼路径」，没有任何静态图片名
+    (dist / "game" / "script.rpy").write_text(
+        'label start:' + chr(10) + '    $ pic = "bg_" + "room" + ".png"' + chr(10),
+        encoding="utf-8")
+
+    res = pipeline.run_dist(str(dist), OptimizeOptions(preset="balanced"),
+                            str(tmp_path / "w"), str(tmp_path / "o"))
+    assert any("没有转换任何图片" in w for w in res["warnings"]), res["warnings"]
