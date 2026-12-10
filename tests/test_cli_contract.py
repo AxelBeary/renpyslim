@@ -215,3 +215,25 @@ def test_optimize_dir_explicit_mode_dist(tmp_path, monkeypatch):
                    "--output", str(tmp_path / "o")])
     assert rc == 0
     assert calls["kind"] == "dist"
+
+
+def test_lint_fix_flag_parses_and_reaches_options(monkeypatch):
+    """--lint-fix 是实验性开关：默认关，传了就进 OptimizeOptions。"""
+    import cli
+
+    seen = {}
+
+    def fake(args):
+        seen["lint_fix"] = args.lint_fix
+        seen["opts"] = cli._build_options(args)
+        return 0
+
+    monkeypatch.setattr(cli, "cmd_optimize", fake)
+
+    assert cli.main(["optimize", "whatever"]) == 0
+    assert seen["lint_fix"] is False
+    assert seen["opts"].lint_fix is False
+
+    assert cli.main(["optimize", "whatever", "--lint-fix"]) == 0
+    assert seen["lint_fix"] is True
+    assert seen["opts"].lint_fix is True

@@ -54,7 +54,7 @@
 | F2 | 自更新检查（GitHub Releases 对比 + 界面提示） | Alenia-Porter | ✅ 已实现 |
 | F3 | 崩溃转储（~/.renpyslim/crashes/，保留 20 份） | Alenia-Porter | ✅ 已实现 |
 | F4 | 任务取消按钮（扫描/优化均可停，已完成成果保留） | Alenia-Porter | ✅ 已实现 |
-| F5 | lint 输出驱动的自动修复闭环 | renpybox | 💡 无排期 |
+| F5 | lint 输出驱动的自动修复闭环 | renpybox | ✅ v1 已实现（2026-12-10，实验性 `--lint-fix`）：优化后 lint 报错时，只回滚本次换名登记过的资源（恢复原件 + 撤销引用改写），复跑最多 3 轮；CLI/Web 双入口；直接修改原件模式跳过。已知边界：RPA 内资源无散文件可回滚；解析基于 lint 输出末尾 6000 字符 |
 | F6 | 进度字节级（处理中 x/y · 累计已省 X MB） | Rentool | ✅ 已实现 |
 | F7 | Ren'Py TextMate 语法资产（若未来加脚本查看器） | Rentool | 💡 无排期 |
 | F8 | 压缩包内直接装 APK 时自动转入 APK 瘦身流程 | Cadaver 复测发现 | ✅ v0.11 已实现（安全档自动转，全力档引导用 APK 专页） |
