@@ -80,3 +80,16 @@ def test_video_suggestion_points_at_experimental_switch():
     entry = analyzer.analyze([a], "C:/fake", "dist").entries[0]
     assert entry.est_saving is None
     assert "压缩视频" in entry.issues[0].suggestion
+
+def test_remap_without_sources_warns_instead_of_silently_doing_nothing(tmp_path):
+    """开了『成品强行转 WebP』但一张也转不了时，必须明说原因，不能只报「已注入脚本」。"""
+    from rtools.config import OptimizeOptions
+    from rtools.pipeline import run_dist
+
+    dist = make_renpy_dist(tmp_path, "PackedGame")      # 图全在 RPA 里，且没有 .rpy 源码
+    (dist / "game" / "script_version.txt").write_text("(8, 5, 3)", encoding="utf-8")
+    res = run_dist(str(dist), OptimizeOptions(experimental_remap=True),
+                   str(tmp_path / "work"), str(tmp_path / "out"))
+
+    assert any("一张也没转" in w for w in res["warnings"]), res["warnings"]
+    assert res["remapped"] == 0

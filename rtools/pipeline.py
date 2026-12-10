@@ -1826,6 +1826,21 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                     "单删该脚本只能还原引用、不能还原图片；要回滚请用备份包或原始成品重跑。"
                     "转换后请先启动一次成品确认无异常（自写代码直接读图片文件的游戏可能不兼容）。")
 
+        # 「开了开关却没生效」必须说清楚，否则用户以为转了、其实一张没转
+        # （2026-12-10 KSRE 实测：1897 张图全封在 RPA 里，而 --remap 只处理散图，
+        #  该成品又没有 .rpy 源码 ⇒ 转换路径整条不通，报告里却只有一句「已注入脚本」）
+        _packed_img_candidates = sum(
+            1 for a in all_assets
+            if a.in_rpa and a.kind == AssetKind.IMAGE
+            and a.ext in (".png", ".jpg", ".jpeg"))
+        if (remap_usable and not remap_map and not has_rpy
+                and _packed_img_candidates):
+            report.warnings.append(
+                f"『成品强行转 WebP』本次一张也没转：该成品没有可改写的 .rpy 源码，"
+                f"且 {_packed_img_candidates} 张图封在 RPA 封包里——这个开关只对散图生效。"
+                "要转换封包内的图，请同时开启『反编译脚本』（--decompile）解锁引用改写，"
+                "或改用工程模式在源码上转换。")
+
         # 失败口径诚实化（BACKLOG B3）；第二波：failed/skipped 分桶，
         # 口径与工程模式一致——失败与“没变小/格式不适合”分开报。
         total_failed = sum(failed.values())
