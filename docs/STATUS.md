@@ -121,10 +121,12 @@ Linux 3.12 跑两遍、Linux 3.13、macOS），按 runner 计费倍率
 | 保守档（无损 + 字体子集） | 1272 MB | 5.9% |
 | + 降采样 1920 / 均衡 | 1229 MB | 9.1% |
 | + 降采样 1280 / 极限 | 996 MB | 26.3% |
-| + 降采样 1080 + 视频 + **封包内换 WebP** | **800 MB** | **59.2%** |
+| + 降采样 1080 + 视频 + **封包内换 WebP** | **747 MB**（资源 636 MB） | **50.8%**（资源 47.1%） |
 
-> 口径：上表的百分比按「游戏资源总大小 1352 MB」算；交付目录还含引擎（renpy/lib 约 110 MB），
-> 整包体积是 911 MB。启动冒烟（SDL dummy）跑过 init，无 traceback。
+> 口径：最后一行按「原成品目录 1469.5 MB」算（含引擎 renpy/lib 约 110 MB），交付 747.2 MB；
+> 只看游戏资源是 1351.9 → 636.2 MB。分账：images.rpa 595→188、videos.rpa 468→304、
+> nsfw.rpa 170→60、fonts.rpa 38→6.4、audio 78→75、scripts 不变；失败 0 个。
+> 启动冒烟（SDL dummy）跑到 `Running init code` / `Interface start`，**无 traceback**。
 
 1. **`--max-image-dim`（新）**：直接接上早就写好但一直没接线的 `safe_downscale_image`。
    只缩不放，`gui/`、宽高比 >4:1 的雪碧图、多帧动图豁免；同名写回 ⇒ **封包内的图同样生效**，
