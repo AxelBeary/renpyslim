@@ -1398,6 +1398,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     failed = {"image": 0, "audio": 0, "video": 0, "font": 0}
     skipped = {"image": 0, "audio": 0, "video": 0, "font": 0}
     remap_map: dict[str, str] = {}   # 实验性运行时重映射（BACKLOG B9）
+    conv_skipped = 0                 # 转 WebP 反而更大的张数（收尾告警）
     if options.do_videos and not find_ffmpeg():
         report.warnings.append("未找到 FFmpeg，视频压缩已跳过。")
     if options.do_videos and options.experimental_av1 and not use_av1:
@@ -1490,6 +1491,10 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                                               (new_rel, new_path))
                         elif res["status"] == "skipped":
                             out["skipped"] = "image"
+                            # 转成 WebP 反而更大：单独记一笔，收尾统一告警
+                            # （2026-12-10 KSRE：保守档 20/20 全 skipped，
+                            #  报告里却看不出「换格式白干」）
+                            out["conv_skip"] = True
                         else:
                             out["failed"] = "image"
                 else:
@@ -1743,7 +1748,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         不像工程模式那样按批次标签分桶，所以 kind 形参不参与计算，
         只为与工程模式共用同一个 flush 视图契约。
         """
-        nonlocal saved
+        nonlocal saved, conv_skipped
         before = saved
         for r in results:
             if r["rpa"]:
@@ -1773,6 +1778,8 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             sk = r.get("skipped")
             if isinstance(sk, str) and sk in skipped:
                 skipped[sk] += 1
+            if r.get("conv_skip"):
+                conv_skipped += 1
             if r["warn"]:
                 report.warnings.append(r["warn"])
         return saved - before
@@ -1780,6 +1787,15 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     # 接上记账入口：正常返回与取消/异常两条路径都经 flush_view.absorb()。
     flush_view.with_aggregate(_aggregate)
     _run_jobs_or_flush(p, "optimize", dist_jobs, cancel, flush_view)
+
+    if conv_skipped:
+        _preset_zh = {"conservative": "保守", "balanced": "均衡",
+                      "aggressive": "极限"}.get(options.preset, options.preset)
+        report.warnings.append(
+            f"本次有 {conv_skipped} 张图转成 WebP 后比原文件还大，已按原图保留。"
+            f"当前画质档「{_preset_zh}」下换格式常常吃不到体积——保守档（画质 95）"
+            "基本必然如此；想靠换格式省体积请改用均衡或极限档。")
+
 
     # --- 第 4.3 步：实验性运行时重映射脚本注入（BACKLOG B9） ---
     # 审核修复（高-5）：从这里开始每一步都可能改盘（remap 注入/引用改写/

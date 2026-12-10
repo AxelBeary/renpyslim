@@ -165,6 +165,8 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
   回滚请用备份包或原始成品重跑；② 游戏里若有**自写代码直接读图片字节**
   （读文件头算尺寸、自己解像素之类），换格式后引擎能显示、它的解析器读不懂 ⇒
   启动即报错（实例：《青芽季遇》`bgfit.rpy::_bg_size`）。
+  ③ **收益取决于画质档**：保守档（q95）转出的 WebP 常比原图还大，工具会判「压不出更小」
+  并跳过，只在均衡/极限档真正省体积；结果里会写明「N 张转了反而更大」。
   **转换后必须启动一次成品确认**，工具无法替你判定这一条。
 - `--av1` 的引擎门控是 **fail-closed**（issue #42，工程模式与成品模式同一口径）：
   先看 `game/script_version.txt`；没有该文件就用 SDK 版本兜底（显式指定的
@@ -456,6 +458,9 @@ Notes:
   reading image bytes** (parsing a header for the size, decoding pixels itself), the
   engine will display the new format but that code will not understand it ⇒ the game
   fails on boot (real case: 《青芽季遇》`bgfit.rpy::_bg_size`).
+  ③ **savings depend on the quality preset**: at the conservative preset (q95) the WebP
+  often ends up larger than the original, so it is skipped; real savings need balanced or
+  aggressive. The run result states how many images came out bigger.
   **Boot the result once after any format conversion** — the tool cannot judge this for you.
 - `--av1` is gated **fail-closed** (issue #42; one shared rule for project and
   dist mode): `game/script_version.txt` first; without that file the SDK version

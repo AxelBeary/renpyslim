@@ -114,3 +114,26 @@ def test_refindex_prefilter_keeps_find_results(tmp_path):
     assert idx.find("images/c.png") == []      # 没被引用
     # 预筛副本与逐文件文本一致
     assert idx.find("images/a.png") == [("script.rpy", 1)]
+
+def test_conversion_bigger_than_original_warns(tmp_path, monkeypatch):
+    """转 WebP 反而更大（保守档的常态）时必须告警，让用户知道换格式白干。"""
+    import os
+
+    from PIL import Image
+    from rtools import pipeline
+    from rtools.config import OptimizeOptions
+
+    dist = make_renpy_dist(tmp_path, "ConvGame", with_rpa=False)
+    # 噪声图：保证文件超过 preset.min_size_kb 门槛（梯度小图只有几百字节）
+    img = dist / "game" / "images" / "bg_room.png"
+    Image.frombytes("RGB", (512, 512), os.urandom(512 * 512 * 3)).save(img)
+    (dist / "game" / "script.rpy").write_text(
+        'image bg = "images/bg_room.png"' + chr(10), encoding="utf-8")
+    monkeypatch.setattr(pipeline, "optimize_image",
+                        lambda *a, **k: {"status": "skipped",
+                                         "old_size": 100, "new_size": 120})
+
+    res = pipeline.run_dist(str(dist), OptimizeOptions(preset="conservative"),
+                            str(tmp_path / "w"), str(tmp_path / "o"))
+    assert any("比原文件还大" in w for w in res["warnings"]), res["warnings"]
+    assert any("均衡" in w for w in res["warnings"])
