@@ -82,8 +82,9 @@ Linux 3.12 跑两遍、Linux 3.13、macOS），按 runner 计费倍率
    `timeout-minutes`（15–40 分钟，防挂死任务整点烧机器）。
    `ci-linux.yml` 的 Python 矩阵改为按事件取：PR 跑 3.12+3.13、main 只跑 3.13。
 
-**验证**：本批推送后应只起 `CI` / `CI (Linux)` / CodeQL 三条，不再有
-`CI (macOS)`；随后再推一次纯文档提交，应一条都不起。
+**验证（实跑）**：本批推送（`ac58d4d`）只起了 `CI` / `CI (Linux)` / CodeQL，
+`CI (macOS)` 没起；Linux 的矩阵表达式按事件生效，实际只跑 `test-linux (3.13)`
+一层，两条都是 success。随后提交的本段文档（只动 `docs/`）确认**一条流水线都没起**。
 
 ### v0.19.1（2026-12-05）：发版后补丁版
 
