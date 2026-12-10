@@ -136,6 +136,28 @@ def compress_video(src: str, dst: str, preset: str = DEFAULT_PRESET,
             v_codec = ["-c:v", "libvpx-vp9",
                        "-crf", str(VP9_CRF_BY_PRESET.get(preset, 34)),
                        "-b:v", "0", "-row-mt", "1"]
+    elif ext == ".mkv":
+        # mkv 是「这个游戏本来就在用」的容器：只要原编码是它自己放得动的，
+        # 同容器重编就不新增兼容风险（Ren'Py 走 libav 解码，容器不是限制）。
+        # 2026-12-10 KSRE 实测：468MB 视频全是 mkv，旧版直接判「不支持的容器」，
+        # 等于把商业成品的最大一块白白放过。
+        if not codec or codec not in (_WEBM_SAFE_CODECS | {"h264"}):
+            return _refuse(
+                f"原编码为 {codec or '未知'}：无法在 mkv 里安全重编")
+        if codec == "h264":
+            v_codec = ["-c:v", "libx264",
+                       "-crf", str(CRF_BY_PRESET.get(preset, 28)),
+                       "-preset", "medium", "-pix_fmt", "yuv420p"]
+        else:
+            want_av1 = codec == "av1" or use_av1
+            if want_av1 and encoder_available("libsvtav1"):
+                v_codec = ["-c:v", "libsvtav1",
+                           "-crf", str(AV1_CRF_BY_PRESET.get(preset, 34)),
+                           "-preset", "6"]
+            else:
+                v_codec = ["-c:v", "libvpx-vp9",
+                           "-crf", str(VP9_CRF_BY_PRESET.get(preset, 34)),
+                           "-b:v", "0", "-row-mt", "1"]
     elif ext == ".ogv":
         # 第二波修复：同上，探测返回 None（编码未知）也保守拒绝，不盲编。
         if codec != "theora":

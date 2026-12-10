@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from rtools import analyzer
 from rtools.models import AssetInfo, AssetKind
 from tests.factories import make_renpy_dist
@@ -177,3 +179,25 @@ def test_max_image_dim_downscales_dist_images(tmp_path):
     with Image.open(out_img) as im:
         assert max(im.size) <= 800
     assert res["saved_bytes"] > 0
+
+def test_mkv_same_container_allowed(tmp_path, monkeypatch):
+    """mkv 是游戏本来就在用的容器：同容器重编不新增兼容风险，不应被判『不支持』。"""
+    import rtools.video_optimizer as vo
+    monkeypatch.setattr(vo, "probe_video_codec", lambda p: "vp9")
+    monkeypatch.setattr(vo, "find_ffmpeg", lambda: None)
+    src = tmp_path / "v.mkv"
+    src.write_bytes(b"x")
+    with pytest.raises(RuntimeError, match="FFmpeg"):
+        vo.compress_video(str(src), str(src))
+
+
+def test_mkv_unsafe_codec_refused(tmp_path, monkeypatch):
+    """mkv 里放 hevc：没有安全编码器，保守拒绝并说明原因。"""
+    import rtools.video_optimizer as vo
+    monkeypatch.setattr(vo, "probe_video_codec", lambda p: "hevc")
+    monkeypatch.setattr(vo, "find_ffmpeg", lambda: "fake-ffmpeg")
+    src = tmp_path / "v.mkv"
+    src.write_bytes(b"x")
+    res = vo.compress_video(str(src), str(src))
+    assert res["status"] == "skipped"   # OptimizeResult 只在 ok 时为真
+    assert "保留原文件" in res["reason"]
