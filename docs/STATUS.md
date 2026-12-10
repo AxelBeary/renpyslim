@@ -86,6 +86,32 @@ Linux 3.12 跑两遍、Linux 3.13、macOS），按 runner 计费倍率
 `CI (macOS)` 没起；Linux 的矩阵表达式按事件生效，实际只跑 `test-linux (3.13)`
 一层，两条都是 success。随后提交的本段文档（只动 `docs/`）确认**一条流水线都没起**。
 
+### 2026-12-10 晚：成品转 WebP 撞上游戏自读图片头（现场事故，已处置）
+
+用户按「直接修改原文件 + 成品强行转 WebP + 反编译脚本」给《青芽季遇》0.0.4 成品瘦身，
+901MB → 457MB，产物**启动即报错、游戏打不开**（`traceback.txt` 现成可读）。
+
+1. **报错本体**：`[bgfit] cover_bg: cannot read image size of 'bg/s2_after_train.jpg'`。
+   traceback 里紧跟的 `AttributeError: 'StoreModule' object has no attribute
+   'qy_phone_msgs'` 是错误界面交互时的**连带**（init 没跑完，store 还没建），不是第二个 bug。
+2. **根因链三层**：① 成品转 WebP 把 268 张图换成 `.webp`（其中 118 张由 `.jpg` 转来），
+   原图删除，注入 `rtools_remap.rpy` 让引擎按旧名字拿到新文件 —— 这一层是对的，
+   `file_open_callback` 确实命中，文件也确实打开了；② 游戏自己写的尺寸读取函数
+   `_bg_size`（`game/script/systems/bgfit.rpy`，init -1 时对每张 bg/CG 求值）**只认
+   PNG IHDR 与 JPEG SOF 两种头**，拿到 WebP 字节直接返回 `(0, 0)`；③ 该函数的守卫按
+   P61 拍板在发行态硬失败（`config.developer` 为假）⇒ init 阶段抛异常，游戏打不开。
+3. **修复在游戏侧**：`_bg_size` 加 WebP 三种子头解析（`VP8 `/`VP8L`/`VP8X`）。
+   验证：把真函数抠出来（AST 取源）对产物里 **465 张图逐一比对 Pillow 尺寸，0 处不一致**；
+   故意传缺件仍是 `(0, 0)` —— 守卫的「缺件即失败」没有被放松。产物以 `SDL_VIDEODRIVER=dummy`
+   启动到 `Running init code took 312 ms` / `Interface start took 861 ms`、无 traceback；
+   渲染器阶段因 dummy 驱动没有 OpenGL 报错，属环境限制，真机主菜单未在无头环境验证。
+4. **工具侧口径纠正**：三处「删掉脚本即还原」是**不成立**的承诺——原图已被替换，
+   删脚本只还原引用、不还原文件。已改文案：`web/static/i18n.js`（八语）+ `index.html`
+   + `rtools/pipeline.py` 的运行警告，并补一句「转换后必须启动一次成品确认」。
+5. **别再踩回去**：成品转 WebP 只对「读图一律走引擎」的游戏安全。游戏里若有自写代码
+   直接读图片字节（读文件头算尺寸、自己解像素），换格式后**引擎能显示、它的解析器读不懂**，
+   表现就是启动报错。机器判定这事不可靠（既会假阳性也会假阴性），所以不做自动检查，
+   只保留一条硬要求：**转换后启动一次成品**。
 ### v0.19.1（2026-12-05）：发版后补丁版
 
 v0.19.0 发出后，这批十个 PR 的 Linux/macOS 路径第一次真正跑 CI，暴露的问题全部修完，

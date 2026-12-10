@@ -1753,7 +1753,9 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                     detail=f"{len(remap_map)} 个图片请求将在运行时被透明重定向（实验性功能）"))
                 report.warnings.append(
                     "已启用实验性功能：注入了运行时重映射脚本 game/"
-                    f"{remap_mod.REMAP_SCRIPT_NAME}。若游戏出现异常，删掉该文件即可完全还原。")
+                    f"{remap_mod.REMAP_SCRIPT_NAME}。原图已被转换后的文件替换，"
+                    "单删该脚本只能还原引用、不能还原图片；要回滚请用备份包或原始成品重跑。"
+                    "转换后请先启动一次成品确认无异常（自写代码直接读图片文件的游戏可能不兼容）。")
 
         # 失败口径诚实化（BACKLOG B3）；第二波：failed/skipped 分桶，
         # 口径与工程模式一致——失败与“没变小/格式不适合”分开报。

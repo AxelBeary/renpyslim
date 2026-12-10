@@ -160,6 +160,12 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
 - 实验性开关（默认全关，开启前必须征得用户同意）：`--png-quant`（PNG 有损量化）、
   `--videos`（视频重编码）、`--av1`（视频 AV1，仅 8.0+ 引擎）、`--remap`（成品注入重映射）、
   `--decompile`（反编译 rpyc 解锁无源码成品的格式转换）。
+- `--remap` 的两条硬边界（2026-12-10 实测踩过，别再当 bug 报）：
+  ① 转格式后**原图被删**——删掉注入的 `rtools_remap.rpy` 只还原引用、不还原文件，
+  回滚请用备份包或原始成品重跑；② 游戏里若有**自写代码直接读图片字节**
+  （读文件头算尺寸、自己解像素之类），换格式后引擎能显示、它的解析器读不懂 ⇒
+  启动即报错（实例：《青芽季遇》`bgfit.rpy::_bg_size`）。
+  **转换后必须启动一次成品确认**，工具无法替你判定这一条。
 - `--av1` 的引擎门控是 **fail-closed**（issue #42，工程模式与成品模式同一口径）：
   先看 `game/script_version.txt`；没有该文件就用 SDK 版本兜底（显式指定的
   `--sdk` 优先，其次是配置/自动探测到的那个；工程模式实际打包用的就是它）；
@@ -439,6 +445,14 @@ Notes:
   (lossy PNG quantization), `--videos` (video re-encode), `--av1` (AV1 video,
   Ren'Py 8.0+ only), `--remap` (runtime remap injection for dists),
   `--decompile` (decompile rpyc to unlock format conversion on source-less games).
+- `--remap` has two hard edges (hit for real on 2026-12-10 — not a bug report):
+  ① the originals are **deleted** after conversion, so deleting the injected
+  `rtools_remap.rpy` only reverts the references, not the files; roll back with the
+  backup archive or a fresh run on the original build. ② if the game has **its own code
+  reading image bytes** (parsing a header for the size, decoding pixels itself), the
+  engine will display the new format but that code will not understand it ⇒ the game
+  fails on boot (real case: 《青芽季遇》`bgfit.rpy::_bg_size`).
+  **Boot the result once after any format conversion** — the tool cannot judge this for you.
 - `--av1` is gated **fail-closed** (issue #42; one shared rule for project and
   dist mode): `game/script_version.txt` first; without that file the SDK version
   is used as the fallback (an explicit `--sdk` wins, then the configured or
