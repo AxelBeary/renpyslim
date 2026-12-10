@@ -72,3 +72,11 @@ def test_folder_redelivery_reuses_same_directory(tmp_path):
     second = Path(run_dist_smart(str(dist), OptimizeOptions(), work, str(out))["working_dir"])
     assert first == second
     assert [p.name for p in out.iterdir() if p.is_dir() and p.name.startswith("MyGame")] == ["MyGame"]
+
+def test_video_suggestion_points_at_experimental_switch():
+    """视频默认档不动，提示必须指向真实存在的实验项（旧文案说「二期功能」，已过时）。"""
+    a = AssetInfo(path="C:/fake/v.mp4", rel="v.mp4",
+                  kind=AssetKind.VIDEO, size=16 * 1024 * 1024)
+    entry = analyzer.analyze([a], "C:/fake", "dist").entries[0]
+    assert entry.est_saving is None
+    assert "压缩视频" in entry.issues[0].suggestion

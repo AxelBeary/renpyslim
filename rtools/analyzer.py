@@ -194,7 +194,8 @@ def _analyze_video(a: AssetInfo) -> AnalysisEntry:
         entry.priority = Priority.MEDIUM
         entry.issues.append(Issue(
             message=f"视频体积较大（{_fmt_size(a.size)}）。",
-            suggestion="视频转码兼容性风险最高，本版本暂不自动处理（二期功能），请手动评估。",
+            suggestion=("默认档不动视频。要压它得开实验项「压缩视频」"
+                        "（重编码），兼容性风险最高，务必先备份并试启动。"),
         ))
     return entry
 
