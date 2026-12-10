@@ -13,8 +13,8 @@
 
 ### 2026-12-10：外部工具发现统一 + 发版元数据（未发版）
 
-用户现场报告：7-Zip 装在 `D:\\小厂\\7-Zip`，界面却显示"7-Zip（解 RAR 用）：未找到"。
-根因不是没装，而是**五处工具查找各写一份"which + 写死 C:\\Program Files"**，
+用户现场报告：7-Zip 装在 `D:\小厂\7-Zip`，界面却显示"7-Zip（解 RAR 用）：未找到"。
+根因不是没装，而是**五处工具查找各写一份"which + 写死 C:\Program Files"**，
 装到非默认盘就集体误报。本批把这条口径收口。
 
 1. **新增 `rtools/toolpath.py`（唯一查找口径）**：PATH → Windows App Paths →
@@ -32,13 +32,22 @@
      避免"有 ffmpeg 却读不到视频元数据"。
 4. **macOS 流水线版本收敛**：`CI (macOS)` 只测 3.13 之后（`20573cd`），
    `Release (macOS)` 的构建版本也同步从 3.12 抬到 3.13——否则产物跑在
-   没人验证过的解释器上。
+   没人验证过的解释器上。已 `workflow_dispatch` 实跑一次：
+   **Release (macOS) success（2m08s）**，PyInstaller 按 3.13 打出 .app、
+   ad-hoc 签名校验通过、内置 CLI 的 `--version`/`env` 正常、.app 起来后
+   `/api/env` 有响应。
+5. **CI 跳过守卫踩了一次**：新加的"7-Zip 冒烟"原先用 `skipif` 跳过 POSIX，
+   Linux CI 的守卫把它判成"未登记的外部依赖跳过"直接红。改成"没装就放过"，
+   不再占用 skip 名额——**这条守卫对新增用例是硬的，写测试时别顺手 `pytest.skip`**。
 
 **验证（本机实测）**：`pytest tests -q` **624 passed / 23 skipped / 0 failed**；
 ruff F,E9 全绿（含 `scripts/`）；`pip check` 无冲突；
-`find_7zip()` → `D:\\小厂\\7-Zip\\7z.exe`；两个真实 RAR
+`find_7zip()` → `D:\小厂\7-Zip\7z.exe`；两个真实 RAR
 （RAR5 stored / RAR5 压缩，取自 libarchive 测试集）用本工具解包成功；
-`/api/env` 的 `sevenzip` 由 false 变 true。
+真起 GUI 打 `GET /api/env` 实测 `sevenzip: true`（此前为 false）。
+
+**流水线（`c0fcb66`）**：CI / CI (Linux) / CI (macOS) / CI (PR Fast Gate) /
+CodeQL / Release (macOS) 六条全绿。
 
 同日更早推上去的两批（`a3239b9` exe 版本资源 + 发版 SHA256、`cde6677` 外部命令参数
 列表化 + 前端去 `innerHTML`）不在此重复；它们已随 main 推送，四条主流水线绿。
