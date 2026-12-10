@@ -53,6 +53,10 @@ class RefIndex:
                     provided.add(rel)
             self._asset_names = provided
         self._basename_counts = self._count_basenames(self._asset_names)
+        # 全部脚本文本并成一份，find() 先用它做 C 级子串预筛（2026-12-10：
+        # KSRE 308 个脚本 50MB，逐行正则扫一遍要 1.9 秒，1897 张图就是 2 小时；
+        # 绝大多数资产根本没被引用，先问一句「文本里有这个名字吗」就够了）
+        self._blob: str = ""
 
     @staticmethod
     def _normalize(name: str) -> str:
@@ -113,10 +117,20 @@ class RefIndex:
             v.append(bare)
         return v
 
+    def _blob_text(self) -> str:
+        """所有脚本文本的一份拼接副本（惰性构建；rewrite 后会作废重建）。"""
+        if not self._blob:
+            self._blob = "\n".join("\n".join(lines)
+                                     for lines in self.files.values())
+        return self._blob
+
     def find(self, rel_name: str) -> list[tuple[str, int]]:
         """返回引用位置列表 [(脚本相对路径, 行号)]，行号从 1 开始。"""
         hits: list[tuple[str, int]] = []
+        blob = self._blob_text()
         for variant in self._variants(rel_name):
+            if variant not in blob:
+                continue      # 子串预筛：没有这个变体就不必逐行正则
             pat = re.compile(_LEFT_GUARD + re.escape(variant) + _RIGHT_GUARD)
             for frel, lines in self.files.items():
                 for i, line in enumerate(lines, start=1):
@@ -197,6 +211,7 @@ class RefIndex:
                 new_lines.append(cur)
             if changed:
                 path = self.game_dir / frel
+                self._blob = ""   # 文本变了，预筛副本作废
                 enc = self.encodings.get(frel, "utf-8")
                 path.write_bytes("".join(new_lines).encode(enc))
                 records.append(ChangeRecord(

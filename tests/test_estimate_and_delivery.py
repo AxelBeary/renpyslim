@@ -93,3 +93,24 @@ def test_remap_without_sources_warns_instead_of_silently_doing_nothing(tmp_path)
 
     assert any("一张也没转" in w for w in res["warnings"]), res["warnings"]
     assert res["remapped"] == 0
+
+def test_refindex_prefilter_keeps_find_results(tmp_path):
+    """find() 的 C 级子串预筛不能改判：命中与否必须与直接扫脚本一致。"""
+    from rtools.refs import RefIndex
+
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "images").mkdir()
+    for name in ("a.png", "b.png", "c.png"):
+        (game / "images" / name).write_bytes(b"x")
+    (game / "script.rpy").write_text('image bg = "images/a.png"' + chr(10),
+                                      encoding="utf-8")
+    (game / "other.rpy").write_text('define x = "images/b.png"' + chr(10),
+                                      encoding="utf-8")
+
+    idx = RefIndex(str(game))
+    assert idx.find("images/a.png") == [("script.rpy", 1)]
+    assert idx.find("images/b.png") == [("other.rpy", 1)]
+    assert idx.find("images/c.png") == []      # 没被引用
+    # 预筛副本与逐文件文本一致
+    assert idx.find("images/a.png") == [("script.rpy", 1)]
