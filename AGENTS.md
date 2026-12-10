@@ -168,6 +168,10 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
   ③ **收益取决于画质档**：保守档（q95）转出的 WebP 常比原图还大，工具会判「压不出更小」
   并跳过，只在均衡/极限档真正省体积；结果里会写明「N 张转了反而更大」。
   **转换后必须启动一次成品确认**，工具无法替你判定这一条。
+- `--max-image-dim N`（实验项，默认 0=不缩放）：把图片长边限制到 N 像素，
+  只缩不放，`gui/`、长宽比 >4:1 的雪碧图、多帧动图一律豁免；同名写回、不改引用，
+  **封包内（rpa）的图同样生效**——这是商业成品唯一还能拿到两位数百分比的手段
+  （2026-12-10 KSRE：`1920` 只省 9.1%，`1280 + aggressive` 省 26.3%）。
 - `--av1` 的引擎门控是 **fail-closed**（issue #42，工程模式与成品模式同一口径）：
   先看 `game/script_version.txt`；没有该文件就用 SDK 版本兜底（显式指定的
   `--sdk` 优先，其次是配置/自动探测到的那个；工程模式实际打包用的就是它）；
@@ -462,6 +466,11 @@ Notes:
   often ends up larger than the original, so it is skipped; real savings need balanced or
   aggressive. The run result states how many images came out bigger.
   **Boot the result once after any format conversion** — the tool cannot judge this for you.
+- `--max-image-dim N` (experimental, default 0 = off): caps the image long edge at N px.
+  It only shrinks, never upscales; `gui/`, sprite sheets with aspect >4:1 and multi-frame
+  animations are exempt. Same-name rewrite, no reference edits, so **images inside .rpa
+  are covered too** — the only lever that still gives double-digit percentages on
+  commercial dists (KSRE, 2026-12-10: `1920` = 9.1%, `1280 + aggressive` = 26.3%).
 - `--av1` is gated **fail-closed** (issue #42; one shared rule for project and
   dist mode): `game/script_version.txt` first; without that file the SDK version
   is used as the fallback (an explicit `--sdk` wins, then the configured or
