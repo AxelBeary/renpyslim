@@ -177,3 +177,21 @@
 批次验收线：`python -m pytest tests -q` 600 passed / 23 skipped；ruff F,E9 全绿；Windows / Linux / macOS / PR Fast Gate / Release 五条流水线全绿。v0.19.1 另修 procutil 会话登记、macOS 发版流程与 5 条平台假设。
 
 外部评审未采纳项（如给 `build.classify` 加 `game/**.rpy -> None`）均附理由，不在本表重复。
+
+## 十、2026-12-10 外部工具发现统一（已完成，未发版）
+
+来源：用户现场报告"7-Zip 装了却报未找到"（实际装在 `D:\\小厂\\7-Zip`）。
+侦察发现不是个例：ffmpeg / ffprobe / java / keytool / 体检各自写了一份
+"which + 写死 C:\\Program Files"，装到非默认盘就是五处一起误报。
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| D1 | 统一外部工具查找口径 | 新增 `rtools/toolpath.py`：PATH → App Paths → 注册表安装目录（HKCU/HKLM × 32/64）→ 常见安装位；6 处调用全部收口 | ✅（带单测） |
+| D2 | 7-Zip 装非默认盘 | 实测 `find_7zip()` → `D:\\小厂\\7-Zip\\7z.exe`；两个真实 RAR（RAR5 stored / 压缩）解包成功 | ✅ |
+| D3 | App Paths 图形版陷阱 | 登记的是 `7zFM.exe`，取父目录再找命令行 `7z.exe`；单测钉住 | ✅ |
+| D4 | ffprobe 与 ffmpeg 同捆 | ffmpeg 找得到时去它旁边找 ffprobe | ✅（带单测） |
+| D5 | macOS 发版 Python 版本 | `Release (macOS)` 构建从 3.12 抬到 3.13，与 CI（macOS）同版本 | ✅（已改，待实跑验证） |
+
+口径取舍：没有做"扫 Uninstall 注册表按产品名猜目录"——7-Zip 安装器本来就写
+`Path`/`Path64`，JDK 有 JAVA_HOME 与厂商目录，ffmpeg 无安装登记；再叠一层
+按名字模糊匹配只会变慢且更容易猜错。

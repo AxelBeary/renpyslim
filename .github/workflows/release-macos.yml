@@ -15,7 +15,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          # 与 CI（macOS）保持一致：那条流水线只测 3.13 后，构建版本若还停在
+          # 3.12 就成了"没人验证过的构建环境"。两边同版本，产物才有人背书。
+          python-version: "3.13"
           cache: pip
       - name: Install frozen versions (constraints) & PyInstaller
         # 这里**不能**照抄 release.yml 的 `-r requirements-lock.txt`：

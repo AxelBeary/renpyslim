@@ -1,4 +1,4 @@
-# RenPySlim 交接状态（截至 2026-12-05：v0.19.1 已发版）
+# RenPySlim 交接状态（截至 2026-12-10：v0.19.1 已发版，其后有未发版批次）
 
 > 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
 
@@ -10,6 +10,38 @@
 > 发版：`git tag v0.19.1 && git push origin v0.19.1`，release.yml 自动构建
 > 两个 exe 并发布（发布前会跑全量 pytest，红了不发版）。
 
+
+### 2026-12-10：外部工具发现统一 + 发版元数据（未发版）
+
+用户现场报告：7-Zip 装在 `D:\\小厂\\7-Zip`，界面却显示"7-Zip（解 RAR 用）：未找到"。
+根因不是没装，而是**五处工具查找各写一份"which + 写死 C:\\Program Files"**，
+装到非默认盘就集体误报。本批把这条口径收口。
+
+1. **新增 `rtools/toolpath.py`（唯一查找口径）**：PATH → Windows App Paths →
+   注册表记录的安装目录（`HKCU`/`HKLM` × 64/32 两个视图，7-Zip 装哪写哪）→
+   常见安装位。全程只读注册表，缺键/目录已删/文件不存在一律静默跳过，不抛错。
+2. **六处调用全部改走它**：`archives.find_7zip`、`audio_optimizer.find_ffmpeg`、
+   `scanner.find_ffprobe`、`apk._find_java`、`apk.find_keytool`、
+   `packager.check_environment`（原先它绕过 finder 直接 `shutil.which`，
+   同一个工具在体检与实跑里会得出两种结论）。
+3. **两个踩过的坑，别再踩回去**：
+   - App Paths 里 7-Zip 登记的是图形版 `7zFM.exe`，直接拿来当解包器会让
+     `7z x` 变成打开图形界面。正确做法是取它的父目录再找命令行版 `7z.exe`
+     （`tests/test_toolpath.py::test_7zip_app_paths_yields_console_exe` 钉住）。
+   - ffprobe 与 ffmpeg 同捆，ffmpeg 找得到时 ffprobe 通常就在旁边；新增这条退路，
+     避免"有 ffmpeg 却读不到视频元数据"。
+4. **macOS 流水线版本收敛**：`CI (macOS)` 只测 3.13 之后（`20573cd`），
+   `Release (macOS)` 的构建版本也同步从 3.12 抬到 3.13——否则产物跑在
+   没人验证过的解释器上。
+
+**验证（本机实测）**：`pytest tests -q` **624 passed / 23 skipped / 0 failed**；
+ruff F,E9 全绿（含 `scripts/`）；`pip check` 无冲突；
+`find_7zip()` → `D:\\小厂\\7-Zip\\7z.exe`；两个真实 RAR
+（RAR5 stored / RAR5 压缩，取自 libarchive 测试集）用本工具解包成功；
+`/api/env` 的 `sevenzip` 由 false 变 true。
+
+同日更早推上去的两批（`a3239b9` exe 版本资源 + 发版 SHA256、`cde6677` 外部命令参数
+列表化 + 前端去 `innerHTML`）不在此重复；它们已随 main 推送，四条主流水线绿。
 
 ### v0.19.1（2026-12-05）：发版后补丁版
 
