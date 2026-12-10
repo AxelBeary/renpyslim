@@ -174,6 +174,10 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
   用 AV1，真实生效值以结果里的 warning 为准。
 - 产物默认写到输入路径旁边的 `_rtools_work/`（中间产物）和 `_rtools_output/`
   （报告 analysis.json、改动清单 changelog.json、校验 validation.txt、成品包）。
+  **交付形态跟随输入**：压缩包进来回同格式压缩包；**目录进来回目录**
+  （`_rtools_output/<原目录名>`，同盘是 rename，不多占空间）。
+  `analyze` 的预计节省按**默认档真能拿到的数**算（成品模式不做格式转换，
+  只有开启实验项「成品强行转 WebP」才按转网后的上限给）。
   可用 `--work-root` / `--output` 改位置（仅适用于 `optimize` / `full`；
   `analyze` 不支持这两个参数）。
 - 磁盘空间预检：复制工作副本、写 in_place 强制备份、APK 解包/回写之前都会先算所需
@@ -465,6 +469,12 @@ Notes:
   (analysis.json, changelog.json, validation.txt, final packages) next to the
   input; override with `--work-root` / `--output` (only `optimize` / `full`
   accept them; `analyze` does not).
+  **Delivery shape follows the input**: an archive in gives the same archive
+  format out; **a directory in gives a directory out**
+  (`_rtools_output/<original-name>`; same-volume rename, no extra copy).
+  The estimated saving in `analyze` is what the **default preset actually
+  reaches** — dist mode does no format conversion, so the WebP-conversion
+  upside only counts when the experimental remap switch is on.
 - Disk-space pre-check: before copying the working copy, writing the in_place
   forced backup, and unpacking/rewriting an APK, the tool reserves the needed
   space plus a 10% margin. If space is insufficient it fails with a human

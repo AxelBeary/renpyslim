@@ -343,6 +343,75 @@ def _mark_delivery(work_root: Path, delivered: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _claim_output_dir(target: Path, out: Path) -> Path:
+    """输出目录里给交付目录挑位置：本工具上次交付的原地复用，其余让位改名。
+
+    ⛔ 这里不往交付目录写归属标记（.rtools-delivered）：目录输入时这个目录
+    就是用户要发布的成品，多一个点文件会被一起打进包里。改为在输出目录自己
+    记一本台账，并且额外要求目标里存在 game/ 才认作自家产物——两道都满足才删。
+    """
+    if not target.exists():
+        return target
+    if target.name in _load_owned_deliveries(out) and (target / "game").is_dir():
+        try:
+            shutil.rmtree(target)
+            return target
+        except OSError:
+            pass
+    return _unique_dir(target)
+
+
+def _mark_output_delivery(out: Path, delivered: Path) -> None:
+    """把本次交付记进输出目录的台账。失败只告警：最坏是下次让位改名，不影响交付。"""
+    owned = _load_owned_deliveries(out)
+    owned.add(delivered.name)
+    payload = {"version": 1, "delivered": sorted(owned)}
+    tmp = out / f"{_DELIVERY_LEDGER}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        os.replace(tmp, out / _DELIVERY_LEDGER)
+    except OSError as exc:
+        logger.warning("输出目录台账写入失败（%s）：%s", out, exc)
+        tmp.unlink(missing_ok=True)
+
+
+def _deliver_dir(result: dict, src: str, work_root: str, output_dir: str,
+                 p: Progress) -> None:
+    """目录输入的成品交付：把工作副本搬进输出目录，名字沿用输入目录名。
+
+    压缩包输入由 run_dist_smart 的回包步骤交付；目录输入以前**没有交付动作**，
+    成品只留在 work_root 的 `xxx-working-<时间戳>-<hash>` 里，输出目录只有
+    analyze/changelog 两个 JSON —— 用户会以为工具没干活（2026-12-10 KSRE 实测）。
+    同一块盘上是 rename，瞬时且不多占空间；跨盘由 shutil.move 退化为复制。
+    """
+    wd = Path(result.get("working_dir") or "")
+    if not wd.is_dir():
+        return
+    out = Path(output_dir)
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PipelineError(f"无法创建输出目录 {out}：{exc}") from exc
+    proper = Path(src).name
+    if _same_path(wd.parent, out) and wd.name == proper:
+        result["archive_output"] = str(wd)
+        return
+    target = _claim_output_dir(out / proper, out)
+    p.emit("repack", f"正在把瘦身成品搬到输出目录 {target.name}……",
+           code="repack_start", params={"path": str(target)})
+    try:
+        shutil.move(str(wd), str(target))
+    except OSError as exc:
+        raise PipelineError(
+            f"瘦身结果已生成，但无法搬到输出目录 {target}：{exc}"
+            f"（工作副本仍在 {wd}，可直接取用）") from exc
+    result["working_dir"] = str(target)
+    result["archive_output"] = str(target)
+    _mark_output_delivery(out, target)
+    p.emit("done", f"瘦身成品已交付：{target}", code="repack_done",
+           params={"path": str(target)})
+
 def _is_own_delivery(path: Path, owned: set[str]) -> bool:
     """这个目录是不是本工具自己产出的（有归属标记才认）。"""
     return path.name in owned and (path / _DELIVERY_MARKER).is_file()
@@ -1950,13 +2019,17 @@ def run_dist_smart(path: str, options: OptimizeOptions,
     """输入可以是成品目录，也可以是 zip/7z/rar 压缩包。
 
     压缩包输入时：解压 -> 定位成品目录 -> 瘦身 -> 重新打包成
-    "原名-瘦身版.zip"（放在输出目录）。目录输入时行为与 run_dist 一致。
+    "原名-瘦身版.zip"（放在输出目录）。目录输入时：瘦身 -> 把成品目录
+    搬进输出目录（同名），输出目录里一定有可交付的东西。
     """
     p = progress or Progress()
     if not archives.is_archive(path):
         # 审核修复：目录分支也得把取消开关传下去，否则取消按钮失灵
-        return run_dist(path, options, work_root, output_dir, p,
-                        cancel=cancel, sdk=sdk)
+        result = run_dist(path, options, work_root, output_dir, p,
+                          cancel=cancel, sdk=sdk)
+        # 目录输入同样要交付：否则成品只留在工作副本里，输出目录只有报告
+        _deliver_dir(result, path, work_root, output_dir, p)
+        return result
 
     _arc_ext = archives.archive_suffix(path)
     _p_name = Path(path).name

@@ -112,6 +112,33 @@ Linux 3.12 跑两遍、Linux 3.13、macOS），按 runner 计费倍率
    直接读图片字节（读文件头算尺寸、自己解像素），换格式后**引擎能显示、它的解析器读不懂**，
    表现就是启动报错。机器判定这事不可靠（既会假阳性也会假阴性），所以不做自动检查，
    只保留一条硬要求：**转换后启动一次成品**。
+### 2026-12-10 深夜：KSRE 开源成品首测 + 两条口径修正（未发版）
+
+用户提出「去网上下开源 renpy 项目测压缩能力」。第一个样本：**KSRE v2.0.5**
+（Katawa Shoujo Re-Engineered，Ren'Py 8.5.3；代码 MPL-2.0 / 素材 CC-BY-NC-ND，
+只在本机跑，不进仓库、不进 CI、不分发），1.4GB Windows 成品，2198 个资源里
+**2183 个封在 6 个 `.rpa`** 里（images 595MB / videos 468MB / nsfw 170MB / audio 78MB /
+scripts 44MB / fonts 38MB）。
+
+**保守档实跑：1352 MB → 1272 MB，省 79.8 MB（5.9%）**。分账：fonts.rpa 37.7→6.4
+（**−83%**，12 个字体子集化）、images.rpa −30.4、nsfw.rpa −17.7、audio −0.3、
+videos/scripts 不动（视频重编码是实验项，默认关）。1188 张图「处理后未能进一步压缩」
+——本来就压过。启动冒烟：`Loading script 8.6s` / `init 571ms` / `Interface start 399ms`，
+无 traceback；四个 RPA 重建后引擎照常读，这是本轮最值钱的验证。
+
+1. **问题：预估 327MB（24%），实跑 79.8MB（5.9%），差 4 倍。** 根因在
+   `rtools/analyzer.py`：>4MB 的图一律按 60%（转 WebP 的上限）估，而成品模式
+   没有可改写的脚本引用，默认档只做同名重压。已改：成品模式按同名重压实测比例
+   （PNG 15% / JPG 8%）估，建议文案写明「想再省一半以上要开实验项，有兼容风险」；
+   工程模式维持 60%。改后同一份 KSRE 预估 **105MB（7.8%）**，与实际 5.9% 同量级。
+2. **问题：目录输入没有交付动作。** `--output` 里只有 analysis.json / changelog.json，
+   成品留在 `_rtools_work/KSRE-win-working-<时间戳>-<hash>`，用户会以为没干活。
+   已改：`_deliver_dir` 把工作副本搬进输出目录（同名、同盘 rename 瞬时），结果里
+   `working_dir` / `archive_output` 都指向它，GUI 的「交付/定位」按钮可用；重跑
+   原地复用不漂移。⛔ 不往交付目录塞归属标记文件（目录输入时那目录就是要发布的
+   成品），台账记在输出目录自己的 `.rtools-deliveries.json`，并额外要求目标里有
+   `game/` 才认作自家产物。
+3. 新增 `tests/test_estimate_and_delivery.py`（5 条）钉住上面两条口径。
 ### v0.19.1（2026-12-05）：发版后补丁版
 
 v0.19.0 发出后，这批十个 PR 的 Linux/macOS 路径第一次真正跑 CI，暴露的问题全部修完，

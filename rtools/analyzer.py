@@ -39,20 +39,37 @@ def _analyze_image(a: AssetInfo, mode: str,
                 entry.est_saving = int(a.size * (0.15 if is_png else 0.08))
         return entry
 
+    # 预估必须按「默认档真能拿到多少」算（2026-12-10 KSRE 实测：预估 24%、
+    # 保守档实跑 5.9%，差 4 倍，用户只会以为工具坏了）。成品模式没有可改写的
+    # 脚本引用，换格式只能靠实验项「成品强行转 WebP」的运行时重映射；
+    # 默认档只做同名重压，所以这里按同名重压的实测比例给数。
+    can_convert = mode != "dist"
+    if can_convert:
+        rate_huge = 0.6
+        rate_large = 0.6 if is_png else 0.3
+        hint_huge = "优先压缩；若是背景/立绘类大图，转 WebP 收益最大。"
+        hint_large = "建议压缩；PNG 转 WebP 通常能省一半以上。"
+    else:
+        rate_huge = rate_large = 0.15 if is_png else 0.08
+        hint_huge = ("优先压缩（默认档做同名重压）。想再省一半以上，需开启实验项"
+                     "「成品强行转 WebP」——部分游戏不兼容，务必留备份并试启动。")
+        hint_large = ("建议压缩（默认档做同名重压）。想再省一半以上，可开启实验项"
+                      "「成品强行转 WebP」，但存在兼容风险。")
+
     if kb >= cfg.HUGE_IMAGE_KB:
         entry.priority = Priority.HIGH
         entry.issues.append(Issue(
             message=f"图片体积巨大（{_fmt_size(a.size)}），会明显拖慢加载并撑大包体。",
-            suggestion="优先压缩；若是背景/立绘类大图，转 WebP 收益最大。",
+            suggestion=hint_huge,
         ))
-        entry.est_saving = int(a.size * 0.6)
+        entry.est_saving = int(a.size * rate_huge)
     elif kb >= cfg.LARGE_IMAGE_KB:
         entry.priority = Priority.MEDIUM
         entry.issues.append(Issue(
             message=f"图片偏大（{_fmt_size(a.size)}）。",
-            suggestion="建议压缩；PNG 转 WebP 通常能省一半以上。",
+            suggestion=hint_large,
         ))
-        entry.est_saving = int(a.size * (0.6 if is_png else 0.3))
+        entry.est_saving = int(a.size * rate_large)
 
     if a.width and a.height and max(a.width, a.height) > 4096:
         entry.priority = Priority.HIGH if entry.priority == Priority.LOW else entry.priority

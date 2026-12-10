@@ -1,0 +1,74 @@
+"""2026-12-10 KSRE 实测暴露的两条口径，各自钉一条回归。
+
+1. **预估必须按默认档算**：成品模式没有可改写的脚本引用，换格式只能靠实验项
+   「成品强行转 WebP」的运行时重映射；旧版对大图一律按 60% 估，KSRE 预估 24%、
+   保守档实跑 5.9%，差 4 倍。
+2. **目录输入必须交付**：旧版只有压缩包输入才回包，目录输入把成品留在
+   `_rtools_work/xxx-working-...` 里，输出目录只有报告，用户会以为没干活。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from rtools import analyzer
+from rtools.models import AssetInfo, AssetKind
+from tests.factories import make_renpy_dist
+
+
+def _img(rel: str, size: int) -> AssetInfo:
+    return AssetInfo(path=f"C:/fake/{rel}", rel=rel,
+                     kind=AssetKind.IMAGE, size=size)
+
+
+def test_dist_png_estimate_follows_default_preset():
+    """成品模式：同名重压的实测比例（PNG 15%），不是转 WebP 的 60%。"""
+    a = _img("bg/big.png", 10 * 1024 * 1024)
+    entry = analyzer.analyze([a], "C:/fake", "dist").entries[0]
+    assert entry.est_saving == int(a.size * 0.15)
+    assert "成品强行转 WebP" in entry.issues[0].suggestion
+
+
+def test_dist_jpg_estimate_follows_default_preset():
+    a = _img("bg/big.jpg", 10 * 1024 * 1024)
+    entry = analyzer.analyze([a], "C:/fake", "dist").entries[0]
+    assert entry.est_saving == int(a.size * 0.08)
+
+
+def test_project_estimate_keeps_conversion_upside():
+    """工程模式有源码可改写引用，转 WebP 是常规路径，预估仍按 60%。"""
+    a = _img("bg/big.png", 10 * 1024 * 1024)
+    entry = analyzer.analyze([a], "C:/fake", "project").entries[0]
+    assert entry.est_saving == int(a.size * 0.6)
+
+
+def test_dist_folder_input_is_delivered_to_output(tmp_path):
+    """目录输入：成品必须出现在输出目录，且结果里的路径指向它。"""
+    from rtools.config import OptimizeOptions
+    from rtools.pipeline import run_dist_smart
+
+    dist = make_renpy_dist(tmp_path, "MyGame")
+    out = tmp_path / "out"
+    res = run_dist_smart(str(dist), OptimizeOptions(),
+                         str(tmp_path / "work"), str(out))
+
+    delivered = Path(res["working_dir"])
+    assert delivered.parent == out
+    assert delivered.name == "MyGame"
+    assert (delivered / "game").is_dir()
+    assert res["archive_output"] == str(delivered)
+    # 原件没被动过（默认不 in_place）
+    assert (dist / "game").is_dir()
+
+
+def test_folder_redelivery_reuses_same_directory(tmp_path):
+    """同名目录再跑一次：原地复用，不产生 MyGame-2 这种漂移。"""
+    from rtools.config import OptimizeOptions
+    from rtools.pipeline import run_dist_smart
+
+    dist = make_renpy_dist(tmp_path, "MyGame")
+    out = tmp_path / "out"
+    work = str(tmp_path / "work")
+    first = Path(run_dist_smart(str(dist), OptimizeOptions(), work, str(out))["working_dir"])
+    second = Path(run_dist_smart(str(dist), OptimizeOptions(), work, str(out))["working_dir"])
+    assert first == second
+    assert [p.name for p in out.iterdir() if p.is_dir() and p.name.startswith("MyGame")] == ["MyGame"]
