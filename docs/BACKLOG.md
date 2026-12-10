@@ -195,3 +195,21 @@
 口径取舍：没有做"扫 Uninstall 注册表按产品名猜目录"——7-Zip 安装器本来就写
 `Path`/`Path64`，JDK 有 JAVA_HOME 与厂商目录，ffmpeg 无安装登记；再叠一层
 按名字模糊匹配只会变慢且更容易猜错。
+
+## 十一、2026-12-10 CI 节流（已完成，未发版）
+
+来源：用户"优化 CI 路线，减少对 GitHub 服务器的性能浪费"。
+改造前一次代码推送要跑 6 份全量测试（Windows 与 Linux 3.12 各重复一遍），
+macOS 一条按 10x 计费；只改文档也照样全跑。
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| D6 | 文档推送不触发流水线 | `paths-ignore` 覆盖 docs / *.md / LICENSE / screenshots / issue 模板 | ✅ |
+| D7 | 删除重复流水线 | `ci-pr.yml` 的测试项与主 CI 完全重复（e2e 标记实际为空）；独占的 `node --check` 并入主 CI 与 Linux CI | ✅ |
+| D8 | macOS 不再逐提交跑 | 只在 PR / 手工 / 夜跑；直推 main 由当日夜跑兜底（有意取舍） | ✅ |
+| D9 | 取消与超时 | 四条流水线 `concurrency + cancel-in-progress`；`timeout-minutes` 15–40 | ✅ |
+| D10 | Linux 矩阵按事件取 | PR 3.12+3.13，直推 main 只 3.13 | ✅ |
+
+口径：合并前的 PR 保留完整门禁（Windows + Linux 双版本 + macOS），
+合并后的 main 只做一次快速确认；**没有砍掉任何一项被测能力**，
+砍掉的是同一件事重复做。

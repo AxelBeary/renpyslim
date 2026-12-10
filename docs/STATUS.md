@@ -52,6 +52,39 @@ CodeQL / Release (macOS) 六条全绿。
 同日更早推上去的两批（`a3239b9` exe 版本资源 + 发版 SHA256、`cde6677` 外部命令参数
 列表化 + 前端去 `innerHTML`）不在此重复；它们已随 main 推送，四条主流水线绿。
 
+### 2026-12-10 晚：CI 节流（未发版）
+
+用户要求"优化 CI 路线，减少对 GitHub 服务器的性能浪费"。先算账再动手：
+
+改造前，一次**代码**推送会同时起 6 份全量测试（Windows 3.13 跑两遍、
+Linux 3.12 跑两遍、Linux 3.13、macOS），按 runner 计费倍率
+（Linux 1x / Windows 2x / macOS 10x）折算约 **30 计费分钟/次**，
+其中 macOS 一条就占 20 分钟；一次**文档**推送照样全跑，等于白烧同样的量。
+
+改完的口径（详见 ARCHITECTURE.md 的 CI 编排表）：
+
+| 触发 | 改前 | 改后 |
+|---|---|---|
+| 直推 main（代码） | 6 份全量测试 + macOS 10x | Windows 3.13 + Linux 3.13（约 3 计费分钟） |
+| 直推 main（只改文档） | 6 份全量测试 | **0**（paths-ignore） |
+| PR | 6 份（含重复） | Windows 3.13 + Linux 3.12/3.13 + macOS 3.13 |
+
+四件事：
+1. **paths-ignore**：`docs/**`、`**/*.md`、`LICENSE`、`screenshots/**`、
+   `.github/ISSUE_TEMPLATE/**` 的推送不触发 `CI` / `CI (Linux)` / `CI (macOS)`。
+2. **删掉 `ci-pr.yml`**：它的 `-m "not e2e"` 过滤当时一条 e2e 标记都没有，
+   跑的就是全量 pytest，与 `ci.yml` + `ci-linux.yml` 逐项重复。唯一独占的
+   前端 `node --check` 已并入主 CI 与 Linux CI。
+3. **macOS 不再逐提交跑**（10x 计费）：只在 PR、手工触发与每日夜跑时跑；
+   直推 main 的 macOS 回归最晚由当日 19:00 UTC 夜跑发现——**这是有意的取舍**。
+4. **取消与超时**：四条流水线都加 `concurrency + cancel-in-progress`
+   （同分支新推送立刻掐掉上一次，排队与跑到一半都不再计费）与
+   `timeout-minutes`（15–40 分钟，防挂死任务整点烧机器）。
+   `ci-linux.yml` 的 Python 矩阵改为按事件取：PR 跑 3.12+3.13、main 只跑 3.13。
+
+**验证**：本批推送后应只起 `CI` / `CI (Linux)` / CodeQL 三条，不再有
+`CI (macOS)`；随后再推一次纯文档提交，应一条都不起。
+
 ### v0.19.1（2026-12-05）：发版后补丁版
 
 v0.19.0 发出后，这批十个 PR 的 Linux/macOS 路径第一次真正跑 CI，暴露的问题全部修完，

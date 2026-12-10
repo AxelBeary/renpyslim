@@ -1,9 +1,16 @@
 name: CI (macOS)
 
+# 2026-12-10 节流：macOS runner 按 10 倍计费，是全仓最贵的一条。
+# 从“每次推 main 都跑”改成只在 PR / 手工 / 每日夜跑时跑——
+# 直推 main 的改动由 ci-nightly.yml 当天兜底验证，不再逐提交烧 10x 分钟。
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+      - "screenshots/**"
   workflow_dispatch:
 
 concurrency:
@@ -18,10 +25,11 @@ jobs:
         os: [macos-latest]
         # 只跑 3.13（2026-12-10 用户拍板）。macOS runner 排队本来就慢，
         # 双版本矩阵经常排到 15 分钟被平台取消、留下一个假红叉；
-        # macOS 这条流水线的价值是"平台适配探针"，不是版本矩阵覆盖
+        # macOS 这条流水线的价值是“平台适配探针”，不是版本矩阵覆盖
         # —— 版本覆盖由 CI（主）与 CI（Linux）的 3.12/3.13 矩阵负责。
         python-version: ["3.13"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -40,6 +48,10 @@ jobs:
           python -m pip check
       - name: Static check (ruff)
         run: ruff check --select F,E9 --exclude rtools/vendor rtools web cli.py main.py tests
+      - name: Frontend syntax check
+        run: |
+          node --check web/static/app.js
+          node --check web/static/i18n.js
       - name: Run pytest
         run: python -m pytest tests -q
       - name: Minimal PATH probe (simulate Finder .app launch)

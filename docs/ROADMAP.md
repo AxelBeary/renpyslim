@@ -105,4 +105,4 @@ ________________
 * L2 真实工具链集成（1–3m）：真实 FFmpeg / py7zr / JDK keytool + apksigner 端到端校验可解码性与单调不增不变量；配合 RENPYSLIM_STRICT_TOOLS=1 防静默跳过。
 * L3 前端 E2E（1–2m）：pytest-playwright（Chromium headless）覆盖核心入口、in_place 确认阻断、断线重连、8 语无溢出与暗/亮主题。
 * L4 安全与鲁棒性（30–60s）：Hypothesis 属性测试覆盖畸形 RPA/rpyc、Zip-Slip/Tar 软链逃逸、嵌套 {font=} 标签。
-* 三层 CI 编排：ci-pr.yml（Win+Ubuntu，L0+L1+L4快档，<2.5m）｜ci-nightly.yml（Win+Ubuntu+macOS，真实工具链 L2+L3+L4深档，8–12m）｜release.yml（三平台冻结打包 + 二进制冒烟 + SHA256 回验）。
+* CI 编排现状（2026-12-10 按“少烧服务器”重排）：ci.yml（Windows 3.13，PR + main）｜ci-linux.yml（PR 跑 3.12+3.13，main 只跑 3.13）｜ci-macos.yml（只跑 PR / 手工，10x 计费不逐提交）｜ci-nightly.yml（3.12 × 三平台兜底，也是直推 main 的 macOS 兜底）｜release.yml / release-macos.yml（冻结打包 + SHA256 回验 + 产物冒烟）。原 ci-pr.yml 已删除：它跑的全量 pytest 与主 CI 完全重复，独占的 node --check 已并入各条。

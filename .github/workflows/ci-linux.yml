@@ -1,11 +1,32 @@
 # Ubuntu 定向体检（issue #26 第一阶段：Linux 源码运行 + 本地 Web GUI）
 # Windows 主流程仍由 ci.yml 覆盖；这里是"非 Windows 不能坏"的护栏。
+#
+# 2026-12-10 节流：PR 跑 3.12 + 3.13 双版本（合并前的门禁，值得花）；
+# 直接推到 main 只跑 3.13——同一提交在 PR 阶段已经跑过 3.12，
+# 合进 main 再跑一遍纯属重复烧机器。
 name: CI (Linux)
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+      - "screenshots/**"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+      - "screenshots/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-linux-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,18 +34,21 @@ permissions:
 jobs:
   test-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         # 3.12 = Ubuntu 24.04 系统解释器（issue 报告者实测的环境）
         # 3.13 = 与 Windows CI 对齐的上限，提前发现新语法/新行为问题
-        python-version: ["3.12", "3.13"]
+        # 只在 PR 上跑满两层；直推 main 时收成 3.13 一层（见文件头注）
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12","3.13"]' || '["3.13"]') }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
 
       - name: Install dependencies
         # 口径与 ci.yml 一致：装最新解析版当上游预警，不锁 lock。
@@ -35,6 +59,12 @@ jobs:
 
       - name: Static check (real errors only)
         run: ruff check --select F,E9 --exclude rtools/vendor rtools web cli.py main.py tests
+
+      # 前端零构建：语法闸放一份在这里，Linux 侧的 node 与 Windows 同版本行为一致
+      - name: Frontend syntax check
+        run: |
+          node --check web/static/app.js
+          node --check web/static/i18n.js
 
       # 无头环境（没有 DISPLAY）正好覆盖 issue 里的验收项：
       # "无 DISPLAY 环境下服务仍可启动"

@@ -369,11 +369,27 @@ build_exe.bat                                # 产出 dist\RenPySlim.exe
   执行位、越界与特殊条目拦截）；issue #41 新增 test_archives_zip_mode（zip 执行位
   往返、setuid 剥离、Windows 写的条目不被凭空加执行位）。测试数量以
   `pytest tests -q` 实际收集为准，文档不写死。
-- 平台 CI 三跑：`ci.yml` 覆盖 Windows 主流程；`.github/workflows/ci-linux.yml` 在
-  ubuntu-latest 上跑 Python 3.12 / 3.13 矩阵（`pip check` + ruff + 全量 pytest +
-  CLI 冒烟 + 无头 Web 启动）；`.github/workflows/ci-macos.yml` 在 macOS runner 上
-  装 Homebrew ffmpeg/7-Zip 后跑全量测试与最小 PATH 冒烟，是"非 Windows 不能坏"
-  的护栏（macOS 侧 2026-12-05 才首次全绿）。
+- 平台 CI 编排（2026-12-10 按“少烧服务器”重排，口径看下表）：
+  `ci.yml` 覆盖 Windows 主流程（`pip check` + ruff + 前端 `node --check` + 全量
+  pytest）；`ci-linux.yml` 在 ubuntu-latest 上跑 `pip check` + ruff + 全量 pytest +
+  CLI 冒烟 + 无头 Web 启动；`ci-macos.yml` 装 Homebrew ffmpeg/7-Zip 后跑全量测试与
+  最小 PATH 冒烟（macOS 侧 2026-12-05 才首次全绿）；`ci-nightly.yml` 每日 3.12 ×
+  三平台兜底；两个 release 工作流按标签构建产物。
+
+  | 流水线 | PR | 直推 main | 夜跑 | 计费权重 |
+  |---|---|---|---|---|
+  | CI（Windows 3.13） | ✓ | ✓ | − | 2x |
+  | CI (Linux) | ✓ 3.12+3.13 | ✓ 3.13 | ✓ 3.12 | 1x |
+  | CI (macOS) | ✓ 3.13 | − | ✓ 3.12 | 10x |
+  | CI (Nightly) | − | − | ✓ 3.12 × 3 平台 | 2x+1x+10x |
+
+  三条成本规则：①只改文档（`docs/**`、`**/*.md`、LICENSE）的推送不触发任何流水线；
+  ②同分支新推送取消上一次未跑完的（`concurrency + cancel-in-progress`），排队中的
+  任务不再继续计费；③10x 的 macOS 不逐提交跑，直推 main 由当日夜跑兜底——代价是
+  macOS 回归最多晚 24 小时被发现，这一条是**有意接受**的取舍，不是遗漏。
+  2026-12-10 删掉了 `ci-pr.yml`：它跑的全量 pytest 与 `ci.yml`/`ci-linux.yml`
+  完全重复（`-m "not e2e"` 的 e2e 标记当时一条都没有），唯一独占的 `node --check`
+  已并入上面三条。
   Linux 的源码运行说明见 AGENTS.md「Linux / macOS 源码运行」；
   打包路径尚未在装有官方 Linux SDK 的真机上实跑过，别把 CI 绿灯当成打包已验证。
 - 真实样本 E2E 惯例：优化 → lint/启动验证 → 对比体积，产物路径在 _sample/

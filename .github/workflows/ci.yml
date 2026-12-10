@@ -1,10 +1,33 @@
 # 每次提交/PR 自动体检：静态检查（只查真错误）+ 全量回归测试
+#
+# 2026-12-10 节流改造（用户要求“少烧 GitHub 服务器”）：
+# - 只改文档的推送不触发任何流水线（paths-ignore）
+# - Windows 是 2x 计费、macOS 是 10x；macOS 只在 PR / 夜跑 / 手工时跑
+# - 同一分支新推送会取消上一次未跑完的（concurrency + cancel-in-progress），
+#   排队中/跑到一半的任务不再继续烧分钟
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+      - "screenshots/**"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+      - "screenshots/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 # 最小权限：CI 只需读代码（CodeQL 警报 #16 修复）
 permissions:
@@ -13,12 +36,14 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+          cache: pip
 
       - name: Install dependencies
         # 故意不加 -c requirements-lock.txt：CI 装最新解析版，当上游
@@ -29,11 +54,17 @@ jobs:
       - name: Dependency graph check
         run: python -m pip check
 
-      # 只查真错误（未定义变量/未用导入/语法错等 F 类与 E9）；
-      # 风格类意见不拦：项目刻意使用宽容异常捕获等安全风格
-      # vendor 目录是 MIT 内嵌的上游代码（unrpyc），保持原样不检查
+      # 只查真错误（未定义变量/未用导入/语法错等 F 类与 E9）；风格类意见不拦：
+      # 项目刻意使用宽容异常捕获等安全风格。vendor 是 MIT 内嵌上游代码，不查。
       - name: Static check (real errors only)
         run: ruff check --select F,E9 --exclude rtools/vendor rtools web cli.py main.py tests
+
+      # 前端零构建，靠 node --check 守住语法（原 PR Fast Gate 的唯一独占项，
+      # 2026-12-10 合并进来：那条流水线跑的全量 pytest 与这里完全重复）
+      - name: Frontend syntax check
+        run: |
+          node --check web/static/app.js
+          node --check web/static/i18n.js
 
       - name: Run regression tests
         run: python -m pytest tests -q
