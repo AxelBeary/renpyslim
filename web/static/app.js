@@ -634,6 +634,7 @@ function collectOptions() {
     in_place: document.getElementById("in_place").checked,
     delete_unreferenced: document.getElementById("del_unref").checked,
     quarantine_unused: document.getElementById("q_unused").checked,
+    lint_fix: document.getElementById("opt_lintfix").checked,
     png_quant: document.getElementById("opt_quant").checked,
     do_videos: document.getElementById("opt_videos").checked,
     max_image_dim: Number((document.getElementById("opt_max_dim") || {}).value || 0),

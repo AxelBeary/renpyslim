@@ -458,6 +458,15 @@ v0.12.0 曾遭 GitHub 503 静默缺失，故每次发版都要二次验证）。
 回归测试：全绿（数量以 `python -m pytest tests -q` 实际收集结果为准，不在文档写死；
 含 test_font_lang 多语言字体瘦身专项、test_i18n 八本字典互检、test_deps_lock 依赖自洽守卫）
 
+## 2026-12-10 BACKLOG F5：lint 输出驱动的自动修复闭环（实验性 `--lint-fix`）
+
+- **能力**：工程优化跑完、官方 lint 报错时，自动把 lint 点名的已换名资源回滚成原件并撤销对应引用改写，再复跑 lint，最多 3 轮；轮次与最终结果都进日志。
+- **安全口径**：只作用于工作副本，原件目录只读；`in_place` 模式直接跳过；只回滚本次 `rename_map` 登记过的文件；裸文件名有歧义时只认完整路径（与 RefIndex 同一套左右守卫）。
+- **入口**：CLI `optimize` / `full` 的 `--lint-fix`、Web 选项与请求字段 `lint_fix`；八语界面词条与日志 `lint_fix_start` 已同步。
+- **留痕**：回滚逐条写 changelog（`lint_repair`），`validation.txt` 追加修复记录；跳过的原因（如 RPA 内资源）写进报告警告。
+- **已知边界**：RPA 封包内资源没有散文件可回滚；lint 输出沿用 verifier 现有口径（末尾 6000 字符），超长时下一轮继续处理。
+- **验证（2026-12-10，Linux）**：`pytest tests -q` **669 passed / 6 skipped**；ruff F/E9 零错；`pip check` 无冲突；两份前端脚本 `node --check` 通过。新增 13 条 lintfix 用例 + 1 条 CLI 契约用例。
+
 ## 2026-11-23 v0.17.4 控制台版 CLI（RenPySlim-cli.exe）
 
 起因（用户实测打回）：v0.17.3 的修复只解决了"参数被当路径"，没解决"输出看不见"。

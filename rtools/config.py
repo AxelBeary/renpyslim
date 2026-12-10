@@ -140,6 +140,7 @@ class OptimizeOptions:
     charset: CharsetOptions = field(default_factory=CharsetOptions)
     delete_unreferenced: bool = False   # 模式 B：默认只标记不删除
     quarantine_unused: bool = False  # 工程模式：确认无引用的资源移入隔离区（默认只报告）
+    lint_fix: bool = False          # 优化后 lint 报错时自动回滚被牵连的改动（BACKLOG F5）
     png_quant: bool = False          # 实验性：PNG 有损量化深度压缩（BACKLOG B5）
     experimental_remap: bool = False  # 实验性：成品注入运行时重映射脚本（BACKLOG B9）
     experimental_av1: bool = False   # 实验性：视频用 AV1 编码（官方支持且更省，仅 8.0+ 引擎能放）

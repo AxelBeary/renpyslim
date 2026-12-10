@@ -1194,16 +1194,49 @@ def run_project(project_dir: str, options: OptimizeOptions,
                                             detail="确认无引用，已隔离而非删除"))
 
         _check_cancel(cancel)
-        # --- 第 5.8 步：官方 lint 自动验证 ---
+        # --- 第 5.8 步：官方 lint 自动验证（--lint-fix 时带自动修复闭环） ---
         validation = {"ran": False, "ok": False, "summary": "未执行", "suspects": []}
+        lint_fix_result = None
         sdk = packager.find_sdk(sdk)
         if sdk:
             p.emit("verify", "正在用官方 lint 验证优化后的工程……",
                    code="lint_start")
             validation = verifier.lint_project(sdk, working)
+            if not validation["ok"] and options.lint_fix:
+                if options.in_place:
+                    report.warnings.append(
+                        "直接修改原件模式下跳过了 lint 自动修复：原件已被改动，无法回滚。")
+                else:
+                    # BACKLOG F5：只回滚本次 rename_map 登记过的资源，复跑 lint 直到干净
+                    from . import lintfix
+                    p.emit("verify", "lint 未通过，开始自动修复闭环……",
+                           code="lint_fix_start")
+                    current_names = ({a.rel for a in assets} - set(rename_map)) \
+                        | set(rename_map.values())
+                    lint_fix_result = lintfix.run_repair_loop(
+                        sdk, working, game_dir,
+                        str(_find_game_dir(project_dir)),
+                        rename_map, asset_names=current_names, progress=p)
+                    records.extend(lint_fix_result.records)
+                    validation = {"ran": True, "ok": lint_fix_result.ok,
+                                  "summary": lint_fix_result.summary,
+                                  "suspects": validation.get("suspects", []),
+                                  "output": lint_fix_result.output}
+                    if lint_fix_result.repaired:
+                        report.warnings.append(
+                            f"lint 自动修复：回滚 {len(lint_fix_result.repaired)} 个资源、"
+                            f"复跑 {lint_fix_result.rounds} 轮，结果：{lint_fix_result.summary}")
+                    for why in lint_fix_result.skipped:
+                        report.warnings.append(f"lint 自动修复跳过：{why}")
             Path(output_dir).mkdir(parents=True, exist_ok=True)
+            validation_text = validation.get("output", "")
+            if lint_fix_result is not None and lint_fix_result.repaired:
+                validation_text += "\n\n=== lint 自动修复记录 ===\n" + "\n".join(
+                    f"{r.old} -> {r.new}"
+                    f"（{'撤销引用改写' if r.revert_refs else '仅补回原件'}）：{r.reason}"
+                    for r in lint_fix_result.repaired)
             (Path(output_dir) / "validation.txt").write_text(
-                validation.get("output", ""), encoding="utf-8")
+                validation_text, encoding="utf-8")
             p.emit("verify", f"lint 结果：{validation['summary']}",
                    code="lint_result",
                    params={"ok": validation["ok"],
