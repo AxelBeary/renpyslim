@@ -1455,7 +1455,10 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 # 实验性运行时重映射：无源码也能转 WebP（注入映射脚本）；
                 # remap_usable 是预检后的总开关（第二波接线：不支持/旧脚本坏时
                 # 降级走下方同名压缩，复用既有降级路径）
-                if (remap_usable and not a.in_rpa
+                # 2026-12-10：封包内的图也能走重映射——引擎按逻辑名请求，
+                # 回调照样命中，重建封包时用改名替换（旧条目剔除、新名入包）。
+                # 商业成品的图几乎全在 rpa 里，不放这条等于放弃换格式这一档。
+                if (remap_usable
                         and preset.png_to_webp
                         and a.ext in (".png", ".jpg", ".jpeg")
                         # 审核修复：目标撞名时不转（防互覆/映射冲突）
@@ -1468,10 +1471,20 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                         out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
                                        "为避免覆盖已降级为同名压缩。")
                     else:
+                        # 封包内资源的目标路径往往在盘上还不存在（图全在 rpa 里，
+                        # game/bgs/ 这种目录根本没建），不先建目录会写失败、
+                        # 且失败被静默吞掉（2026-12-10 实测：转换 0 张）
+                        Path(new_path).parent.mkdir(parents=True, exist_ok=True)
                         res = optimize_image(a.path, new_path, preset.image_quality,
                                              convert_webp=True)
                         if res["status"] == "ok":
-                            Path(a.path).unlink()
+                            if a.in_rpa:
+                                # 新文件先留在工作副本，重建封包时入包并删除；
+                                # 若重建失败它还在盘上，引擎照样能加载（兜底）
+                                out["rpa"] = (a.rpa_name, a.rel,
+                                              (new_rel, new_path))
+                            else:
+                                Path(a.path).unlink()
                             out["remap"] = (game_rel, new_rel)
                             out["saved"] = res["old_size"] - res["new_size"]
                             out["records"].append(ChangeRecord(
@@ -1497,6 +1510,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                         out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
                                        "为避免覆盖已降级为同名压缩。")
                     else:
+                        Path(new_path).parent.mkdir(parents=True, exist_ok=True)
                         res = optimize_image(a.path, new_path, preset.image_quality,
                                              convert_webp=True)
                         if res["status"] == "ok":

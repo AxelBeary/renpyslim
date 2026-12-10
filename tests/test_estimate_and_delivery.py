@@ -201,3 +201,34 @@ def test_mkv_unsafe_codec_refused(tmp_path, monkeypatch):
     res = vo.compress_video(str(src), str(src))
     assert res["status"] == "skipped"   # OptimizeResult 只在 ok 时为真
     assert "保留原文件" in res["reason"]
+
+def test_remap_converts_images_inside_rpa(tmp_path):
+    """封包内的图也要能换格式：重建时改名替换，旧条目剔除、新名字入包。"""
+    import os
+
+    from PIL import Image
+    from rtools import pipeline, rpa as rpa_mod
+    from rtools.config import OptimizeOptions
+
+    dist = make_renpy_dist(tmp_path, "RpaGame")      # 图在 archive.rpa 里，无 .rpy 源码
+    (dist / "game" / "script_version.txt").write_text("(8, 5, 3)", encoding="utf-8")
+    # 换一张够大的噪声图进封包：梯度小图转 WebP 反而更大，会被判 skipped
+    big = tmp_path / "big.png"
+    Image.frombytes("RGB", (900, 900), os.urandom(900 * 900 * 3)).save(big)
+    w = rpa_mod.RpaWriter(str(dist / "game" / "archive.rpa"))
+    w.add("images/bg_room.png", big.read_bytes())
+    w.close()
+
+    res = pipeline.run_dist(str(dist),
+                            OptimizeOptions(preset="aggressive",
+                                            experimental_remap=True),
+                            str(tmp_path / "w"), str(tmp_path / "o"))
+    out = Path(res["working_dir"])
+    assert (out / "game" / "rtools_remap.rpy").is_file()
+    arc = rpa_mod.RpaArchive(str(out / "game" / "archive.rpa"))
+    try:
+        names = set(arc.names())
+    finally:
+        arc.close()
+    assert "images/bg_room.webp" in names
+    assert "images/bg_room.png" not in names
