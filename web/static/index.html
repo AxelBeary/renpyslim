@@ -179,6 +179,8 @@
               <span data-i18n="opt_delref">隔离疑似无引用的文件<br><span class="hint">成品模式：移入隔离文件夹而非删除，默认关闭</span></span></label>
             <label class="opt" id="qwrap"><input type="checkbox" id="q_unused">
               <span data-i18n="opt_quar">隔离无用资源<br><span class="hint">工程模式：确认找不到引用的音频/视频/字体移入隔离区（图片不检测）</span></span></label>
+            <label class="opt"><input type="checkbox" id="opt_lintfix">
+              <span data-i18n="opt_lintfix">lint 自动修复（实验性）<br><span class="hint">优化后官方 lint 报错时，自动回滚被牵连的资源并复跑，最多 3 轮</span></span></label>
             <label class="opt"><input type="checkbox" id="opt_quant">
               <span data-i18n="opt_quant">PNG 深度压缩（实验性）<br><span class="hint">真彩大图有损量化，再省 60~80%；渐变可能有轻微色带</span></span></label>
             <label class="opt"><input type="number" id="opt_max_dim" min="0" step="160"

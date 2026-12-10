@@ -159,7 +159,8 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
   分析结果里的 `languages` / `font_usage` 字段可查看语言清单与字体使用处数。
 - 实验性开关（默认全关，开启前必须征得用户同意）：`--png-quant`（PNG 有损量化）、
   `--videos`（视频重编码）、`--av1`（视频 AV1，仅 8.0+ 引擎）、`--remap`（成品注入重映射）、
-  `--decompile`（反编译 rpyc 解锁无源码成品的格式转换）。
+  `--decompile`（反编译 rpyc 解锁无源码成品的格式转换）、`--lint-fix`（工程模式：lint 报错时
+  自动回滚被牵连的资源改动并复跑，最多 3 轮；直接修改原件模式下不做）。
 - `--remap` 的两条硬边界（2026-12-10 实测踩过，别再当 bug 报）：
   ① 转格式后**原图被删**——删掉注入的 `rtools_remap.rpy` 只还原引用、不还原文件，
   回滚请用备份包或原始成品重跑；② 游戏里若有**自写代码直接读图片字节**
@@ -454,7 +455,9 @@ Notes:
 - Experimental flags (all off by default; get user consent first): `--png-quant`
   (lossy PNG quantization), `--videos` (video re-encode), `--av1` (AV1 video,
   Ren'Py 8.0+ only), `--remap` (runtime remap injection for dists),
-  `--decompile` (decompile rpyc to unlock format conversion on source-less games).
+  `--decompile` (decompile rpyc to unlock format conversion on source-less games),
+  `--lint-fix` (project mode: when lint fails, roll back the implicated asset
+  changes and re-run, up to 3 rounds; skipped when modifying originals in place).
 - `--remap` has two hard edges (hit for real on 2026-12-10 — not a bug report):
   ① the originals are **deleted** after conversion, so deleting the injected
   `rtools_remap.rpy` only reverts the references, not the files; roll back with the

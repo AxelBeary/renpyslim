@@ -492,6 +492,7 @@ def _options_from_dict(d: dict) -> OptimizeOptions:
     opts.in_place = d.get("in_place", False)
     opts.delete_unreferenced = d.get("delete_unreferenced", False)
     opts.quarantine_unused = d.get("quarantine_unused", False)
+    opts.lint_fix = d.get("lint_fix", False)
     opts.png_quant = d.get("png_quant", False)
     opts.experimental_remap = d.get("experimental_remap", False)
     opts.experimental_av1 = d.get("experimental_av1", False)
