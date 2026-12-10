@@ -157,3 +157,23 @@ def test_no_static_image_refs_warns(tmp_path):
     res = pipeline.run_dist(str(dist), OptimizeOptions(preset="balanced"),
                             str(tmp_path / "w"), str(tmp_path / "o"))
     assert any("没有转换任何图片" in w for w in res["warnings"]), res["warnings"]
+
+def test_max_image_dim_downscales_dist_images(tmp_path):
+    """分辨率上限：只缩不放、同名写回（封包内资源也能降到），并计入节省。"""
+    import os
+
+    from PIL import Image
+    from rtools import pipeline
+    from rtools.config import OptimizeOptions
+
+    dist = make_renpy_dist(tmp_path, "BigGame", with_rpa=False)
+    img = dist / "game" / "images" / "bg_room.png"
+    Image.frombytes("RGB", (2400, 1600), os.urandom(2400 * 1600 * 3)).save(img)
+
+    res = pipeline.run_dist(str(dist),
+                            OptimizeOptions(preset="balanced", max_image_dim=800),
+                            str(tmp_path / "w"), str(tmp_path / "o"))
+    out_img = Path(res["working_dir"]) / "game" / "images" / "bg_room.png"
+    with Image.open(out_img) as im:
+        assert max(im.size) <= 800
+    assert res["saved_bytes"] > 0

@@ -24,7 +24,7 @@ from . import analyzer, apk, archives, backup, cache, charset, cleanup, font_too
 from . import remap as remap_mod
 from .audio_optimizer import convert_audio, reencode_audio, find_ffmpeg
 from .font_optimizer import subset_font
-from .image_optimizer import optimize_image, quantize_png
+from .image_optimizer import (optimize_image, quantize_png, safe_downscale_image)
 from .video_optimizer import compress_video
 from .models import AssetKind, ChangeRecord, Progress
 from .config import OptimizeOptions
@@ -1419,6 +1419,29 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             if a.kind == AssetKind.IMAGE:
                 if a.size < preset.min_size_kb * 1024 or a.ext in (".gif", ".bmp", ".avif"):
                     return out
+                # 分辨率上限（实验项）：只缩不放，gui/ 与雪碧图/动图豁免。
+                # 同名写回，不需要引用改写 ⇒ 封包内的图也能降采样；
+                # 这是商业成品唯一还能拿到两位数百分比的手段（2026-12-10 KSRE：
+                # 背景多为 4624×3472，封进 RPA 且脚本动态拼名，转换路径不可达）
+                if (options.max_image_dim and a.size >= 64 * 1024):
+                    try:
+                        dres = safe_downscale_image(
+                            a.path, int(options.max_image_dim),
+                            rel=game_rel, quality=preset.image_quality)
+                    except procutil.TaskCancelled:
+                        raise      # issue #39：取消不是“无法压缩”
+                    except Exception:
+                        dres = None
+                    if dres and dres.get("ok"):
+                        out["saved"] = dres["old_size"] - dres["new_size"]
+                        out["records"].append(ChangeRecord(
+                            action="downscale", src=game_rel,
+                            detail=f"{_fmt(dres['old_size'])} -> {_fmt(dres['new_size'])}"
+                                   f"（{dres['old_dim'][0]}×{dres['old_dim'][1]} -> "
+                                   f"{dres['new_dim'][0]}×{dres['new_dim'][1]}）"))
+                        if a.in_rpa:
+                            out["rpa"] = (a.rpa_name, a.rel, a.path)
+                        return out
                 # 实验性深度压缩：有损量化（同名同格式，安全）
                 if (options.png_quant and a.ext == ".png"
                         and a.size >= 64 * 1024 and not a.in_rpa):

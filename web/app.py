@@ -497,6 +497,7 @@ def _options_from_dict(d: dict) -> OptimizeOptions:
     opts.experimental_av1 = d.get("experimental_av1", False)
     opts.experimental_decompile = d.get("experimental_decompile", False)
     opts.do_videos = d.get("do_videos", False)
+    opts.max_image_dim = int(d.get("max_image_dim") or 0)
     opts.use_cache = d.get("use_cache", True)
     cs = CharsetOptions()
     csd = d.get("charset", {})

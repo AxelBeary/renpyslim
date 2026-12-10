@@ -181,6 +181,9 @@
               <span data-i18n="opt_quar">隔离无用资源<br><span class="hint">工程模式：确认找不到引用的音频/视频/字体移入隔离区（图片不检测）</span></span></label>
             <label class="opt"><input type="checkbox" id="opt_quant">
               <span data-i18n="opt_quant">PNG 深度压缩（实验性）<br><span class="hint">真彩大图有损量化，再省 60~80%；渐变可能有轻微色带</span></span></label>
+            <label class="opt"><input type="number" id="opt_max_dim" min="0" step="160"
+              style="width:72px" placeholder="0">
+              <span data-i18n="opt_max_dim">图片长边上限（像素，0 = 不缩放）<br><span class="hint">只缩不放，gui/、雪碧图、动图自动豁免；封包内资源同样生效——成品瘦身最有效的一档</span></span></label>
             <label class="opt"><input type="checkbox" id="opt_videos">
               <span data-i18n="opt_video">压缩视频（实验性）<br><span class="hint">同名重编码，兼容性最脆弱的一类，默认关闭</span></span></label>
             <label class="opt"><input type="checkbox" id="opt_av1">

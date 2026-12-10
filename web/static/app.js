@@ -636,6 +636,7 @@ function collectOptions() {
     quarantine_unused: document.getElementById("q_unused").checked,
     png_quant: document.getElementById("opt_quant").checked,
     do_videos: document.getElementById("opt_videos").checked,
+    max_image_dim: Number((document.getElementById("opt_max_dim") || {}).value || 0),
     experimental_av1: document.getElementById("opt_av1").checked,
     experimental_remap: document.getElementById("opt_remap").checked,
     experimental_decompile: document.getElementById("opt_decompile").checked,

@@ -350,6 +350,7 @@ def _build_options(args) -> OptimizeOptions:
     opts.experimental_av1 = getattr(args, "av1", False)
     opts.experimental_decompile = getattr(args, "decompile", False)
     opts.do_videos = getattr(args, "videos", False)
+    opts.max_image_dim = int(getattr(args, "max_image_dim", 0) or 0)
     if getattr(args, "no_cache", False):
         opts.use_cache = False
     cs = CharsetOptions()
@@ -663,6 +664,9 @@ def main(argv=None) -> int:
         p.add_argument("--decompile", action="store_true",
                        help="实验性：反编译 rpyc 解锁无源码成品的格式转换"
                             "（unrpyc，转换后资源按原样包回封包；处理后请试跑游戏）")
+        p.add_argument("--max-image-dim", type=int, default=0, metavar="N",
+                       help="把图片长边限制到 N 像素（0=不缩放）：只缩不放，gui/、雪碧图、动图自动豁免；"
+                            "封包内资源同样生效（同名写回，不改引用）。成品瘦身最有效的一档")
         p.add_argument("--no-cache", action="store_true",
                        help="禁用增量缓存")
         p.add_argument("--extra-chars", default="", help="字体瘦身手动追加字符")
