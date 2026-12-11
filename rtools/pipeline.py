@@ -121,6 +121,10 @@ class _RpaLedger:
         slot["records"].extend(records)
         slot["saved"] += saved
 
+    def has_downscale(self, rpa_name: str) -> bool:
+        slot = self.staged.get(rpa_name)
+        return bool(slot and any(r.action == "downscale" for r in slot["records"]))
+
     def provisional(self) -> int:
         """还没落地的暂记收益合计（只用于报告，不参与总节省）。"""
         return sum(slot["saved"] for slot in self.staged.values())
@@ -808,35 +812,31 @@ def run_project(project_dir: str, options: OptimizeOptions,
         def job():
             out = {"records": [], "saved": 0, "rename": None, "warn": None,
                    "failed": False, "skipped": False}
+            if options.max_image_dim and a.rel.replace("\\", "/") not in protected_textures:
+                _downscale_step(a, a.rel, out, options.max_image_dim, preset.image_quality)
+            if a.size < min_bytes:
+                return out
+            current_size = a.size - out["saved"]
             # 实验性深度压缩（有损量化）：成功即收工，失败落到常规路径
             if options.png_quant and a.ext == ".png" and a.size >= 64 * 1024:
                 h = cache.hash_file(a.path) if options.use_cache else None
                 hit = cache.lookup_hash(h, "img|quant256") if h else None
                 if hit and cache.apply_cached(hit, a.path):
                     new = Path(a.path).stat().st_size
-                    out["saved"] = a.size - new
+                    out["saved"] += current_size - new
                     out["records"].append(ChangeRecord(
                         action="quantize", src=a.rel,
-                        detail=f"{_fmt(a.size)} -> {_fmt(new)}（量化·缓存命中）"))
+                        detail=f"{_fmt(current_size)} -> {_fmt(new)}（量化·缓存命中）"))
                     return out
                 res = quantize_png(a.path, a.path)
                 if res:
                     if h:
                         cache.store_hash(h, "img|quant256", a.path)
-                    out["saved"] = res["old_size"] - res["new_size"]
+                    out["saved"] += res["old_size"] - res["new_size"]
                     out["records"].append(ChangeRecord(
                         action="quantize", src=a.rel,
                         detail=f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}（有损量化）"))
                     return out
-            # 分辨率上限（工程模式）：只对「不换格式」的图生效——换格式那条路
-            # 有引用改写与缓存记账两套逻辑，叠加会让账目打两遍；成品模式已经
-            # 做过叠加，工程模式先保守取干净的那一刀。
-            if (options.max_image_dim and a.size >= 64 * 1024
-                    and not (preset.png_to_webp and options.convert_png_webp
-                             and a.ext in (".png", ".jpg", ".jpeg"))):
-                _downscale_step(a, a.rel, out, options.max_image_dim,
-                                preset.image_quality)
-                return out
             want_webp = (preset.png_to_webp and options.convert_png_webp
                          and a.ext in (".png", ".jpg", ".jpeg"))
             # 审核修复：转换目标与另一资源撞名时降级原地压缩（防互覆）
@@ -864,10 +864,10 @@ def run_project(project_dir: str, options: OptimizeOptions,
                             Path(a.path).unlink()
                             new_sz = Path(new_path).stat().st_size
                             out["rename"] = (a.rel, new_rel)
-                            out["saved"] = a.size - new_sz
+                            out["saved"] += current_size - new_sz
                             out["records"].append(ChangeRecord(
                                 action="convert", src=a.rel, dst=new_rel,
-                                detail=f"{_fmt(a.size)} -> {_fmt(new_sz)}（缓存命中）"))
+                                detail=f"{_fmt(current_size)} -> {_fmt(new_sz)}（缓存命中）"))
                             return out
                         res = optimize_image(a.path, new_path, preset.image_quality,
                                              convert_webp=True)
@@ -877,7 +877,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                             if h:
                                 cache.store_hash(h, key, new_path)
                             out["rename"] = (a.rel, new_rel)
-                            out["saved"] = res["old_size"] - res["new_size"]
+                            out["saved"] += res["old_size"] - res["new_size"]
                             out["records"].append(ChangeRecord(
                                 action="convert", src=a.rel, dst=new_rel,
                                 detail=f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}"))
@@ -885,17 +885,19 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 else:
                     out["warn"] = (f"{a.rel}：脚本里找不到字面引用（可能是目录自动加载"
                                    "或变量拼接），为安全起见只原地压缩、不转 WebP。")
+            if out["records"]:
+                return out  # 已按当前画质重编码并缩放，无需再做同名有损压缩。
             # 常规/兜底：原地压缩
             h = cache.hash_file(a.path) if options.use_cache else None
             key = f"img|q{preset.image_quality}|same"
             hit = cache.lookup_hash(h, key) if h else None
             if hit and cache.apply_cached(hit, a.path):
                 new_sz = Path(a.path).stat().st_size
-                if new_sz < a.size:
-                    out["saved"] = a.size - new_sz
+                if new_sz < current_size:
+                    out["saved"] += current_size - new_sz
                     out["records"].append(ChangeRecord(
                         action="compress", src=a.rel,
-                        detail=f"原地压缩（缓存命中）{_fmt(a.size)} -> {_fmt(new_sz)}"))
+                        detail=f"原地压缩（缓存命中）{_fmt(current_size)} -> {_fmt(new_sz)}"))
                 return out
             res = optimize_image(a.path, a.path, preset.image_quality)
             if res["status"] == "ok":
@@ -905,7 +907,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 # 运行时有损重编码代际累积
                 if options.use_cache:
                     cache.store_self(a.path, key)
-                out["saved"] = res["old_size"] - res["new_size"]
+                out["saved"] += res["old_size"] - res["new_size"]
                 out["records"].append(ChangeRecord(action="compress", src=a.rel,
                                                    detail="原地无损/低损压缩"))
             elif res["status"] == "skipped":
@@ -1084,7 +1086,8 @@ def run_project(project_dir: str, options: OptimizeOptions,
 
     if options.do_images:
         jobs = [_safe_job("image", _img_job(a)) for a in todo_images
-                if a.size >= min_bytes and a.ext not in (".gif", ".bmp", ".avif")]
+                if (options.max_image_dim or a.size >= min_bytes)
+                and a.ext not in (".gif", ".bmp", ".avif")]
         _run_batch(jobs, "image")
 
     if options.do_audio:
@@ -1282,7 +1285,7 @@ def _downscale_step(a, game_rel: str, out: dict, max_dim: int,
     """
     try:
         dres = safe_downscale_image(a.path, int(max_dim), rel=game_rel,
-                                    quality=quality)
+                                    quality=quality, enforce_limit=True)
     except procutil.TaskCancelled:
         raise                      # issue #39：取消不是“无法压缩”
     except Exception:
@@ -1292,7 +1295,8 @@ def _downscale_step(a, game_rel: str, out: dict, max_dim: int,
     _with_delta(out, "downscale", game_rel,
                 f"{_fmt(dres['old_size'])} -> {_fmt(dres['new_size'])}"
                 f"（{dres['old_dim'][0]}×{dres['old_dim'][1]} -> "
-                f"{dres['new_dim'][0]}×{dres['new_dim'][1]}）",
+                f"{dres['new_dim'][0]}×{dres['new_dim'][1]}）"
+                + ("（为满足分辨率上限，文件体积增加）" if dres["new_size"] > dres["old_size"] else ""),
                 dres["old_size"] - dres["new_size"])
     if a.in_rpa:
         # 封包内的图：重建封包时用同名的降采样版本替换原条目
@@ -1550,14 +1554,15 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             except ValueError:
                 game_rel = a.rel
             if a.kind == AssetKind.IMAGE:
-                if (a.size < preset.min_size_kb * 1024
-                        or a.ext in (".gif", ".bmp", ".avif")):
+                if a.ext in (".gif", ".bmp", ".avif"):
                     return out
 
                 # ① 分辨率上限：同名写回、不改引用 ⇒ 封包内的图也生效
-                if options.max_image_dim and a.size >= 64 * 1024:
+                if options.max_image_dim and game_rel not in protected_textures:
                     _downscale_step(a, game_rel, out, options.max_image_dim,
                                     preset.image_quality)
+                if a.size < preset.min_size_kb * 1024:
+                    return out
 
                 # ② PNG 有损量化（散图、实验项）
                 if (options.png_quant and a.ext == ".png"
@@ -1764,8 +1769,9 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     for a in all_assets:
         # 引擎自带目录（renpy/common 等）里的资源不碰：
         # 内置界面/报错文本用的字符和文件扫描不到，瘦身会出事
-        top_dir = a.rel.replace("\\", "/").split("/")[0].lower()
-        if top_dir in ("renpy", "lib"):
+        rel_lower = a.rel.replace("\\", "/").lower()
+        top_dir = rel_lower.split("/", 1)[0]
+        if top_dir in ("renpy", "lib") or rel_lower.startswith("assets/x-renpy/"):
             continue
         # 审核修复（中-7）：_rtools_extract 是解包工作区（上次运行
         # 残留时会被扫进来），绝不参与优化
@@ -1973,7 +1979,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 replaced, total = rpa.rebuild_archive(str(src_rpa), str(tmp_rpa), repl)
                 old_size, new_size = src_rpa.stat().st_size, tmp_rpa.stat().st_size
                 committed = False
-                if new_size < old_size:
+                if new_size < old_size or rpa_ledger.has_downscale(rpa_name):
                     tmp_rpa.replace(src_rpa)
                     archive_replaced = True
                     # 提交这笔记账事务：该封包名下的资产记录过账，

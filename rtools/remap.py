@@ -30,7 +30,7 @@ REMAP_SCRIPT_NAME = "rtools_remap.rpy"
 _MIN_REMAP_VERSION = (8, 0, 0)
 
 _TEMPLATE = '''# 由 RenPySlim 自动生成：运行时文件重映射（实验性功能）。
-# 删掉本文件即可完全还原。请勿手动编辑。
+# 转换后的图片依赖此映射。完整回滚请使用原始成品或备份。请勿手动编辑。
 init -999 python:
     _renpyslim_remap = {mapping}
 

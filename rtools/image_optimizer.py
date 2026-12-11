@@ -156,8 +156,11 @@ def has_effective_alpha(im: "Image.Image") -> bool:
 
 def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
                          exempt_gui: bool = True,
-                         quality: Optional[int] = None) -> dict:
+                         quality: Optional[int] = None,
+                         enforce_limit: bool = False) -> dict:
     """等比降采样（LANCZOS）：只缩不放，默认豁免 gui/、>4:1 雪碧图与多帧动画。
+
+    enforce_limit=True 时，即使重编码后的文件变大也保留缩小的图片。
 
     三条硬约束（都是“改坏游戏”级别的，别为了省体积放松）：
 
@@ -205,7 +208,7 @@ def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
                 save_kw["optimize"] = True
             resized.save(tmp, format=fmt, **save_kw)
         new_size = tmp.stat().st_size
-        if new_size < old_size:
+        if new_size < old_size or enforce_limit:
             tmp.replace(p)          # 源句柄已关闭，Windows 上不会再 WinError 5
             return {
                 "ok": True,
