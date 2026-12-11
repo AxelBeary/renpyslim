@@ -828,6 +828,15 @@ def run_project(project_dir: str, options: OptimizeOptions,
                         action="quantize", src=a.rel,
                         detail=f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}（有损量化）"))
                     return out
+            # 分辨率上限（工程模式）：只对「不换格式」的图生效——换格式那条路
+            # 有引用改写与缓存记账两套逻辑，叠加会让账目打两遍；成品模式已经
+            # 做过叠加，工程模式先保守取干净的那一刀。
+            if (options.max_image_dim and a.size >= 64 * 1024
+                    and not (preset.png_to_webp and options.convert_png_webp
+                             and a.ext in (".png", ".jpg", ".jpeg"))):
+                _downscale_step(a, a.rel, out, options.max_image_dim,
+                                preset.image_quality)
+                return out
             want_webp = (preset.png_to_webp and options.convert_png_webp
                          and a.ext in (".png", ".jpg", ".jpeg"))
             # 审核修复：转换目标与另一资源撞名时降级原地压缩（防互覆）
@@ -1258,6 +1267,127 @@ def run_project(project_dir: str, options: OptimizeOptions,
 # 模式 B：已打包成品瘦身
 # ===========================================================================
 
+def _with_delta(out: dict, action: str, rel: str, detail: str, saved: int) -> None:
+    """记一笔优化成果（增量口径：调用方给的是「这一步省了多少」）。"""
+    out["saved"] += saved
+    out["records"].append(ChangeRecord(action=action, src=rel, detail=detail))
+
+
+def _downscale_step(a, game_rel: str, out: dict, max_dim: int,
+                    quality: int) -> None:
+    """分辨率上限：只缩不放、同名写回（不改引用 ⇒ 封包内的图照样生效）。
+
+    不提前 return：缩过的图还能再转 WebP，两刀叠加才是一张图的全部收益
+    （2026-12-10 KSRE 实测：叠加后比只降采样多省约 100MB）。
+    """
+    try:
+        dres = safe_downscale_image(a.path, int(max_dim), rel=game_rel,
+                                    quality=quality)
+    except procutil.TaskCancelled:
+        raise                      # issue #39：取消不是“无法压缩”
+    except Exception:
+        return
+    if not (dres and dres.get("ok")):
+        return
+    _with_delta(out, "downscale", game_rel,
+                f"{_fmt(dres['old_size'])} -> {_fmt(dres['new_size'])}"
+                f"（{dres['old_dim'][0]}×{dres['old_dim'][1]} -> "
+                f"{dres['new_dim'][0]}×{dres['new_dim'][1]}）",
+                dres["old_size"] - dres["new_size"])
+
+
+def _convert_step(a, game_rel: str, out: dict, *, preset, remap_usable: bool,
+                  ref_index, clash_webp: set, game_dir, protected_textures) -> bool:
+    """把一张图换成 WebP，返回 True 表示「这张图到此为止，别再压」。
+
+    两条通道合成一条：无源码走运行时重映射（封包内也能用，重建封包时改名替换），
+    有源码且查得到引用走改名 + 引用改写。以前是两段几乎逐字相同的代码，
+    改一处漏一处（2026-12-10 就是这样漏掉了 rpa 内资源的目标目录）。
+    """
+    if not (preset.png_to_webp and a.ext in (".png", ".jpg", ".jpeg")):
+        return False
+    use_remap = bool(remap_usable)
+    use_rename = bool(ref_index is not None
+                      and game_rel.replace("\\", "/") not in protected_textures
+                      and ref_index.find(game_rel))
+    if not (use_remap or use_rename):
+        return False
+
+    # 防互覆：目标已作为独立资产存在时不转（映射/改写都会打架）
+    clash_key = (("game/" + game_rel) if a.in_rpa else a.rel).replace("\\", "/")
+    if Path(clash_key).with_suffix(".webp").as_posix() in clash_webp:
+        return False
+
+    new_rel = str(Path(game_rel).with_suffix(".webp")).replace("\\", "/")
+    new_path = str(Path(game_dir) / new_rel)
+    if Path(new_path).exists():
+        out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
+                       "为避免覆盖已降级为同名压缩。")
+        return False
+
+    # 封包内资源的目标目录往往在盘上没建（game/bgs/ 这种），必须先建，
+    # 否则写失败且失败被静默吞掉（2026-12-10 实测：转换 0 张）
+    Path(new_path).parent.mkdir(parents=True, exist_ok=True)
+    res = optimize_image(a.path, new_path, preset.image_quality, convert_webp=True)
+    if res["status"] == "skipped":
+        # 转出来反而更大：记一笔给收尾告警，落回同名压缩再试一次
+        out["conv_skip"] = True
+        return False
+    if res["status"] != "ok":
+        out["failed"] = "image"
+        return True
+
+    if a.in_rpa:
+        # 新文件先留在工作副本，重建封包时入包并删掉；重建失败它还在盘上，
+        # 引擎照样能加载（兜底）
+        out["rpa"] = (a.rpa_name, a.rel, (new_rel, new_path))
+    else:
+        Path(a.path).unlink()
+    if use_remap:
+        out["remap"] = (game_rel, new_rel)
+    else:
+        out["rename"] = (game_rel, new_rel)
+    _with_delta(out, "convert", game_rel,
+                f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}"
+                + ("（运行时重映射）" if use_remap else "（改写引用）"),
+                res["old_size"] - res["new_size"])
+    return True
+
+
+def _compress_step(a, out: dict, *, preset, options) -> None:
+    """同名压缩（带增量缓存）。基准取「这一步开始前的大小」——降采样过
+    的图不能拿扫描时的原始大小当基准，否则两头一起算会重复记账。"""
+    pre = Path(a.path).stat().st_size
+    h = cache.hash_file(a.path) if options.use_cache else None
+    key = f"img|q{preset.image_quality}|same"
+    hit = cache.lookup_hash(h, key) if h else None
+    if hit and cache.apply_cached(hit, a.path):
+        new_sz = Path(a.path).stat().st_size
+        if new_sz < pre:
+            _with_delta(out, "compress", a.rel,
+                        "同名压缩（缓存命中）"
+                        + (f"（{a.rpa_name}）" if a.in_rpa else ""),
+                        pre - new_sz)
+            if a.in_rpa:
+                out["rpa"] = (a.rpa_name, a.rel, a.path)
+        return
+    res = optimize_image(a.path, a.path, preset.image_quality, convert_webp=False)
+    if res["status"] == "ok":
+        if h:
+            cache.store_hash(h, key, a.path)
+        # 审核修复（中-10）：登记产物自映射，防 in_place 反复运行时有损重编码
+        if options.use_cache:
+            cache.store_self(a.path, key)
+        _with_delta(out, "compress", a.rel,
+                    "同名压缩" + (f"（{a.rpa_name}）" if a.in_rpa else ""),
+                    res["old_size"] - res["new_size"])
+        if a.in_rpa:
+            out["rpa"] = (a.rpa_name, a.rel, a.path)
+    elif res["status"] == "skipped":
+        out["skipped"] = "image"
+    else:
+        out["failed"] = "image"
+
 def run_dist(dist_dir: str, options: OptimizeOptions,
              work_root: str, output_dir: str,
              progress: Progress | None = None,
@@ -1417,157 +1547,35 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             except ValueError:
                 game_rel = a.rel
             if a.kind == AssetKind.IMAGE:
-                if a.size < preset.min_size_kb * 1024 or a.ext in (".gif", ".bmp", ".avif"):
+                if (a.size < preset.min_size_kb * 1024
+                        or a.ext in (".gif", ".bmp", ".avif")):
                     return out
-                # 分辨率上限（实验项）：只缩不放，gui/ 与雪碧图/动图豁免。
-                # 同名写回，不需要引用改写 ⇒ 封包内的图也能降采样；
-                # 这是商业成品唯一还能拿到两位数百分比的手段（2026-12-10 KSRE：
-                # 背景多为 4624×3472，封进 RPA 且脚本动态拼名，转换路径不可达）
-                if (options.max_image_dim and a.size >= 64 * 1024):
-                    try:
-                        dres = safe_downscale_image(
-                            a.path, int(options.max_image_dim),
-                            rel=game_rel, quality=preset.image_quality)
-                    except procutil.TaskCancelled:
-                        raise      # issue #39：取消不是“无法压缩”
-                    except Exception:
-                        dres = None
-                    if dres and dres.get("ok"):
-                        out["saved"] = dres["old_size"] - dres["new_size"]
-                        out["records"].append(ChangeRecord(
-                            action="downscale", src=game_rel,
-                            detail=f"{_fmt(dres['old_size'])} -> {_fmt(dres['new_size'])}"
-                                   f"（{dres['old_dim'][0]}×{dres['old_dim'][1]} -> "
-                                   f"{dres['new_dim'][0]}×{dres['new_dim'][1]}）"))
-                        if a.in_rpa:
-                            out["rpa"] = (a.rpa_name, a.rel, a.path)
-                        return out
-                # 实验性深度压缩：有损量化（同名同格式，安全）
+
+                # ① 分辨率上限：同名写回、不改引用 ⇒ 封包内的图也生效
+                if options.max_image_dim and a.size >= 64 * 1024:
+                    _downscale_step(a, game_rel, out, options.max_image_dim,
+                                    preset.image_quality)
+
+                # ② PNG 有损量化（散图、实验项）
                 if (options.png_quant and a.ext == ".png"
                         and a.size >= 64 * 1024 and not a.in_rpa):
-                    res = quantize_png(a.path, a.path)
-                    if res:
-                        out["saved"] = res["old_size"] - res["new_size"]
-                        out["records"].append(ChangeRecord(
-                            action="quantize", src=a.rel,
-                            detail=f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}（有损量化）"))
+                    qres = quantize_png(a.path, a.path)
+                    if qres:
+                        _with_delta(out, "quantize", a.rel,
+                                    f"{_fmt(qres['old_size'])} -> "
+                                    f"{_fmt(qres['new_size'])}（有损量化）",
+                                    qres["old_size"] - qres["new_size"])
                         return out
-                # 实验性运行时重映射：无源码也能转 WebP（注入映射脚本）；
-                # remap_usable 是预检后的总开关（第二波接线：不支持/旧脚本坏时
-                # 降级走下方同名压缩，复用既有降级路径）
-                # 2026-12-10：封包内的图也能走重映射——引擎按逻辑名请求，
-                # 回调照样命中，重建封包时用改名替换（旧条目剔除、新名入包）。
-                # 商业成品的图几乎全在 rpa 里，不放这条等于放弃换格式这一档。
-                if (remap_usable
-                        and preset.png_to_webp
-                        and a.ext in (".png", ".jpg", ".jpeg")
-                        # 审核修复：目标撞名时不转（防互覆/映射冲突）
-                        and str(Path(a.rel).with_suffix(".webp")).replace("\\", "/")
-                        not in clash_webp):
-                    new_rel = str(Path(game_rel).with_suffix(".webp")).replace("\\", "/")
-                    new_path = str(game_dir_p / new_rel)
-                    if Path(new_path).exists():
-                        # 审核修复（高-3）：目标已存在绝不覆写，落同名压缩
-                        out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
-                                       "为避免覆盖已降级为同名压缩。")
-                    else:
-                        # 封包内资源的目标路径往往在盘上还不存在（图全在 rpa 里，
-                        # game/bgs/ 这种目录根本没建），不先建目录会写失败、
-                        # 且失败被静默吞掉（2026-12-10 实测：转换 0 张）
-                        Path(new_path).parent.mkdir(parents=True, exist_ok=True)
-                        res = optimize_image(a.path, new_path, preset.image_quality,
-                                             convert_webp=True)
-                        if res["status"] == "ok":
-                            if a.in_rpa:
-                                # 新文件先留在工作副本，重建封包时入包并删除；
-                                # 若重建失败它还在盘上，引擎照样能加载（兜底）
-                                out["rpa"] = (a.rpa_name, a.rel,
-                                              (new_rel, new_path))
-                            else:
-                                Path(a.path).unlink()
-                            out["remap"] = (game_rel, new_rel)
-                            out["saved"] = res["old_size"] - res["new_size"]
-                            out["records"].append(ChangeRecord(
-                                action="convert", src=game_rel, dst=new_rel,
-                                detail=f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}（运行时重映射）"))
-                            return out
-                        # 转换失败落到同名压缩
-                # 带源码 + 查得到引用：可以转 WebP（反编译解锁后也
-                # 含封包内资源，转换产物按原样包回 rpa，用户拍板 2026-08-17）
-                clash_key = (("game/" + game_rel) if a.in_rpa else a.rel
-                             ).replace("\\", "/")
-                if (ref_index is not None
-                        and preset.png_to_webp
-                        and a.ext in (".png", ".jpg", ".jpeg")
-                        and game_rel.replace("\\", "/") not in protected_textures
-                        and Path(clash_key).with_suffix(".webp").as_posix()
-                        not in clash_webp
-                        and ref_index.find(game_rel)):
-                    new_rel = str(Path(game_rel).with_suffix(".webp")).replace("\\", "/")
-                    new_path = str(game_dir_p / new_rel)
-                    if Path(new_path).exists():
-                        # 审核修复（高-3）：目标已存在绝不覆写，落同名压缩
-                        out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
-                                       "为避免覆盖已降级为同名压缩。")
-                    else:
-                        Path(new_path).parent.mkdir(parents=True, exist_ok=True)
-                        res = optimize_image(a.path, new_path, preset.image_quality,
-                                             convert_webp=True)
-                        if res["status"] == "ok":
-                            if not a.in_rpa:
-                                Path(a.path).unlink()
-                            out["rename"] = (game_rel, new_rel)
-                            out["saved"] = res["old_size"] - res["new_size"]
-                            out["records"].append(ChangeRecord(
-                                action="convert", src=game_rel, dst=new_rel,
-                                detail=f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}"
-                                       + ("（包回 rpa）" if a.in_rpa else "")))
-                            if a.in_rpa:
-                                # 改名替换重建：旧条目剔除、新名入包
-                                out["rpa"] = (a.rpa_name, a.rel,
-                                              (new_rel, new_path))
-                        elif res["status"] == "skipped":
-                            out["skipped"] = "image"
-                            # 转成 WebP 反而更大：单独记一笔，收尾统一告警
-                            # （2026-12-10 KSRE：保守档 20/20 全 skipped，
-                            #  报告里却看不出「换格式白干」）
-                            out["conv_skip"] = True
-                        else:
-                            out["failed"] = "image"
-                else:
-                    # 同名压缩（带增量缓存）
-                    h = cache.hash_file(a.path) if options.use_cache else None
-                    key = f"img|q{preset.image_quality}|same"
-                    hit = cache.lookup_hash(h, key) if h else None
-                    if hit and cache.apply_cached(hit, a.path):
-                        new_sz = Path(a.path).stat().st_size
-                        if new_sz < a.size:
-                            out["saved"] = a.size - new_sz
-                            out["records"].append(ChangeRecord(
-                                action="compress", src=a.rel,
-                                detail="同名压缩（缓存命中）" + (f"（{a.rpa_name}）" if a.in_rpa else "")))
-                            if a.in_rpa:
-                                out["rpa"] = (a.rpa_name, a.rel, a.path)
-                        return out
-                    res = optimize_image(a.path, a.path, preset.image_quality,
-                                         convert_webp=False)
-                    if res["status"] == "ok":
-                        if h:
-                            cache.store_hash(h, key, a.path)
-                        # 审核修复（中-10）：登记产物自映射，防 in_place
-                        # 反复运行时有损重编码代际累积
-                        if options.use_cache:
-                            cache.store_self(a.path, key)
-                        out["saved"] = res["old_size"] - res["new_size"]
-                        out["records"].append(ChangeRecord(
-                            action="compress", src=a.rel,
-                            detail="同名压缩" + (f"（{a.rpa_name}）" if a.in_rpa else "")))
-                        if a.in_rpa:
-                            out["rpa"] = (a.rpa_name, a.rel, a.path)
-                    elif res["status"] == "skipped":
-                        out["skipped"] = "image"
-                    else:
-                        out["failed"] = "image"
+
+                # ③ 换格式（重映射 / 改写引用），成功即收工
+                if _convert_step(a, game_rel, out, preset=preset,
+                                 remap_usable=remap_usable, ref_index=ref_index,
+                                 clash_webp=clash_webp, game_dir=game_dir_p,
+                                 protected_textures=protected_textures):
+                    return out
+
+                # ④ 兜底：同名压缩
+                _compress_step(a, out, preset=preset, options=options)
             elif a.kind == AssetKind.AUDIO:
                 # 带源码 + 查得到引用：WAV/MP3 可以转 OGG（反编译解锁后
                 # 也含封包内资源，转换产物按原样包回 rpa）
@@ -1647,7 +1655,9 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                                        "无法安全压缩。")
             elif a.kind == AssetKind.VIDEO:
                 # 视频压缩（BACKLOG B7，实验性，默认关）：同名同格式重编码
-                if options.do_videos and a.ext in (".mp4", ".webm", ".ogv") and find_ffmpeg():
+                if (options.do_videos
+                        and a.ext in (".mp4", ".webm", ".ogv", ".mkv")
+                        and find_ffmpeg()):
                     try:
                         res = compress_video(a.path, a.path, options.preset,
                                              use_av1=use_av1)

@@ -232,3 +232,60 @@ def test_remap_converts_images_inside_rpa(tmp_path):
         arc.close()
     assert "images/bg_room.webp" in names
     assert "images/bg_room.png" not in names
+
+def test_downscale_and_convert_chain_on_one_image(tmp_path):
+    """同一张图先降采样、再转 WebP：两刀都要记进清单（曾经的二选一）。"""
+    import json
+    import os
+
+    from PIL import Image
+    from rtools import pipeline, rpa as rpa_mod
+    from rtools.config import OptimizeOptions
+
+    dist = make_renpy_dist(tmp_path, "ChainGame")
+    (dist / "game" / "script_version.txt").write_text("(8, 5, 3)", encoding="utf-8")
+    big = tmp_path / "big.png"
+    Image.frombytes("RGB", (1600, 1200), os.urandom(1600 * 1200 * 3)).save(big)
+    w = rpa_mod.RpaWriter(str(dist / "game" / "archive.rpa"))
+    w.add("images/bg_room.png", big.read_bytes())
+    w.close()
+
+    res = pipeline.run_dist(
+        str(dist),
+        OptimizeOptions(preset="aggressive", max_image_dim=800,
+                        experimental_remap=True),
+        str(tmp_path / "w"), str(tmp_path / "o"))
+
+    ch = json.loads(Path(res["changelog"]).read_text(encoding="utf-8"))
+    actions = [r["action"] for r in ch["records"]]
+    assert "downscale" in actions, actions
+    assert "convert" in actions, actions
+    arc = rpa_mod.RpaArchive(str(Path(res["working_dir"]) / "game" / "archive.rpa"))
+    try:
+        names = set(arc.names())
+    finally:
+        arc.close()
+    assert "images/bg_room.webp" in names
+
+def test_project_mode_downscales_when_conversion_off(tmp_path):
+    """工程模式关掉「PNG 转 WebP」后，分辨率上限照样生效（同名写回）。"""
+    import os
+
+    from PIL import Image
+    from rtools import pipeline
+    from rtools.config import OptimizeOptions
+    from tests.factories import make_renpy_project
+
+    proj = make_renpy_project(tmp_path, "Proj")
+    img = proj / "game" / "images" / "bg_room.png"
+    Image.frombytes("RGB", (2400, 1600), os.urandom(2400 * 1600 * 3)).save(img)
+
+    res = pipeline.run_project(
+        str(proj),
+        OptimizeOptions(preset="balanced", max_image_dim=800,
+                        convert_png_webp=False),
+        str(tmp_path / "w"), str(tmp_path / "o"))
+    out_img = Path(res["working_dir"]) / "game" / "images" / "bg_room.png"
+    with Image.open(out_img) as im:
+        assert max(im.size) <= 800
+    assert res["saved_bytes"] > 0

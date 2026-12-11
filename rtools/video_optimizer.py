@@ -36,7 +36,8 @@ THEORA_Q_BY_PRESET = {"conservative": 8, "balanced": 6, "aggressive": 4}
 AV1_CRF_BY_PRESET = {"conservative": 30, "balanced": 34, "aggressive": 38}
 # 用户拍板放开多核：视频任务并发少而单个文件大，每个给一半核心
 # （旧版 -threads 1，几百 MB webm 单线程编码必超时）
-_V_THREADS = max(2, min(16, (os.cpu_count() or 4) // 2))
+# 流水线本身已经 14 路并发，单个 ffmpeg 再吃满核只会互相抢；小视频 4 线程就到头了
+_V_THREADS = max(1, min(4, (os.cpu_count() or 4) // 6))
 
 # Ren'Py 官方支持清单内的视频编码（webm/mkv 容器常见取值）
 _WEBM_SAFE_CODECS = {"vp9", "vp8", "av1"}
