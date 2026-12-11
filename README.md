@@ -227,6 +227,7 @@ build_exe.bat             # 重新打包 exe
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：架构蓝图、安全红线、扩展指南
 - [docs/BACKLOG.md](docs/BACKLOG.md)：需求存档与待办（新需求先落这里）
 - [docs/STATUS.md](docs/STATUS.md)：交接状态与实测战绩
+- [docs/HANDOFF-2026-12-11.md](docs/HANDOFF-2026-12-11.md)：最新交接单（现状 / 下一步 / 踩坑清单）
 
 ## 多语言支持 / Localization
 
