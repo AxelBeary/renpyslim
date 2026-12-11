@@ -37,7 +37,21 @@ AV1_CRF_BY_PRESET = {"conservative": 30, "balanced": 34, "aggressive": 38}
 # 用户拍板放开多核：视频任务并发少而单个文件大，每个给一半核心
 # （旧版 -threads 1，几百 MB webm 单线程编码必超时）
 # 流水线本身已经 14 路并发，单个 ffmpeg 再吃满核只会互相抢；小视频 4 线程就到头了
-_V_THREADS = max(1, min(4, (os.cpu_count() or 4) // 6))
+#
+# 2026-12-11 修正：原先按 cpu//6 取值、最小 1 线程，在 2 核的 CI runner 上
+# 算成 1——单线程 VP9 编码慢到不划算，也踩红了钉住下限的老测试
+# （test_video_threads_scale_with_cores）。改成按核心数分档：
+# 始终 ≥2 路、≤4 路，中间线性取。多核机器上仍不会让单个 ffmpeg 抢走流水线资源。
+def _video_threads() -> int:
+    cores = os.cpu_count() or 4
+    if cores <= 4:
+        return 2
+    if cores <= 8:
+        return 3
+    return 4
+
+
+_V_THREADS = _video_threads()
 
 # Ren'Py 官方支持清单内的视频编码（webm/mkv 容器常见取值）
 _WEBM_SAFE_CODECS = {"vp9", "vp8", "av1"}
