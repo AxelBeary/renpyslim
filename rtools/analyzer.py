@@ -12,8 +12,8 @@ def _kb(size: int) -> float:
     return size / 1024
 
 
-def _analyze_image(a: AssetInfo, mode: str,
-                   apk_remap: bool = False) -> AnalysisEntry:
+def _analyze_image(a: AssetInfo, mode: str, apk_remap: bool = False,
+                   max_image_dim: int = 0) -> AnalysisEntry:
     entry = AnalysisEntry(asset=a)
     kb = _kb(a.size)
     is_png = a.ext == ".png"
@@ -78,6 +78,25 @@ def _analyze_image(a: AssetInfo, mode: str,
             suggestion="如非必须高清，可考虑缩小分辨率（当前版本先提示，需手动处理）。",
         ))
 
+    # 分辨率上限口径：按「长边缩到 N 后的像素比例」折算（约定俗成的近似，
+    # JPEG/PNG 的字节数基本随像素数线性走）。只在超过上限时给，且必须
+    # 比原估算更乐观才覆盖——估算宁可保守，不能画饼。
+    if max_image_dim and a.width and a.height:
+        long_edge = max(a.width, a.height)
+        if long_edge > max_image_dim:
+            ratio = (max_image_dim / float(long_edge)) ** 2
+            projected = int(a.size * ratio)
+            save = a.size - projected
+            if save > (entry.est_saving or 0):
+                entry.est_saving = save
+                if entry.priority == Priority.LOW:
+                    entry.priority = Priority.MEDIUM
+                entry.issues.append(Issue(
+                    message=f"长边 {long_edge}px，超过上限 {max_image_dim}px"
+                            f"（{_fmt_size(a.size)}）。",
+                    suggestion=f"按长边 {max_image_dim}px 降采样后约 "
+                               f"{_fmt_size(projected)}。",
+                ))
     if is_png and mode == "project" and entry.priority == Priority.LOW and kb > 100:
         entry.issues.append(Issue(
             message="PNG 格式体积普遍偏大。",
@@ -187,9 +206,18 @@ def _analyze_font(a: AssetInfo, mode: str = "project") -> AnalysisEntry:
     return entry
 
 
-def _analyze_video(a: AssetInfo) -> AnalysisEntry:
+def _analyze_video(a: AssetInfo, videos: bool = False) -> AnalysisEntry:
     entry = AnalysisEntry(asset=a)
     kb = _kb(a.size)
+    if videos:
+        # 开了「压缩视频」才给数：实测同容器重编约 0.75（KSRE 抽样）
+        entry.priority = Priority.MEDIUM if kb >= cfg.LARGE_VIDEO_KB else Priority.LOW
+        entry.issues.append(Issue(
+            message=f"视频可按同容器重编码压缩（{_fmt_size(a.size)}）。",
+            suggestion="开启「压缩视频」后预计省 25% 左右；兼容性风险最高，先试跑。",
+        ))
+        entry.est_saving = int(a.size * 0.25)
+        return entry
     if kb >= cfg.LARGE_VIDEO_KB:
         entry.priority = Priority.MEDIUM
         entry.issues.append(Issue(
@@ -199,9 +227,9 @@ def _analyze_video(a: AssetInfo) -> AnalysisEntry:
         ))
     return entry
 
-
 def analyze(assets: list[AssetInfo], root: str, mode: str,
-            apk_remap: bool = False) -> AnalysisReport:
+            apk_remap: bool = False, max_image_dim: int = 0,
+            videos: bool = False) -> AnalysisReport:
     """mode: "project"（工程）/ "dist"（成品）/ "apk"（APK 只读预分析）。
 
     apk_remap 仅对 mode="apk" 有意义：开启后按“最大瘦身”口径估算。
@@ -210,13 +238,13 @@ def analyze(assets: list[AssetInfo], root: str, mode: str,
     for a in assets:
         report.total_size += a.size
         if a.kind == AssetKind.IMAGE:
-            entry = _analyze_image(a, mode, apk_remap)
+            entry = _analyze_image(a, mode, apk_remap, max_image_dim)
         elif a.kind == AssetKind.AUDIO:
             entry = _analyze_audio(a, mode, apk_remap)
         elif a.kind == AssetKind.FONT:
             entry = _analyze_font(a, mode)
         elif a.kind == AssetKind.VIDEO:
-            entry = _analyze_video(a)
+            entry = _analyze_video(a, videos)
         else:
             continue
         report.entries.append(entry)

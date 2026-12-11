@@ -394,7 +394,9 @@ def cmd_analyze(args) -> int:
     try:
         result = analysis.analyze_input(
             str(path), mode=getattr(args, "mode", None),
-            password=args.password, progress=_analysis_log)
+            password=args.password, progress=_analysis_log,
+            max_image_dim=int(getattr(args, "max_image_dim", 0) or 0),
+            videos=bool(getattr(args, "videos", False)))
     except analysis.AnalyzeError as e:
         return _fail(str(e))
     return _ok(result)
@@ -630,6 +632,10 @@ def main(argv=None) -> int:
     p = sub.add_parser("analyze", help="扫描分析资源（.apk 自动走只读预分析）")
     p.add_argument("path")
     p.add_argument("--mode", choices=["project", "dist", "apk"], default=None)
+    p.add_argument("--max-image-dim", type=int, default=0, metavar="N",
+                       help="按「图片长边限制到 N 像素」估算收益（0=不估算）")
+    p.add_argument("--videos", action="store_true",
+                       help="按「会压缩视频」估算收益")
     # 审核修复：--work-root 从未被 analyze 使用，死参数移除。
     p.add_argument("--password", default=None,
                    help="压缩包密码（如有；zip/7z 支持，tar 系无密码）")

@@ -316,3 +316,21 @@ def test_downscale_inside_rpa_without_remap(tmp_path):
         arc.close()
     im = Image.open(__import__("io").BytesIO(data))
     assert max(im.size) <= 800
+
+def test_analyze_estimate_accounts_for_image_cap():
+    """analyze 带上分辨率上限后，预估要反映「缩到 N 能省多少」。"""
+    a = AssetInfo(path="C:/fake/bg.png", rel="bg.png", kind=AssetKind.IMAGE,
+                  size=4 * 1024 * 1024, width=2400, height=1600)
+    entry = analyzer.analyze([a], "C:/fake", "dist", max_image_dim=800).entries[0]
+    # 长边 2400 → 800，像素剩 1/9，估省约 8/9
+    assert entry.est_saving >= int(a.size * 0.8)
+
+
+def test_analyze_estimate_accounts_for_video_switch():
+    """开了「压缩视频」才给视频预估（实测约省 25%）。"""
+    a = AssetInfo(path="C:/fake/v.mkv", rel="v.mkv", kind=AssetKind.VIDEO,
+                  size=3 * 1024 * 1024)
+    off = analyzer.analyze([a], "C:/fake", "dist").entries[0]
+    on = analyzer.analyze([a], "C:/fake", "dist", videos=True).entries[0]
+    assert off.est_saving is None
+    assert on.est_saving == int(a.size * 0.25)

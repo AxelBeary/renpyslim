@@ -94,7 +94,9 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
     return report, charlist
 
 
-def _analyze_dist(path: Path, progress, extract_scripts: bool) -> AnalysisReport:
+def _analyze_dist(path: Path, progress, extract_scripts: bool, *,
+                  max_image_dim: int = 0,
+                  videos: bool = False) -> AnalysisReport:
     """成品模式：散落资源 + 封包内资源，全程只读。
 
     分析必须只读：解包封包用临时目录，用完立即清理。
@@ -112,7 +114,8 @@ def _analyze_dist(path: Path, progress, extract_scripts: bool) -> AnalysisReport
                                          progress=scan_log,
                                          cancel=_cancel_of(progress),
                                          extract_scripts=extract_scripts)
-        report = analyzer.analyze(loose + packed, str(path), "dist")
+        report = analyzer.analyze(loose + packed, str(path), "dist",
+                                  max_image_dim=max_image_dim, videos=videos)
         report.languages = charset.detect_languages(str(path))
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -132,7 +135,8 @@ def _cancel_of(progress) -> Optional[Callable[[], bool]]:
 
 def analyze_input(path: str, mode: Optional[str] = None,
                   password: Optional[str] = None,
-                  progress=None) -> dict:
+                  progress=None, *, max_image_dim: int = 0,
+                  videos: bool = False) -> dict:
     """分析一个输入（工程目录 / 成品目录 / 压缩包），返回结果 dict。
 
     path     要分析的路径（.apk 请走 apk.analyze_apk，不经过这里）
@@ -189,7 +193,8 @@ def analyze_input(path: str, mode: Optional[str] = None,
             return {"mode": "project", "report": report.to_dict(),
                     "charlist": charlist}
 
-        report = _analyze_dist(target, progress, extract_scripts=True)
+        report = _analyze_dist(target, progress, extract_scripts=True,
+                                max_image_dim=max_image_dim, videos=videos)
         progress("done", "分析完成", "analyze_done")
         return {"mode": "dist", "report": report.to_dict()}
     finally:
