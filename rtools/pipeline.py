@@ -1294,6 +1294,9 @@ def _downscale_step(a, game_rel: str, out: dict, max_dim: int,
                 f"（{dres['old_dim'][0]}×{dres['old_dim'][1]} -> "
                 f"{dres['new_dim'][0]}×{dres['new_dim'][1]}）",
                 dres["old_size"] - dres["new_size"])
+    if a.in_rpa:
+        # 封包内的图：重建封包时用同名的降采样版本替换原条目
+        out["rpa"] = (a.rpa_name, a.rel, a.path)
 
 
 def _convert_step(a, game_rel: str, out: dict, *, preset, remap_usable: bool,

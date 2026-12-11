@@ -289,3 +289,30 @@ def test_project_mode_downscales_when_conversion_off(tmp_path):
     with Image.open(out_img) as im:
         assert max(im.size) <= 800
     assert res["saved_bytes"] > 0
+
+def test_downscale_inside_rpa_without_remap(tmp_path):
+    """没有源码、也不开 remap 时，封包内的图仍能降采样（同名写回 + 重建封包）。"""
+    import os
+
+    from PIL import Image
+    from rtools import pipeline, rpa as rpa_mod
+    from rtools.config import OptimizeOptions
+
+    dist = make_renpy_dist(tmp_path, "RpaDim")
+    big = tmp_path / "big.png"
+    Image.frombytes("RGB", (2400, 1600), os.urandom(2400 * 1600 * 3)).save(big)
+    w = rpa_mod.RpaWriter(str(dist / "game" / "archive.rpa"))
+    w.add("images/bg_room.png", big.read_bytes())
+    w.close()
+
+    res = pipeline.run_dist(str(dist),
+                            OptimizeOptions(preset="balanced", max_image_dim=800),
+                            str(tmp_path / "w"), str(tmp_path / "o"))
+    assert res["saved_bytes"] > 0
+    arc = rpa_mod.RpaArchive(str(Path(res["working_dir"]) / "game" / "archive.rpa"))
+    try:
+        data = arc.read("images/bg_room.png")
+    finally:
+        arc.close()
+    im = Image.open(__import__("io").BytesIO(data))
+    assert max(im.size) <= 800
