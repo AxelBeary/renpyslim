@@ -85,6 +85,10 @@ a execução. A análise em si não descompacta nem altera o pacote original.
 - **Redução de Fonte** (ferramenta independente): não precisa de um projeto de jogo — basta escolher a fonte + a origem do texto para reduzir;
   coleções ttc/otc são separadas automaticamente e geradas por peso de fonte; nunca sobrescreve o original e inclui a lista de caracteres usados
 
+### Imagens e vídeos
+
+Em jogos já compilados, `--max-image-dim 1920` limita o lado maior das imagens compatíveis a 1920 pixels, inclusive em arquivos RPA. Use 0 para desativar o redimensionamento. Alguns arquivos podem ficar maiores. `--videos` usa o FFmpeg e aceita `.mkv`. Essas duas opções não se aplicam a APKs. Guarde o original e teste a inicialização do jogo após usar `--remap`. A conversão substitui as imagens na cópia gerada. Jogos que leem os dados das imagens diretamente podem não iniciar.
+
 ### Redução de fontes com consciência de idiomas
 
 A redução de fontes organiza o texto do jogo por idioma de tradução (pasta tl/) e trabalha sempre no modo

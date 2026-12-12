@@ -91,6 +91,10 @@ Die Analyse selbst entpackt nichts und ändert das Originalpaket nicht.
 - **Schriften abspecken** (eigenständiges Werkzeug): Kein Spielprojekt nötig – einfach Schriftart + Textquelle wählen und abspecken;
   ttc/otc-Sammlungen werden automatisch aufgetrennt und nach Schriftstärke separat ausgegeben; das Original wird nie überschrieben, und eine Liste der verwendeten Zeichen gibt's obendrauf
 
+### Bilder und Videos
+
+Bei fertigen Spielen begrenzt `--max-image-dim 1920` die längere Seite geeigneter Bilder auf 1920 Pixel, auch in RPA-Archiven. 0 deaktiviert die Skalierung. Einzelne Dateien können größer werden. `--videos` nutzt FFmpeg und unterstützt `.mkv`. Beide Optionen gelten nicht für APKs. Bewahre das Original auf und teste nach `--remap`, ob das Spiel startet. Die konvertierten Bilder ersetzen die Originale in der Ausgabe. Spiele, die Bilddateien direkt auslesen, können beim Start scheitern.
+
 ### Mehrsprachigkeitsbewusstes Schrift-Abspecken
 
 Das Schrift-Abspecken bucketisiert den Text des Spiels automatisch nach Übersetzungssprachen (tl/-Ordner)

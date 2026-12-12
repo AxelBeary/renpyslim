@@ -88,6 +88,10 @@ L'analyse elle-même n'extrait rien et ne touche pas au paquet d'origine.
 - **Allègement de polices** (outil indépendant) : aucun projet de jeu n'est nécessaire, il suffit de choisir une police + des sources de texte pour l'alléger ;
   les collections ttc/otc sont automatiquement découpées et produites séparément selon la graisse ; les originaux ne sont jamais écrasés, et la liste des caractères utilisés est fournie
 
+### Images et vidéos
+
+Pour un jeu déjà compilé, `--max-image-dim 1920` limite le grand côté des images éligibles à 1920 pixels, y compris dans les archives RPA. La valeur 0 désactive le redimensionnement. Certains fichiers peuvent grossir. `--videos` utilise FFmpeg et prend en charge les fichiers `.mkv`. Ces deux options ne s’appliquent pas aux APK. Conservez l’original et testez le lancement après `--remap`. La conversion remplace les images dans la copie produite. Les jeux qui lisent directement les données des images risquent de ne plus démarrer.
+
 ### Allègement des polices sensible aux langues
 
 L'allègement des polices classe le texte du jeu par langue de traduction (dossier tl/) et travaille toujours

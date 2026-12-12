@@ -75,6 +75,10 @@ se inicia tras confirmar; el análisis en sí no descomprime ni modifica el paqu
 - **Adelgazar APK**: elige un archivo .apk, tres pasos (nivel / modo de máximo adelgazado / firma — por defecto se crea una clave nueva), y obtienes un paquete adelgazado listo para instalar; antes de ejecutar puedes pulsar primero «Analizar» para ver el informe
 - **Adelgazar fuentes** (autónomo): no se necesita el proyecto del juego — elige una fuente + fuentes de texto; las colecciones ttc/otc se separan por peso; los originales nunca se sobrescriben; se incluye la lista de caracteres usados
 
+### Imágenes y vídeos
+
+En juegos ya compilados, `--max-image-dim 1920` limita el lado más largo de las imágenes compatibles a 1920 píxeles, incluso dentro de archivos RPA. El valor 0 desactiva el cambio de tamaño. Algunos archivos pueden ocupar más espacio. `--videos` usa FFmpeg y admite `.mkv`. Estas dos opciones no se aplican a los APK. Conserva el original y prueba a iniciar el juego tras usar `--remap`. La conversión sustituye las imágenes en la copia de salida. Los juegos que leen directamente los datos de las imágenes podrían no arrancar.
+
 ### Reducción de fuentes con conciencia de idiomas
 
 La reducción de fuentes clasifica el texto del juego por idioma de traducción (carpeta tl/) y trabaja siempre

@@ -92,6 +92,10 @@ Analiz sırasında arşiv açılmaz, asıl paket değiştirilmez.
   ttc/otc koleksiyonları otomatik olarak ayrılıp kalınlıklarına göre ayrı ayrı çıktılanır;
   asıl dosyanın üzerine asla yazılmaz, kullanılan karakter listesi de hediye
 
+### Görseller ve videolar
+
+Paketlenmiş oyunlarda `--max-image-dim 1920`, RPA arşivlerindekiler dâhil uygun görsellerin uzun kenarını 1920 pikselle sınırlar. 0 değeri yeniden boyutlandırmayı kapatır. Bazı dosyaların boyutu artabilir. `--videos` FFmpeg kullanır ve `.mkv` dosyalarını destekler. Bu iki seçenek APK dosyalarında kullanılamaz. Özgün oyunu saklayın ve `--remap` sonrasında çıktının açıldığını kontrol edin. Dönüştürülen görseller çıktıdaki özgün görsellerin yerini alır. Görsel verilerini doğrudan okuyan oyunlar açılmayabilir.
+
 ### Dil farkındalıklı yazı tipi küçültme
 
 Yazı tipi küçültme, oyun metnini çeviri dillerine göre (tl/ klasörü) gruplandırır ve her zaman “çok dilli
