@@ -1,10 +1,10 @@
-# RenPySlim 交接状态（2026-12-12）
+# RenPySlim 交接状态（2026-12-14）
 
-## 当前版本：v0.20.0
+## 当前版本：v0.21.0
 
-[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.20.0) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.20.0)
+[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.21.0) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.21.0)
 
-本版支持限制图片长边、在 RPA 内缩图后转 WebP，以及重编码 MKV 视频。成品目录输入会交付同名目录。APK 的图片长边限制与视频重编码仍待实现（D32）。
+本版为全方位架构与体验大升级：新增侧边栏 **「RPA 封包箱」（Ren'Py 专属 7-Zip 工作台）** 与 CLI `rpa` 子命令（免解压浏览、纯内存预览、SHA-256 去重重建、安全解包/封包）、实景分屏 **「画质试压对比滑块」**（含实时体积、尺寸与 PSNR 评分）；补齐假透明剥离、PNG 数学无损降色、WebP 智能无损抉择、JPEG 元数据剥离、`oxipng`/`pngquant` 可选加速、Vorbis VBR / Opus 7.4+ 与语音目录自动调优、`.flac`/`.m4a`/`.opus`/工程 `.mkv` 支持、`renpyslim.toml` 分目录规则、按类型分包 RPA、链式 remap 回调、AST 模板保护、APK 长边/视频/量化齐头并进（D32 闭环）、成品智能软 lint、跨平台大小写隐患扫描、八语全对齐及高管级离线 `report.html`。
 
 > 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
 >
@@ -40,7 +40,7 @@ KSRE Windows 成品从 1,540,900,622 字节降到 618,829,318 字节（1469.5 �
 > 版本号唯一来源是 `rtools/__init__.py` 的 `__version__`，`updater` 直接读它
 > 与 GitHub 的 `releases/latest` 比对，没有第二处硬编码。
 > `pyproject.toml` 的 `version` 由测试钉住必须与它一致（v0.19.0 起）。
-> 发版：`git tag v0.20.0 && git push origin v0.20.0`，release.yml 自动构建
+> 发版：`git tag v0.21.0 && git push origin v0.21.0`，release.yml 自动构建
 > 两个 exe 并发布（发布前会跑全量 pytest，红了不发版）。
 
 
