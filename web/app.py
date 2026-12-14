@@ -21,8 +21,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from rtools import (analysis, apk, archives, font_tool, jobstore,
-                    packager, pipeline, procutil, scanner, sdk as sdk_mod)
+from rtools import (analysis, apk, archives, font_tool, image_optimizer,
+                    jobstore, packager, pipeline, procutil, rpa as rpa_mod,
+                    scanner, sdk as sdk_mod)
 from rtools.config import (CharsetOptions, OptimizeOptions, PRESETS,
                            DEFAULT_PRESET, default_options)
 from rtools.models import Progress
@@ -498,6 +499,9 @@ def _options_from_dict(d: dict) -> OptimizeOptions:
     opts.experimental_decompile = d.get("experimental_decompile", False)
     opts.do_videos = d.get("do_videos", False)
     opts.max_image_dim = int(d.get("max_image_dim") or 0)
+    opts.audio_codec = d.get("audio_codec") or "vorbis"
+    opts.audio_channels = int(d.get("audio_channels") or 0)
+    opts.archive_strategy = d.get("archive_strategy") or "single"
     opts.use_cache = d.get("use_cache", True)
     cs = CharsetOptions()
     csd = d.get("charset", {})
@@ -513,15 +517,16 @@ def _options_from_dict(d: dict) -> OptimizeOptions:
 def _clean_result(result: dict) -> dict:
     result = dict(result)
     result.pop("report_dict", None)
-    for k in ("report", "changelog"):
-        if k in result:
+    for k in ("report", "changelog", "html_report"):
+        if k in result and result[k] is not None:
             result[k] = str(result[k])
     return result
 
 
 # 任务历史只留小字段：完整 report/changelog 可能几十 MB，绝不进历史。
-_HISTORY_FIELDS = ("mode", "saved_bytes", "working_dir", "archive_output",
-                   "output", "destination", "changelog", "charlist", "signed")
+_HISTORY_FIELDS = ("mode", "total_before_bytes", "saved_bytes", "working_dir",
+                   "archive_output", "output", "destination", "changelog",
+                   "charlist", "signed")
 _HISTORY_APK_FIELDS = ("apk_size", "optimizable", "est_saving",
                        "est_saving_remap", "signed")
 
@@ -598,6 +603,7 @@ class PackageReq(BaseModel):
     destination: Optional[str] = None
     sdk: Optional[str] = None
     archive_rpa: bool = False
+    archive_strategy: str = "single"
 
 
 class FullReq(BaseModel):
@@ -607,6 +613,7 @@ class FullReq(BaseModel):
     sdk: Optional[str] = None
     options: dict = {}
     archive_rpa: bool = False
+    archive_strategy: str = "single"
 
 
 class FontSlimReq(BaseModel):
@@ -630,6 +637,46 @@ class SlimApkReq(BaseModel):
     key_alias: Optional[str] = None
     key_pass: Optional[str] = None
     new_key_password: Optional[str] = None
+    max_image_dim: int = 0
+    do_videos: bool = False
+    png_quant: bool = False
+    use_av1: bool = False
+
+
+class RpaInspectReq(BaseModel):
+    path: str
+
+
+class RpaPreviewReq(BaseModel):
+    path: str
+    entry: str
+
+
+class RpaExtractReq(BaseModel):
+    path: str
+    dest: Optional[str] = None
+    entries: Optional[list[str]] = None
+    filter_glob: Optional[str] = None
+
+
+class RpaPackReq(BaseModel):
+    src: str
+    dest: Optional[str] = None
+    dedup: bool = True
+
+
+class RpaDedupReq(BaseModel):
+    path: str
+    dest: Optional[str] = None
+
+
+class ImagePreviewReq(BaseModel):
+    path: str
+    rpa_entry: Optional[str] = None
+    quality: int = 85
+    convert_webp: bool = False
+    max_image_dim: int = 0
+    png_quant: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -661,6 +708,8 @@ def api_probe(req: ProbeReq):
         return JSONResponse({"ok": False, "error": err})
     if p.suffix.lower() == ".apk":
         return {"ok": True, "kind": "apk", "name": p.name}
+    if p.suffix.lower() == ".rpa":
+        return {"ok": True, "kind": "rpa", "name": p.name}
     if archives.is_archive(str(p)):
         return {"ok": True, "kind": "archive", "name": p.name}
     # detect_mode 只按 game/*.rpy 是否存在判 project/dist，对**普通文件**
@@ -819,7 +868,8 @@ def api_package(req: PackageReq):
         return packager.package_project(sdk, str(path), req.platforms,
                                         destination,
                                         log=lambda m: _job_log(job_id, "package", m),
-                                        archive_rpa=req.archive_rpa)
+                                        archive_rpa=req.archive_rpa,
+                                        archive_strategy=req.archive_strategy)
 
     _dispatch_job(job_id, task)
     return {"ok": True, "job": job_id, "sdk": sdk}
@@ -872,7 +922,8 @@ def api_full(req: FullReq):
         pkg = packager.package_project(sdk, opt["working_dir"], req.platforms,
                                        destination,
                                        log=lambda m: _job_log(job_id, "package", m),
-                                       archive_rpa=req.archive_rpa)
+                                       archive_rpa=req.archive_rpa,
+                                       archive_strategy=req.archive_strategy)
         return {"optimize": _clean_result(opt), "package": pkg}
 
     _dispatch_job(job_id, task)
@@ -1074,6 +1125,8 @@ def _browse_open_dialog(kind: str) -> str:
                 args.append("--file-filter=字体 | *.ttf *.otf *.ttc *.otc")
             elif kind == "apk":
                 args.append("--file-filter=APK | *.apk")
+            elif kind == "rpa":
+                args.append("--file-filter=RPA | *.rpa")
             else:
                 args.append("--file-filter=压缩包 | *.zip *.7z *.rar *.tar *.tar.bz2 *.tbz2 *.tar.gz *.tgz *.tar.xz")
             res = subprocess.run(args, shell=False, capture_output=True,
@@ -1104,6 +1157,11 @@ def _browse_open_dialog(kind: str) -> str:
             p = filedialog.askopenfilename(
                 title="选择 APK 文件",
                 filetypes=[("安卓安装包", "*.apk"),
+                           ("所有文件", "*.*")])
+        elif kind == "rpa":
+            p = filedialog.askopenfilename(
+                title="选择 RPA 封包文件",
+                filetypes=[("Ren'Py 封包", "*.rpa"),
                            ("所有文件", "*.*")])
         else:
             p = filedialog.askopenfilename(
@@ -1420,6 +1478,10 @@ def api_slimapk(req: SlimApkReq):
                           generate_key=req.gen_key,
                           new_key_password=req.new_key_password,
                           remap_convert=req.remap,
+                          max_image_dim=req.max_image_dim,
+                          do_videos=req.do_videos,
+                          png_quant=req.png_quant,
+                          use_av1=req.use_av1,
                           progress=progress)
         r = dict(r)
         if r.get("keystore"):
@@ -1430,6 +1492,144 @@ def api_slimapk(req: SlimApkReq):
 
     _dispatch_job(job_id, task)
     return {"ok": True, "job": job_id}
+
+
+_RPA_UI_MAX_ENTRIES = 5000
+_PREVIEW_MAX_BYTES = 32 * 1024 * 1024
+
+
+@app.post("/api/rpa/inspect")
+def api_rpa_inspect(req: RpaInspectReq):
+    """只读检查 RPA 封包目录、分类分布与 SHA-256 去重空间。"""
+    p, error = _local_path(req.path, must_exist=True)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    if not p.is_file() or p.suffix.lower() != ".rpa":
+        return JSONResponse({"ok": False, "error": "请选择有效的文件（.rpa 封包）"})
+    try:
+        info = rpa_mod.inspect_archive(str(p))
+    except rpa_mod.RpaError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)})
+    entries = info.get("entries") or []
+    truncated = len(entries) > _RPA_UI_MAX_ENTRIES
+    if truncated:
+        info["entries"] = entries[:_RPA_UI_MAX_ENTRIES]
+    info["truncated"] = truncated
+    return {"ok": True, "archive": info}
+
+
+@app.post("/api/rpa/preview")
+def api_rpa_preview(req: RpaPreviewReq):
+    """纯内存预览 RPA 封包内单个条目（图片或脚本/文本，不落盘）。"""
+    p, error = _local_path(req.path, must_exist=True)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    if not p.is_file():
+        return JSONResponse({"ok": False, "error": "封包路径不是普通文件"})
+    try:
+        preview = rpa_mod.preview_archive_entry(str(p), req.entry)
+    except rpa_mod.RpaError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)})
+    return {"ok": True, "preview": preview}
+
+
+@app.post("/api/rpa/extract")
+def api_rpa_extract(req: RpaExtractReq):
+    """安全解压 RPA 封包（全量或选中条目，safe_join 防护 zip-slip）。"""
+    src_p, error = _local_path(req.path, must_exist=True)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    if not src_p.is_file():
+        return JSONResponse({"ok": False, "error": "封包路径不是普通文件"})
+    dest_raw = (req.dest or "").strip() or str(src_p.with_name(f"{src_p.stem}-解包"))
+    dest_p, error = _local_path(dest_raw, must_exist=False)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    try:
+        res = rpa_mod.extract_archive_entries(
+            str(src_p), str(dest_p),
+            names=req.entries,
+            filter_glob=req.filter_glob,
+        )
+    except rpa_mod.RpaError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)})
+    return {"ok": True, "result": res}
+
+
+@app.post("/api/rpa/pack")
+def api_rpa_pack(req: RpaPackReq):
+    """将本地文件夹打包为官方兼容 RPA-3.0 封包（支持 SHA-256 去重）。"""
+    src_p, error = _local_path(req.src, must_exist=True)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    if not src_p.is_dir():
+        return JSONResponse({"ok": False, "error": "请选择有效的源文件夹"})
+    dest_raw = (req.dest or "").strip() or str(src_p.parent / f"{src_p.name}.rpa")
+    dest_p, error = _local_path(dest_raw, must_exist=False)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    try:
+        res = rpa_mod.pack_directory(str(src_p), str(dest_p), dedup=bool(req.dedup))
+    except rpa_mod.RpaError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)})
+    return {"ok": True, "result": res}
+
+
+@app.post("/api/rpa/dedup")
+def api_rpa_dedup(req: RpaDedupReq):
+    """对已有 RPA 封包做 SHA-256 去重并输出新包（禁止覆盖原包）。"""
+    src_p, error = _local_path(req.path, must_exist=True)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    if not src_p.is_file():
+        return JSONResponse({"ok": False, "error": "封包路径不是普通文件"})
+    dest_raw = (req.dest or "").strip() or str(src_p.with_name(f"{src_p.stem}-去重.rpa"))
+    dest_p, error = _local_path(dest_raw, must_exist=False)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    if dest_p == src_p:
+        return JSONResponse({"ok": False, "error": "目标路径不能与原封包相同，禁止直接覆盖原件"})
+    try:
+        res = rpa_mod.dedup_repack(str(src_p), str(dest_p))
+    except rpa_mod.RpaError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)})
+    return {"ok": True, "result": res}
+
+
+@app.post("/api/preview-image")
+def api_preview_image(req: ImagePreviewReq):
+    """只读实时压缩试压：支持松散图片或 .rpa 封包内图片，返回前后对比图与 PSNR。"""
+    p, error = _local_path(req.path, must_exist=True)
+    if error:
+        return JSONResponse({"ok": False, "error": error})
+    if not p.is_file():
+        return JSONResponse({"ok": False, "error": "目标不是可读文件"})
+    try:
+        if req.rpa_entry:
+            with rpa_mod.RpaArchive(str(p)) as arc:
+                if req.rpa_entry not in arc._entries:
+                    return JSONResponse({"ok": False, "error": f"封包内不存在：{req.rpa_entry}"})
+                if arc.size(req.rpa_entry) > _PREVIEW_MAX_BYTES:
+                    return JSONResponse({"ok": False, "error": "图片超过 32 MB 预览上限"})
+                raw = arc.read(req.rpa_entry)
+            ext = Path(req.rpa_entry).suffix.lower()
+        else:
+            if p.stat().st_size > _PREVIEW_MAX_BYTES:
+                return JSONResponse({"ok": False, "error": "图片超过 32 MB 预览上限"})
+            raw = p.read_bytes()
+            ext = p.suffix.lower()
+        preview = image_optimizer.preview_image_compression(
+            raw, ext,
+            quality=req.quality,
+            convert_webp=req.convert_webp,
+            max_dim=req.max_image_dim,
+            png_quant=req.png_quant,
+        )
+    except (rpa_mod.RpaError, ValueError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)})
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"试压预览失败：{exc}"})
+    return {"ok": True, "preview": preview}
 
 
 @app.post("/api/shutdown")

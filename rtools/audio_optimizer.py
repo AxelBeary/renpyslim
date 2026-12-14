@@ -41,19 +41,64 @@ def has_vorbis_encoder() -> bool:
     return "libvorbis" in _encoder_listing()
 
 
-def convert_audio(src: str, dst: str, bitrate_k: int) -> OptimizeResult:
-    """转码音频（如 WAV/MP3 -> OGG）。三态返回（见 OptimizeResult）：
+def has_opus_encoder() -> bool:
+    """当前 FFmpeg 是否带 libopus 编码器。"""
+    return "libopus" in _encoder_listing()
+
+
+def opus_bitrate_for_preset(preset_name: str,
+                            override: Optional[int] = None,
+                            channels: int = 0) -> int:
+    """按档位计算 Opus 目标码率（kbps）；单声道时进一步收紧。"""
+    if override and int(override) > 0:
+        br = int(override)
+    else:
+        br = {"conservative": 96, "balanced": 64, "aggressive": 48}.get(
+            preset_name, 64)
+    if channels == 1:
+        br = max(32, int(round(br * 0.75)))
+    return br
+
+
+def convert_audio(src: str, dst: str, bitrate_k: int, *,
+                  channels: int = 0, voice_mode: bool = False) -> OptimizeResult:
+    """转码音频（如 WAV/MP3/FLAC/M4A -> OGG/Opus）。三态返回（见 OptimizeResult）：
     成功 ok；压完没变小归 skipped；FFmpeg 出错等真错误归 failed。"""
-    return _transcode(src, dst, bitrate_k, ext=".ogg")
+    ext = Path(dst).suffix.lower() or ".ogg"
+    return _transcode(src, dst, bitrate_k, ext=ext,
+                      channels=channels, voice_mode=voice_mode)
 
 
-def reencode_audio(src: str, dst: str, bitrate_k: int) -> OptimizeResult:
+def reencode_audio(src: str, dst: str, bitrate_k: int, *,
+                   channels: int = 0, voice_mode: bool = False) -> OptimizeResult:
     """同格式重编码（模式 B 用：保持扩展名不变，只压体积）。"""
     ext = Path(src).suffix.lower()
-    return _transcode(src, dst, bitrate_k, ext=ext)
+    return _transcode(src, dst, bitrate_k, ext=ext,
+                      channels=channels, voice_mode=voice_mode)
 
 
-def _transcode(src: str, dst: str, bitrate_k: int, ext: str) -> OptimizeResult:
+_VOICE_DIRS = frozenset({"voice", "voices", "vo", "dub", "dubbing", "seiyuu", "cv"})
+
+
+def is_voice_path(rel: str) -> bool:
+    """按目录段识别对白语音（audio/voice/、vo/ 等），排除文件名误匹配。"""
+    parts = [seg.lower() for seg in rel.replace("\\", "/").split("/")[:-1] if seg]
+    return any(seg in _VOICE_DIRS for seg in parts)
+
+
+def _vorbis_codec_args(bitrate_k: int) -> list[str]:
+    """Vorbis 动态质量档（VBR）：同听感下比固定平均码率更省体积。"""
+    if bitrate_k >= 192:
+        q = "6"
+    elif bitrate_k >= 128:
+        q = "4"
+    else:
+        q = "2"
+    return ["-c:a", "libvorbis", "-q:a", q]
+
+
+def _transcode(src: str, dst: str, bitrate_k: int, ext: str, *,
+               channels: int = 0, voice_mode: bool = False) -> OptimizeResult:
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("找不到 FFmpeg，无法处理音频。请安装 FFmpeg 或放入 bin 目录。")
@@ -66,6 +111,10 @@ def _transcode(src: str, dst: str, bitrate_k: int, ext: str) -> OptimizeResult:
             reason="当前 FFmpeg 没有 libvorbis 编码器，无法输出 OGG"
                    "（macOS 的 Homebrew ffmpeg 默认不带 libvorbis）。"
                    "请换用带 libvorbis 的 FFmpeg 构建。")
+    if ext == ".opus" and not has_opus_encoder():
+        return OptimizeResult(
+            status="failed",
+            reason="当前 FFmpeg 没有 libopus 编码器，无法输出 Opus。")
 
     src_p, dst_p = Path(src), Path(dst)
     # 审核修复（高-3）：tmp 名带随机后缀——a.wav→a.ogg 的转换 job 与
@@ -74,8 +123,16 @@ def _transcode(src: str, dst: str, bitrate_k: int, ext: str) -> OptimizeResult:
 
     try:
         old_size = src_p.stat().st_size
-        codec_args = ["-c:a", "libvorbis", "-b:a", f"{bitrate_k}k"] if ext == ".ogg" \
-            else ["-b:a", f"{bitrate_k}k"]
+        if ext == ".ogg":
+            codec_args = _vorbis_codec_args(bitrate_k)
+        elif ext == ".opus":
+            codec_args = ["-vn", "-c:a", "libopus", "-b:a", f"{bitrate_k}k",
+                          "-vbr", "on", "-application",
+                          "voip" if voice_mode else "audio"]
+        else:
+            codec_args = ["-b:a", f"{bitrate_k}k"]
+        if channels in (1, 2):
+            codec_args = [*codec_args, "-ac", str(channels)]
 
         # 单线程是有意为之：libvorbis/libmp3lame 编码器天生不支持多线程，
         # 音频提速靠 _run_jobs 的多 worker 并行（最多 16 路），不靠单任务多线程
@@ -117,31 +174,49 @@ def check_opus_engine_compat(version_tuple: Optional[tuple[int, ...]]) -> bool:
 
 
 def optimize_audio_opus(src: str, dest: str, *, bitrate_k: int = 48,
-                        channels: int = 0, voice_mode: bool = False) -> dict:
-    """使用 FFmpeg libopus 转码为 .opus（严格遵守没变小不替换）。"""
+                        channels: int = 0, voice_mode: bool = False) -> OptimizeResult:
+    """使用 FFmpeg libopus 转码为 .opus（严格遵守没变小不替换，支持取消检查点）。"""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
-        return {"ok": False, "reason": "no_ffmpeg"}
+        return OptimizeResult(status="failed", ok=False, reason="no_ffmpeg")
+    if not has_opus_encoder():
+        return OptimizeResult(
+            status="failed", ok=False,
+            reason="当前 FFmpeg 没有 libopus 编码器，无法输出 Opus。")
     src_p, dest_p = Path(src), Path(dest)
-    old_size = src_p.stat().st_size
-    tmp = dest_p.with_name(dest_p.name + ".rtools_opus.tmp.opus")
-    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src_p),
-           "-vn", "-c:a", "libopus", "-b:a", f"{bitrate_k}k", "-vbr", "on",
-           "-application", "voip" if voice_mode else "audio"]
-    if channels in (1, 2):
-        cmd += ["-ac", str(channels)]
-    cmd.append(str(tmp))
+    tmp = dest_p.with_name(
+        f"{dest_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp.opus")
     try:
+        old_size = src_p.stat().st_size
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+               "-threads", "1", "-i", str(src_p),
+               "-vn", "-c:a", "libopus", "-b:a", f"{bitrate_k}k", "-vbr", "on",
+               "-application", "voip" if voice_mode else "audio"]
+        if channels in (1, 2):
+            cmd += ["-ac", str(channels)]
+        cmd.append(str(tmp))
         proc = run_quiet(cmd, capture_output=True, timeout=600)
         if proc.returncode != 0 or not tmp.exists():
             tmp.unlink(missing_ok=True)
-            return {"ok": False, "reason": "ffmpeg_failed"}
+            err = proc.stderr.decode("utf-8", "replace").strip() if proc.stderr else ""
+            return OptimizeResult(
+                status="failed", ok=False,
+                reason=f"FFmpeg Opus 转码失败（退出码 {proc.returncode}）{err[:200]}")
         new_size = tmp.stat().st_size
-        if new_size < old_size:
-            tmp.replace(dest_p)
-            return {"ok": True, "old_size": old_size, "new_size": new_size}
+        if new_size >= old_size:
+            tmp.unlink(missing_ok=True)
+            return OptimizeResult(
+                status="skipped", ok=False, skipped=True,
+                reason="已是最优，压不出更小")
+        check_cancelled()
+        dest_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.replace(dest_p)
+        return OptimizeResult(
+            status="ok", ok=True, path=str(dest_p),
+            old_size=old_size, new_size=new_size)
+    except TaskCancelled:
         tmp.unlink(missing_ok=True)
-        return {"ok": False, "skipped": True, "reason": "not_smaller"}
+        raise
     except Exception as e:
         tmp.unlink(missing_ok=True)
-        return {"ok": False, "reason": str(e)}
+        return OptimizeResult(status="failed", ok=False, reason=str(e))

@@ -148,20 +148,11 @@ class OptimizeOptions:
     in_place: bool = False   # 直接修改原件（危险）：默认关，开启后流水线会强制先备份
 
     # ------------------------------------------------------------------
-    # ⚠ 以下是**尚未接进流水线**的扩展字段（2026-12-05 复核确认）
-    #
-    # 实测：这 9 个字段在 rtools/ web/ cli.py main.py 里**零个读取点**
-    # （grep "options.<field>" 全仓为空），CLI 与 Web 也没有任何入口能把
-    # 它们设成非默认值。也就是说改它们不会改变任何行为——它们目前只是
-    # 给后续接线预留的位置。
-    #
-    # 留着的理由：对应的能力函数（safe_downscale_image / optimize_audio_opus /
-    # build_rpa_archive_script / load_project_config）都已实现且有单测，
-    # 接线时直接读这些字段即可，不必再动数据结构。
-    #
-    # 别做的事：不要因为"字段在这儿"就以为功能已生效；也不要在没接线的情况下
-    # 把它们的默认值改成"开启"——那会让配置看起来能调、实际调不动。
-    # 接线时请连同 CLI/Web 入口一起加，并在同一次改动里补上端到端用例。
+    # 扩展选项（2026-12-14：已全面接进流水线与打包/CLI/Web）
+    # - max_image_dim / audio_codec / audio_channels / archive_strategy /
+    #   exclude_globs / image_quality_override / audio_bitrate_override /
+    #   workers 已在 pipeline / packager / CLI / Web 生效；
+    # - profile 供 TARGET_PROFILES 预设对照使用。
     # ------------------------------------------------------------------
     max_image_dim: int = 0          # 0 = 不缩放；>0 时按长边等比降采样（默认豁免 gui/ 与雪碧图）
     audio_codec: str = "vorbis"     # "vorbis" | "opus"

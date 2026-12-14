@@ -23,18 +23,20 @@ from pathlib import Path
 from typing import Optional
 
 from . import analyzer as analyzer_mod
+from . import ast_scanner
 from . import charset as charset_mod
 from . import remap as remap_mod
 from . import sdk as sdk_mod
 from . import toolpath
-from .audio_optimizer import convert_audio, reencode_audio
+from .audio_optimizer import convert_audio, find_ffmpeg, reencode_audio
 from .backup import BackupError, ensure_free_space
 from .config import PRESETS, DEFAULT_PRESET, CharsetOptions
 from .font_optimizer import subset_font
-from .image_optimizer import optimize_image
+from .image_optimizer import optimize_image, quantize_png, safe_downscale_image
 from .models import AssetInfo, AssetKind, Progress, kind_of
 from .procutil import run_quiet
 from .utils import find_suffix_clashes, fmt_size as _fmt, safe_join
+from .video_optimizer import compress_video
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,43 @@ def game_rel_to_apk_entry(rel: str) -> str:
     """
     parts = rel.split("/")
     return X_GAME_PREFIX + "/".join("x-" + p for p in parts)
+
+
+def _apk_protected_textures(x_game_root: Path) -> set[str]:
+    """扫描 APK 内 Live2D/Spine 清单，把 x- 前缀路径归一为 game_rel 集合。"""
+    if not x_game_root.is_dir():
+        return set()
+    raw = ast_scanner.find_protected_external_textures(x_game_root)
+    out: set[str] = set()
+    for rel in raw:
+        parts = [seg[2:] if seg.startswith("x-") else seg
+                 for seg in rel.replace("\\", "/").split("/")]
+        out.add("/".join(parts))
+    return out
+
+
+def _apk_av1_allowed(x_game_root: Path, use_av1: bool,
+                     warnings: list[str]) -> bool:
+    """APK 内视频 AV1 门控（fail-closed：确认 x-script_version >= 8.0.0 才放行）。"""
+    if not use_av1:
+        return False
+    import ast as _ast
+    sv = x_game_root / "x-script_version.txt"
+    if not sv.is_file():
+        warnings.append(
+            "APK 内缺少 x-script_version.txt，无法确认引擎版本 >= 8.0，"
+            "已停用 AV1 视频编码，改用兼容性更好的默认编码。")
+        return False
+    try:
+        ver = tuple(int(x) for x in _ast.literal_eval(
+            sv.read_text(encoding="utf-8", errors="ignore").strip()))
+        if ver >= (8, 0, 0):
+            return True
+    except Exception:
+        pass
+    warnings.append(
+        "APK 目标引擎低于 8.0 或版本无法解析，已停用 AV1 视频编码。")
+    return False
 
 
 def compile_remap_rpyc(script_text: str, sdk: str) -> Optional[bytes]:
@@ -392,6 +431,10 @@ def slim_apk(apk_path: str, preset_name: str,
               generate_key: bool = False,
               new_key_password: Optional[str] = None,
               remap_convert: bool = False,
+              max_image_dim: int = 0,
+              do_videos: bool = False,
+              png_quant: bool = False,
+              use_av1: bool = False,
               progress: Optional[Progress] = None) -> dict:
     """瘦身一个 APK。签名三种姿势：
     ① 传 keystore+ks_pass → 用原钥匙（可覆盖安装旧版）
@@ -418,6 +461,8 @@ def slim_apk(apk_path: str, preset_name: str,
         warnings)
     changes = 0
     saved = 0
+    total_before = apk.stat().st_size
+    saved_by_kind = {"image": 0, "audio": 0, "video": 0, "font": 0, "other": 0}
     zf = None
     try:
         zf = zipfile.ZipFile(str(apk))
@@ -488,7 +533,17 @@ def slim_apk(apk_path: str, preset_name: str,
         p.emit("apk", f"从 APK 内脚本提取到 {len(chars)} 个字符",
                code="apk_charset", params={"n": len(chars)})
 
-        # 3. 逐个同名优化（开了 remap_convert 则图/音先试换格式）
+        # 3. 逐个同名优化（支持降采样/量化/视频重编，开了 remap_convert 则图/音先试换格式）
+        x_game_dir = work / "assets" / "x-game"
+        protected_textures = _apk_protected_textures(x_game_dir)
+        if protected_textures:
+            warnings.append(
+                f"检测到 {len(protected_textures)} 个 Live2D/Spine 纹理，"
+                "已保护不改名、不缩放。")
+        if do_videos and not find_ffmpeg():
+            warnings.append("未找到 FFmpeg，APK 内视频压缩已跳过。")
+        av1_ok = _apk_av1_allowed(x_game_dir, use_av1, warnings) if do_videos else False
+
         remap_usable = remap_convert and bool(sdk) \
             and sdk_mod.find_launcher(sdk) is not None
         if remap_convert and not remap_usable:
@@ -507,14 +562,13 @@ def slim_apk(apk_path: str, preset_name: str,
             # 预检与成品入口共用同一份实现：引擎版本 + 回调冲突，
             # 两处各写一份就会各自漂移（版本文件在 APK 里叫
             # x-script_version.txt，由 remap 侧统一识别）。
-            ok_support, reason = remap_mod.check_remap_support(
-                work / "assets" / "x-game")
+            ok_support, reason = remap_mod.check_remap_support(x_game_dir)
             if not ok_support:
                 remap_usable = False
                 warnings.append(f"重映射预检未通过（{reason}），"
                                 "本次降级为同名压缩。")
         changed: set[str] = set()
-        pending_remap = []   # (旧条目, 新条目名, 本地新文件, 节省字节)
+        pending_remap = []   # (旧条目, 新条目名, 本地新文件, 节省字节, 资产类型)
         # 审核修复：预检同名撞车——foo.png 与 foo.jpg 都会变 foo.webp，
         # 撞车项不转换（降级同名压缩），避免互覆丢文件
         # 审核修复（中-33）：参照集合并入全部资源名，转换目标与
@@ -527,7 +581,7 @@ def slim_apk(apk_path: str, preset_name: str,
             ".webp", existing=all_game_rels)
         clash_ogg = find_suffix_clashes(
             [r for r in all_game_rels
-             if Path(r).suffix.lower() in (".wav", ".mp3")],
+             if Path(r).suffix.lower() in (".wav", ".mp3", ".flac", ".m4a")],
             ".ogg", existing=all_game_rels)
         for i, name in enumerate(targets, start=1):
             if i % 10 == 1 or i == len(targets):
@@ -539,17 +593,58 @@ def slim_apk(apk_path: str, preset_name: str,
             if not f.exists():
                 continue
             ext = f.suffix.lower()
+            k_asset = kind_of(ext)
             size_before = f.stat().st_size
             game_rel = apk_entry_to_game_rel(name)
-            # 实验性：图片转 WebP / 音频转 OGG + 运行时重映射（不改引用，安全）
-            if (remap_usable and game_rel
+            is_prot = bool(game_rel and game_rel in protected_textures)
+            downscaled_here = False
+
+            # 3.1 图片长边上限（D32：与成品保持同等 gui/雪碧图/动图豁免）
+            if (k_asset == AssetKind.IMAGE and ext != ".gif"
+                    and max_image_dim and int(max_image_dim) > 0
+                    and not is_prot):
+                try:
+                    dres = safe_downscale_image(
+                        str(f), int(max_image_dim), rel=game_rel or "",
+                        quality=preset.image_quality, enforce_limit=True)
+                    if dres and dres.get("ok"):
+                        new_sz = f.stat().st_size
+                        gained = size_before - new_sz
+                        saved += gained
+                        saved_by_kind["image"] += gained
+                        changes += 1
+                        changed.add(name)
+                        size_before = new_sz
+                        downscaled_here = True
+                except Exception as e:
+                    warnings.append(f"{name}：缩放失败，保留原尺寸（{e}）")
+
+            # 3.2 实验性：PNG 有损量化深度压缩
+            if (png_quant and k_asset == AssetKind.IMAGE and ext == ".png"
+                    and size_before >= 64 * 1024 and not is_prot):
+                try:
+                    qres = quantize_png(str(f), str(f))
+                    if qres:
+                        gained = size_before - f.stat().st_size
+                        if gained > 0:
+                            saved += gained
+                            saved_by_kind["image"] += gained
+                            if not downscaled_here:
+                                changes += 1
+                            changed.add(name)
+                            continue
+                except Exception as e:
+                    warnings.append(f"{name}：PNG 量化失败，改走常规压缩（{e}）")
+
+            # 3.3 实验性：图片转 WebP / 音频转 OGG + 运行时重映射（不改引用，安全）
+            if (remap_usable and game_rel and not is_prot
                     and size_before >= preset.min_size_kb * 1024):
                 new_suffix = None
-                if kind_of(ext) == AssetKind.IMAGE \
+                if k_asset == AssetKind.IMAGE \
                         and ext in (".png", ".jpg", ".jpeg"):
                     new_suffix = ".webp"
-                elif kind_of(ext) == AssetKind.AUDIO \
-                        and ext in (".wav", ".mp3"):
+                elif k_asset == AssetKind.AUDIO \
+                        and ext in (".wav", ".mp3", ".flac", ".m4a"):
                     new_suffix = ".ogg"
                 if new_suffix:
                     new_rel = Path(game_rel).with_suffix(new_suffix).as_posix()
@@ -575,20 +670,28 @@ def slim_apk(apk_path: str, preset_name: str,
                     except Exception as e:
                         warnings.append(f"{name}：换格式失败，保留原样（{e}）")
                     if res:
+                        k_name = "image" if new_suffix == ".webp" else "audio"
                         pending_remap.append((name, new_entry, new_local,
-                                              size_before - res["new_size"]))
+                                              size_before - res["new_size"],
+                                              k_name))
                         continue
                     # 转换失败落到同名压缩
             res = None
             try:
-                if kind_of(ext) == AssetKind.IMAGE and ext != ".gif" \
+                if k_asset == AssetKind.IMAGE and ext != ".gif" \
+                        and not downscaled_here \
                         and size_before >= preset.min_size_kb * 1024:
                     res = optimize_image(str(f), str(f), preset.image_quality)
-                elif kind_of(ext) == AssetKind.AUDIO and ext in (".ogg", ".mp3"):
-                    # 审核补漏：MP3 以前被漏掉（成品侧早已支持），同名
-                    # 同格式降码率重编码，APK 里引用焊死也无妨
+                elif k_asset == AssetKind.AUDIO and ext in (".ogg", ".mp3", ".opus"):
                     res = reencode_audio(str(f), str(f), preset.audio_bitrate_k)
-                elif kind_of(ext) == AssetKind.FONT and ext in (".ttf", ".otf") \
+                elif (do_videos and k_asset == AssetKind.VIDEO
+                      and ext in (".mp4", ".webm", ".mkv", ".ogv")
+                      and find_ffmpeg()):
+                    res = compress_video(str(f), str(f), preset_name,
+                                         use_av1=av1_ok)
+                    if not res and res.get("reason"):
+                        warnings.append(f"{name}：{res['reason']}")
+                elif k_asset == AssetKind.FONT and ext in (".ttf", ".otf") \
                         and size_before >= 256 * 1024:
                     res = subset_font(str(f), str(f), chars)
             except Exception as e:
@@ -597,7 +700,10 @@ def slim_apk(apk_path: str, preset_name: str,
                 gained = size_before - f.stat().st_size
                 if gained > 0:
                     saved += gained
-                    changes += 1
+                    k_name = k_asset.value if k_asset.value in saved_by_kind else "other"
+                    saved_by_kind[k_name] += gained
+                    if not downscaled_here:
+                        changes += 1
                     changed.add(name)
 
         # 3.5 重映射落地：编译脚本成功才生效，失败则原图原样保留
@@ -607,17 +713,19 @@ def slim_apk(apk_path: str, preset_name: str,
         remap_rpyc: Optional[bytes] = None
         if pending_remap:
             mapping = {}
-            for old, new_entry, _local, _g in pending_remap:
+            for old, new_entry, _local, _g, _k in pending_remap:
                 mapping[apk_entry_to_game_rel(old)] = \
                     apk_entry_to_game_rel(new_entry)
             script = remap_mod.build_remap_script(mapping)
             remap_rpyc = compile_remap_rpyc(script, sdk)
         if pending_remap and remap_rpyc:
-            for old, new_entry, local, gained in pending_remap:
+            for old, new_entry, local, gained, k_name in pending_remap:
                 converted.add(old)
                 new_entries[new_entry] = local
                 saved += gained
-                changes += 1
+                saved_by_kind[k_name] = saved_by_kind.get(k_name, 0) + gained
+                if old not in changed:
+                    changes += 1
             rpyc_entry_name = game_rel_to_apk_entry(
                 remap_mod.REMAP_SCRIPT_NAME + "c")
             p.emit("apk", f"已注入重映射脚本，{len(pending_remap)} 个资源"
@@ -685,16 +793,18 @@ def slim_apk(apk_path: str, preset_name: str,
         aligned = work / "slim-aligned.apk"
         if zipalign:
             p.emit("apk", "正在对齐 APK（zipalign）……", code="apk_align")
-            # 审核修复（中-15）：超时/异常捕获后走"未对齐+警告"回退，
-            # 不再让整个瘦身失败；returncode 也查（旧版只看文件存在）
-            try:
-                za_proc = run_quiet([zipalign, "-f", "4", str(out_apk),
-                                     str(aligned)],
-                                    capture_output=True, timeout=600)
-                if za_proc.returncode != 0:
+            # 审核修复（中-15）：先试现代 Android 页对齐参数 -p，不兼容时回退基础对齐
+            for za_cmd in (
+                [zipalign, "-p", "-f", "4", str(out_apk), str(aligned)],
+                [zipalign, "-f", "4", str(out_apk), str(aligned)],
+            ):
+                try:
+                    za_proc = run_quiet(za_cmd, capture_output=True, timeout=600)
+                    if za_proc.returncode == 0 and aligned.exists():
+                        break
                     aligned.unlink(missing_ok=True)
-            except Exception:
-                aligned.unlink(missing_ok=True)
+                except Exception:
+                    aligned.unlink(missing_ok=True)
         if not aligned.exists():
             aligned = out_apk
             if zipalign:
@@ -791,7 +901,9 @@ def slim_apk(apk_path: str, preset_name: str,
                        "signed": signed})
         return {
             "output": str(final_real),
+            "total_before_bytes": total_before,
             "saved_bytes": saved,
+            "saved_by_kind": saved_by_kind,
             "changes": changes,
             "signed": signed,
             "keystore": keystore_info,

@@ -8,10 +8,13 @@
 """
 from __future__ import annotations
 
+import ast
 import contextvars
+import fnmatch
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -20,9 +23,12 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import analyzer, apk, archives, backup, cache, charset, cleanup, font_tool, packager, procutil, scanner, verifier
+from . import analyzer, apk, archives, backup, cache, charset, config, cleanup, font_tool, packager, procutil, report_html, scanner, verifier
 from . import remap as remap_mod
-from .audio_optimizer import convert_audio, reencode_audio, find_ffmpeg
+from .audio_optimizer import (
+    convert_audio, reencode_audio, find_ffmpeg, opus_bitrate_for_preset,
+    is_voice_path,
+)
 from .font_optimizer import subset_font
 from .image_optimizer import (optimize_image, quantize_png, safe_downscale_image)
 from .video_optimizer import compress_video
@@ -115,11 +121,15 @@ class _RpaLedger:
     def __init__(self):
         self.staged: dict[str, dict] = {}
 
-    def stage(self, rpa_name: str, records, saved: int) -> None:
+    def stage(self, rpa_name: str, records, saved: int,
+              kind: str = "other") -> None:
         """暂存某个封包名下的资产改动（重建成功前不对外生效）。"""
-        slot = self.staged.setdefault(rpa_name, {"records": [], "saved": 0})
+        slot = self.staged.setdefault(
+            rpa_name, {"records": [], "saved": 0, "by_kind": {}})
         slot["records"].extend(records)
         slot["saved"] += saved
+        if saved:
+            slot["by_kind"][kind] = slot["by_kind"].get(kind, 0) + saved
 
     def has_downscale(self, rpa_name: str) -> bool:
         slot = self.staged.get(rpa_name)
@@ -129,8 +139,8 @@ class _RpaLedger:
         """还没落地的暂记收益合计（只用于报告，不参与总节省）。"""
         return sum(slot["saved"] for slot in self.staged.values())
 
-    def commit(self, rpa_name: str, records: list) -> None:
-        """提交：该封包的资产记录过账进总清单。
+    def commit(self, rpa_name: str, records: list) -> dict[str, int]:
+        """提交：该封包的资产记录过账进总清单，并返回各类型暂记收益分布。
 
         暂记的资产收益**作废**——真实节省以封包净变化为准，由调用方
         单独记入。资产收益与封包净变化相加会重复记账。
@@ -138,6 +148,8 @@ class _RpaLedger:
         slot = self.staged.pop(rpa_name, None)
         if slot:
             records.extend(slot["records"])
+            return dict(slot.get("by_kind") or {})
+        return {}
 
     def discard(self, rpa_name: str) -> None:
         """丢弃：封包没重建成功，该封包的记录与收益都不落地。"""
@@ -218,7 +230,8 @@ class _ChangelogFlush:
 
 
 def _run_jobs_or_flush(p: Progress, stage: str, jobs: list, cancel,
-                       flush: _ChangelogFlush) -> list:
+                       flush: _ChangelogFlush,
+                       workers_override: Optional[int] = None) -> list:
     """_run_jobs 外加中断兜底：任何异常都先把已落盘的改动记入清单。
 
     审核修复：
@@ -229,7 +242,11 @@ def _run_jobs_or_flush(p: Progress, stage: str, jobs: list, cancel,
       RPA 的暂记收益在这里不会被当成已节省。
     """
     try:
-        results = _run_jobs(p, stage, jobs, cancel)
+        if workers_override is None:
+            results = _run_jobs(p, stage, jobs, cancel)
+        else:
+            results = _run_jobs(p, stage, jobs, cancel,
+                                workers_override=workers_override)
     except PipelineCancelled as e:
         flush.absorb(e.partial_results).flush()
         raise
@@ -450,13 +467,223 @@ def _claim_delivery_dir(target: Path, owned: set[str],
     return _unique_dir(target)
 
 
-def _worker_count(n_jobs: int) -> int:
+def _load_rules(src_dir: str, options: OptimizeOptions) -> config.ProjectConfig:
+    """加载工程根 renpyslim.toml 规则并合入 options.exclude_globs。"""
+    try:
+        cfg = config.load_project_config(src_dir)
+    except ValueError as exc:
+        raise PipelineError(str(exc)) from exc
+    extra = [str(x).replace("\\", "/")
+             for x in (getattr(options, "exclude_globs", None) or []) if x]
+    if extra:
+        cfg.exclude.extend(extra)
+    return cfg
+
+
+def _matches_any(rel: str, patterns: list[str]) -> bool:
+    if not patterns:
+        return False
+    norm = rel.replace("\\", "/").lstrip("/").lower()
+    return any(fnmatch.fnmatch(norm, pat) for pat in patterns)
+
+
+def _apply_ast_protections(
+    game_dir: str | Path, options: OptimizeOptions, report
+) -> tuple[set[str], list[str], list[str]]:
+    """扫描 Live2D/Spine 与动态脚本模板，返回 (受保护图片集合, 图片模板通配, 音频模板通配)。"""
+    patterns = ast_scanner.scan_script_patterns(game_dir)
+    protected_textures = set(ast_scanner.find_protected_external_textures(game_dir))
+    protected_textures.update(patterns.get("protected_textures") or [])
+    if protected_textures:
+        report.warnings.append(
+            f"检测到 {len(protected_textures)} 个 Live2D/Spine 纹理（清单文件引用），"
+            "已跳过改名与换格式，仅做同名无损压缩。")
+    auto_tpls = patterns.get("auto_templates") or []
+    auto_img_pats = [
+        t.replace("\\", "/").replace("%s", "*").lstrip("/").lower()
+        for t in auto_tpls
+    ]
+    if auto_img_pats:
+        report.warnings.append(
+            f"检测到 {len(auto_img_pats)} 条 imagebutton auto 动态图片模板，"
+            "匹配图片已保护，跳过改名转换以防按钮状态失效。")
+    auto_voices = patterns.get("auto_voice") or []
+    auto_aud_pats = [
+        re.sub(r"\{[^}]+\}", "*", t.replace("\\", "/")).lstrip("/").lower()
+        for t in auto_voices
+    ]
+    if auto_aud_pats:
+        report.warnings.append(
+            f"检测到 {len(auto_aud_pats)} 条 config.auto_voice 动态语音模板，"
+            "非重映射模式下已跳过改名转换，确保自动配音不断链。")
+    side_masks = patterns.get("side_mask_files") or []
+    if side_masks and options.do_videos:
+        report.warnings.append(
+            f"检测到 {len(side_masks)} 个脚本含 Movie(side_mask=True) 透明遮罩视频"
+            f"（如 {', '.join(side_masks[:3])}）；重编码可能引起绿边或错位，建议压缩后实机确认。")
+    if patterns.get("uses_list_files") and options.convert_png_webp:
+        report.warnings.append(
+            "脚本使用了 renpy.list_files() 动态遍历目录：换格式后请启动游戏确认动态加载资源正常。")
+    return protected_textures, auto_img_pats, auto_aud_pats
+
+
+def _resolve_image_params(
+    rel: str, options: OptimizeOptions, preset, project_cfg: config.ProjectConfig
+) -> tuple[int, int]:
+    """按资产规则 > options 覆写 > 档位默认值 解析图片质量与长边上限。"""
+    rule = project_cfg.resolve_for_asset(rel)
+    q_ov = getattr(options, "image_quality_override", None)
+    quality = int(rule.get("image_quality") or q_ov or preset.image_quality)
+    if rule.get("max_image_dim") is not None:
+        max_dim = int(rule["max_image_dim"] or 0)
+    else:
+        max_dim = int(getattr(options, "max_image_dim", 0) or 0)
+    return quality, max_dim
+
+
+def _resolve_audio_params(
+    rel: str, options: OptimizeOptions, preset,
+    project_cfg: config.ProjectConfig, use_opus: bool,
+) -> tuple[str, int, int]:
+    """解析单条音频的目标编码、码率与声道。"""
+    rule = project_cfg.resolve_for_asset(rel)
+    codec = rule.get("audio_codec") or ("opus" if use_opus else "vorbis")
+    if codec == "opus" and not use_opus:
+        codec = "vorbis"
+    if rule.get("audio_channels") is not None:
+        channels = int(rule["audio_channels"] or 0)
+    else:
+        channels = int(getattr(options, "audio_channels", 0) or 0)
+        # 语音目录在 Opus 模式下默认自动单声道 + 紧码率（规则未显式覆写时）
+        if channels == 0 and codec == "opus" and is_voice_path(rel):
+            channels = 1
+    br_ov = (rule.get("audio_bitrate_k")
+             if rule.get("audio_bitrate_k") is not None
+             else getattr(options, "audio_bitrate_override", None))
+    if codec == "opus":
+        bitrate_k = opus_bitrate_for_preset(options.preset, br_ov, channels)
+    elif br_ov and int(br_ov) > 0:
+        bitrate_k = int(br_ov)
+    else:
+        bitrate_k = preset.audio_bitrate_k
+    return codec, bitrate_k, channels
+
+
+def _distribute_rpa_net(saved_by_kind: dict[str, int],
+                        kind_weights: dict[str, int],
+                        net_delta: int) -> None:
+    """按封包内各类型暂记收益占比，把封包净变化分摊进 saved_by_kind。"""
+    total_w = sum(max(0, w) for w in kind_weights.values())
+    if total_w <= 0:
+        saved_by_kind["other"] = saved_by_kind.get("other", 0) + net_delta
+        return
+    allocated = 0
+    best_kind = max(kind_weights.items(), key=lambda kv: kv[1])[0]
+    for k, w in kind_weights.items():
+        if w <= 0:
+            continue
+        share = int(net_delta * (w / total_w))
+        saved_by_kind[k] = saved_by_kind.get(k, 0) + share
+        allocated += share
+    saved_by_kind[best_kind] = saved_by_kind.get(best_kind, 0) + (net_delta - allocated)
+
+
+def _dist_soft_lint(working: str, game_dir_p: Path, output_dir: str,
+                    sdk: Optional[str], p: Progress, report) -> dict:
+    """成品模式智能软 lint：仅在存在可用 SDK 且主版本匹配时执行，永不阻断交付。"""
+    local_sdk = packager.find_sdk(sdk)
+    if not local_sdk:
+        return {"ran": False, "ok": False, "summary": "未找到 Ren'Py SDK，跳过软验证", "suspects": []}
+    sv_file = game_dir_p / "script_version.txt"
+    if sv_file.is_file():
+        try:
+            sv_tuple = tuple(int(x) for x in ast.literal_eval(
+                sv_file.read_text(encoding="utf-8", errors="ignore").strip()))
+        except Exception:
+            sv_tuple = ()
+        sdk_ver = packager.parse_sdk_version(packager.sdk_version(local_sdk))
+        if sv_tuple and sdk_ver and sv_tuple[0] != sdk_ver[0]:
+            msg = (f"本机 SDK 主版本（Ren'Py {sdk_ver[0]}）与成品版本"
+                   f"（Ren'Py {sv_tuple[0]}）不一致，已跳过成品 lint，避免跨版本误报。")
+            report.warnings.append(msg)
+            return {"ran": False, "ok": False, "summary": msg, "suspects": []}
+    p.emit("verify", "正在用官方 lint 复核成品脚本……", code="lint_start")
+    validation = verifier.lint_project(local_sdk, working)
+    try:
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        (Path(output_dir) / "validation.txt").write_text(
+            validation.get("output", ""), encoding="utf-8")
+    except OSError:
+        pass
+    p.emit("verify", f"lint 结果：{validation['summary']}",
+           code="lint_result",
+           params={"ok": validation["ok"], "summary": validation["summary"]})
+    if not validation["ok"]:
+        report.warnings.append(
+            f"成品软 lint 发现异常提示：{validation['summary']}。"
+            f"完整输出见 {Path(output_dir) / 'validation.txt'}，请启动游戏实测确认。")
+    return {k: validation.get(k) for k in ("ran", "ok", "summary", "suspects")}
+
+
+_SIZE_PART_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)\s*->\s*"
+    r"(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)",
+    re.I,
+)
+_UNIT_MULT = {
+    "B": 1, "KB": 1024, "KIB": 1024,
+    "MB": 1024 ** 2, "MIB": 1024 ** 2,
+    "GB": 1024 ** 3, "GIB": 1024 ** 3,
+}
+
+
+def _write_html_report_safe(
+    title: str, total_before: int, saved: int,
+    records: list[ChangeRecord], out_dir: Path, report, *,
+    saved_by_kind: Optional[dict[str, int]] = None,
+    validation: Optional[dict] = None,
+    preset: str = "",
+    mode: str = "",
+) -> Optional[str]:
+    """写出离线单文件 HTML 差异报告；写失败只记 warning，不阻断任务。"""
+    top_changes = []
+    for r in records:
+        m = _SIZE_PART_RE.search(r.detail or "")
+        if not m:
+            continue
+        old_b = int(float(m.group(1)) * _UNIT_MULT.get(m.group(2).upper(), 1))
+        new_b = int(float(m.group(3)) * _UNIT_MULT.get(m.group(4).upper(), 1))
+        if old_b > new_b:
+            top_changes.append({
+                "src": r.src, "action": r.action,
+                "old_size": old_b, "new_size": new_b,
+            })
+    top_changes.sort(key=lambda x: x["old_size"] - x["new_size"], reverse=True)
+    new_total = max(0, int(total_before) - max(0, int(saved)))
+    try:
+        return report_html.generate_html_report(
+            {"title": title, "old_bytes": int(total_before),
+             "new_bytes": new_total, "top_changes": top_changes[:30],
+             "saved_by_kind": saved_by_kind or {},
+             "lint": validation,
+             "warnings": getattr(report, "warnings", []),
+             "preset": preset, "mode": mode},
+            out_dir / "report.html",
+        )
+    except Exception as exc:
+        report.warnings.append(f"生成离线 HTML 报告失败（不影响产物交付）：{exc}")
+        return None
+
+
+def _worker_count(n_jobs: int, override: Optional[int] = None) -> int:
     """并行度决策（用户拍板放开多核）。
 
     小批量串行即可；否则用满可用核心（留 2 个给系统），
     上限 16 防超多核机器 IO 踩踏。旧版写死最高 6 路，
     28 核机器上大部分核心在睡觉。
     """
+    if override is not None and int(override) > 0:
+        return max(1, min(16, int(override)))
     if n_jobs < 4:
         return 1
     return max(2, min(16, (os.cpu_count() or 4) - 2))
@@ -484,7 +711,8 @@ def _safe_job(kind: str, item: tuple) -> tuple:
 
 
 def _run_jobs(p: Progress, stage: str, jobs: list,
-              cancel: "Optional[Callable[[], bool]]" = None) -> list:
+              cancel: "Optional[Callable[[], bool]]" = None,
+              workers_override: Optional[int] = None) -> list:
     """并行执行一批独立优化任务（BACKLOG B4）。
 
     jobs: [(标签, 无参callable)]，callable 自己负责 try/except 并返回 dict 或 None。
@@ -497,8 +725,11 @@ def _run_jobs(p: Progress, stage: str, jobs: list,
     # scope 都是 None，取消其中一个仍会按“全杀”误伤另一个。
     if procutil.current_scope() is None:
         with procutil.task_scope():
-            return _run_jobs(p, stage, jobs, cancel)
-    workers = _worker_count(len(jobs))
+            if workers_override is None:
+                return _run_jobs(p, stage, jobs, cancel)
+            return _run_jobs(p, stage, jobs, cancel,
+                             workers_override=workers_override)
+    workers = _worker_count(len(jobs), override=workers_override)
     results: list = []
     state = {"done": 0, "saved": 0}
     lock = threading.Lock()
@@ -677,6 +908,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
     preset = options.preset_obj()
 
     _find_game_dir(project_dir)  # 先验证，避免白复制
+    project_cfg = _load_rules(project_dir, options)
 
     # --- 第 1 步：工作副本 / 直接改原件（C 选项） ---
     if options.in_place:
@@ -706,6 +938,13 @@ def run_project(project_dir: str, options: OptimizeOptions,
     # 判定与成品模式共用 packager.av1_decision，两条线口径必须一致，
     # 不准各写一份 if。
     use_av1, av1_source = packager.av1_decision(options, game_dir, sdk)
+    want_any_opus = (getattr(options, "audio_codec", "vorbis") == "opus"
+                     or any(r.audio_codec == "opus" for r in project_cfg.rules))
+    if want_any_opus:
+        _opus_probe = OptimizeOptions(audio_codec="opus")
+        use_opus, _opus_source = packager.opus_decision(_opus_probe, game_dir, sdk)
+    else:
+        use_opus = False
 
     # --- 第 2 步：扫描 + 分析 ---
     p.emit("analyze", "正在扫描资源文件……", code="scan_start")
@@ -733,18 +972,11 @@ def run_project(project_dir: str, options: OptimizeOptions,
 
     # --- 第 4 步：优化 ---
     ref_index = RefIndex(game_dir, (a.rel for a in assets))
-    # Live2D / Spine 纹理是**运行期字符串引用**（.model3.json 的
-    # FileReferences.Textures、.atlas 里的页名），refs.py 只扫 .rpy 字面量，
-    # 看不见它们。这些图一旦被改名成 .webp，Cubism/spine 运行库就加载失败，
-    # 而“查不到引用”会让它们被当成可转换目标。这里统一登记成受保护集合，
-    # 下面所有换格式/改名决策都要先问它。
-    protected_textures = ast_scanner.find_protected_external_textures(game_dir)
-    if protected_textures:
-        report.warnings.append(
-            f"检测到 {len(protected_textures)} 个 Live2D/Spine 纹理（清单文件引用），"
-            "已跳过改名与换格式，仅做同名无损压缩。")
+    protected_textures, auto_img_pats, auto_aud_pats = _apply_ast_protections(
+        game_dir, options, report)
     rename_map: dict[str, str] = {}
     saved = 0
+    saved_by_kind = {"image": 0, "audio": 0, "video": 0, "font": 0, "other": 0}
     # 取消/异常出口的落清单视图（见 _ChangelogFlush）：一次运行只用一个，
     # 保证"saved 快照 + 本批已吸收收益"不会在多个出口被重复写。
     flush_view = _ChangelogFlush(output_dir, records, lambda: saved)
@@ -764,11 +996,15 @@ def run_project(project_dir: str, options: OptimizeOptions,
             f"发现 {len(duplicates)} 组内容完全相同的重复文件，多余副本共占 "
             f"{_fmt(total_waste)}（见结果 duplicates 字段）。请自行确认后手动处理。")
 
-    todo_images = [a for a in assets if a.kind == AssetKind.IMAGE]
-    todo_audio = [a for a in assets if a.kind == AssetKind.AUDIO]
-    todo_videos = [a for a in assets if a.kind == AssetKind.VIDEO]
+    todo_images = [a for a in assets if a.kind == AssetKind.IMAGE
+                   and not project_cfg.is_excluded(a.rel)]
+    todo_audio = [a for a in assets if a.kind == AssetKind.AUDIO
+                  and not project_cfg.is_excluded(a.rel)]
+    todo_videos = [a for a in assets if a.kind == AssetKind.VIDEO
+                   and not project_cfg.is_excluded(a.rel)]
     todo_fonts = [a for a in assets if a.kind == AssetKind.FONT
-                  and a.ext in (".ttf", ".otf")]
+                  and a.ext in (".ttf", ".otf")
+                  and not project_cfg.is_excluded(a.rel)]
     # 字体使用处数统计（只报告不动手）：少用字体点名，供用户知情，
     # 其中的语言归属字段是“语言定向瘦身”的依据。
     report.font_usage, usage_warns = cleanup.font_usage_report(
@@ -812,13 +1048,18 @@ def run_project(project_dir: str, options: OptimizeOptions,
         def job():
             out = {"records": [], "saved": 0, "rename": None, "warn": None,
                    "failed": False, "skipped": False}
-            if options.max_image_dim and a.rel.replace("\\", "/") not in protected_textures:
-                _downscale_step(a, a.rel, out, options.max_image_dim, preset.image_quality)
+            img_q, img_max_dim = _resolve_image_params(
+                a.rel, options, preset, project_cfg)
+            norm_rel = a.rel.replace("\\", "/")
+            is_protected = (norm_rel in protected_textures
+                            or _matches_any(norm_rel, auto_img_pats))
+            if img_max_dim and not is_protected:
+                _downscale_step(a, a.rel, out, img_max_dim, img_q)
             if a.size < min_bytes:
                 return out
             current_size = a.size - out["saved"]
             # 实验性深度压缩（有损量化）：成功即收工，失败落到常规路径
-            if options.png_quant and a.ext == ".png" and a.size >= 64 * 1024:
+            if options.png_quant and a.ext == ".png" and a.size >= 64 * 1024 and not is_protected:
                 h = cache.hash_file(a.path) if options.use_cache else None
                 hit = cache.lookup_hash(h, "img|quant256") if h else None
                 if hit and cache.apply_cached(hit, a.path):
@@ -844,8 +1085,8 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 want_webp = False
                 out["warn"] = (f"{a.rel}：换格式后与另一资源同名，"
                                "已降级为原地压缩，避免互覆。")
-            if want_webp and a.rel.replace("\\", "/") in protected_textures:
-                # Live2D/Spine 图集：清单里按**文件名**引用，改名即崩游戏
+            if want_webp and is_protected:
+                # Live2D/Spine 图集或 imagebutton auto 模板：按原文件名加载，改名即崩
                 want_webp = False
             if want_webp:
                 if ref_index.find(a.rel):
@@ -858,7 +1099,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                                        "为避免覆盖已降级为原地压缩。")
                     else:
                         h = cache.hash_file(a.path) if options.use_cache else None
-                        key = f"img|q{preset.image_quality}|webp"
+                        key = f"img|q{img_q}|webp"
                         hit = cache.lookup_hash(h, key) if h else None
                         if hit and cache.apply_cached(hit, new_path):
                             Path(a.path).unlink()
@@ -869,7 +1110,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                                 action="convert", src=a.rel, dst=new_rel,
                                 detail=f"{_fmt(current_size)} -> {_fmt(new_sz)}（缓存命中）"))
                             return out
-                        res = optimize_image(a.path, new_path, preset.image_quality,
+                        res = optimize_image(a.path, new_path, img_q,
                                              convert_webp=True)
                         # 记账以 status 为准；非 ok（skipped/failed）落到下方原地压缩
                         if res["status"] == "ok":
@@ -889,7 +1130,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 return out  # 已按当前画质重编码并缩放，无需再做同名有损压缩。
             # 常规/兜底：原地压缩
             h = cache.hash_file(a.path) if options.use_cache else None
-            key = f"img|q{preset.image_quality}|same"
+            key = f"img|q{img_q}|same"
             hit = cache.lookup_hash(h, key) if h else None
             if hit and cache.apply_cached(hit, a.path):
                 new_sz = Path(a.path).stat().st_size
@@ -899,7 +1140,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                         action="compress", src=a.rel,
                         detail=f"原地压缩（缓存命中）{_fmt(current_size)} -> {_fmt(new_sz)}"))
                 return out
-            res = optimize_image(a.path, a.path, preset.image_quality)
+            res = optimize_image(a.path, a.path, img_q)
             if res["status"] == "ok":
                 if h:
                     cache.store_hash(h, key, a.path)
@@ -921,13 +1162,22 @@ def run_project(project_dir: str, options: OptimizeOptions,
         def job():
             out = {"records": [], "saved": 0, "rename": None, "warn": None,
                    "failed": False, "skipped": False}
-            if a.ext in (".wav", ".mp3"):
-                # 审核修复：转换目标撞名时不换格式（防互覆）
-                if str(Path(a.rel).with_suffix(".ogg")).replace("\\", "/") in clash_ogg:
+            codec, target_br, channels = _resolve_audio_params(
+                a.rel, options, preset, project_cfg, use_opus)
+            voice_mode = (codec == "opus" and is_voice_path(a.rel))
+            target_ext = ".opus" if codec == "opus" else ".ogg"
+            convert_exts = (".wav", ".mp3", ".flac", ".m4a")
+            if target_ext == ".opus":
+                convert_exts = (*convert_exts, ".ogg")
+            clash_set = clash_opus if target_ext == ".opus" else clash_ogg
+            aud_protected = _matches_any(a.rel, auto_aud_pats)
+
+            if a.ext in convert_exts and not aud_protected:
+                new_rel = str(Path(a.rel).with_suffix(target_ext)).replace("\\", "/")
+                if new_rel in clash_set:
                     out["warn"] = (f"{a.rel}：换格式后与另一资源同名，"
                                    "已跳过格式转换，保留原样。")
                 elif ref_index.find(a.rel):
-                    new_rel = str(Path(a.rel).with_suffix(".ogg")).replace("\\", "/")
                     new_path = str(Path(game_dir) / new_rel)
                     if Path(new_path).exists():
                         # 审核修复（高-3）：目标已存在（如 wav 源与 ogg 发布版
@@ -936,7 +1186,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                                        "为避免覆盖已跳过格式转换。")
                         return out
                     h = cache.hash_file(a.path) if options.use_cache else None
-                    key = f"aud|{preset.audio_bitrate_k}|to-ogg"
+                    key = f"aud|{codec}|{target_br}|ch{channels}|v{int(voice_mode)}|to-{target_ext[1:]}"
                     hit = cache.lookup_hash(h, key) if h else None
                     if hit and cache.apply_cached(hit, new_path):
                         Path(a.path).unlink()
@@ -947,7 +1197,9 @@ def run_project(project_dir: str, options: OptimizeOptions,
                             action="convert", src=a.rel, dst=new_rel,
                             detail=f"{_fmt(a.size)} -> {_fmt(new_sz)}（缓存命中）"))
                         return out
-                    res = convert_audio(a.path, new_path, preset.audio_bitrate_k)
+                    res = convert_audio(a.path, new_path, target_br,
+                                        channels=channels,
+                                        **({"voice_mode": True} if voice_mode else {}))
                     if res["status"] == "ok":
                         Path(a.path).unlink()
                         if h:
@@ -961,15 +1213,18 @@ def run_project(project_dir: str, options: OptimizeOptions,
                         out["skipped"] = True
                     else:
                         out["failed"] = True
-                        # 把原因带出来（如 macOS 的 ffmpeg 没有 libvorbis）：
-                        # 只报"音频失败 N 项"等于让用户自己猜。
                         out["warn"] = f"{a.rel}：{res['reason']}"
                 else:
                     out["warn"] = f"{a.rel}：找不到字面引用，无法安全换格式，已跳过。"
-            elif a.ext == ".ogg" and a.bitrate and \
-                    a.bitrate > preset.audio_bitrate_k + 32:
+            elif a.ext in (".ogg", ".opus", ".mp3") and (
+                (a.bitrate and a.bitrate > target_br + 32) or channels == 1
+            ):
+                re_codec = "opus" if a.ext == ".opus" else (
+                    "vorbis" if a.ext == ".ogg" else "mp3")
+                re_br = (opus_bitrate_for_preset(options.preset, None, channels)
+                         if a.ext == ".opus" else target_br)
                 h = cache.hash_file(a.path) if options.use_cache else None
-                key = f"aud|{preset.audio_bitrate_k}|re-ogg"
+                key = f"aud|{re_codec}|{re_br}|ch{channels}|v{int(voice_mode)}|re-{a.ext[1:]}"
                 hit = cache.lookup_hash(h, key) if h else None
                 if hit and cache.apply_cached(hit, a.path):
                     new_sz = Path(a.path).stat().st_size
@@ -977,18 +1232,20 @@ def run_project(project_dir: str, options: OptimizeOptions,
                         out["saved"] = a.size - new_sz
                         out["records"].append(ChangeRecord(
                             action="compress", src=a.rel,
-                            detail="OGG 降码率（缓存命中）"))
+                            detail=f"{a.ext[1:].upper()} 降码率（缓存命中）"))
                     return out
-                res = reencode_audio(a.path, a.path, preset.audio_bitrate_k)
+                res = reencode_audio(
+                    a.path, a.path, re_br, channels=channels,
+                    **({"voice_mode": True} if (a.ext == ".opus" and is_voice_path(a.rel)) else {}))
                 if res["status"] == "ok":
                     if h:
                         cache.store_hash(h, key, a.path)
-                    # 审核修复（中-10）：同上，防重编码代际累积
                     if options.use_cache:
                         cache.store_self(a.path, key)
                     out["saved"] = res["old_size"] - res["new_size"]
-                    out["records"].append(ChangeRecord(action="compress", src=a.rel,
-                                                       detail="OGG 降码率重编码"))
+                    out["records"].append(ChangeRecord(
+                        action="compress", src=a.rel,
+                        detail=f"{a.ext[1:].upper()} 降码率重编码"))
                 elif res["status"] == "skipped":
                     out["skipped"] = True
                 else:
@@ -1053,6 +1310,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
         for r in results:
             records.extend(r["records"])
             saved += r["saved"]
+            saved_by_kind[kind] = saved_by_kind.get(kind, 0) + r["saved"]
             if r["rename"]:
                 rename_map[r["rename"][0]] = r["rename"][1]
             if r["warn"]:
@@ -1074,19 +1332,26 @@ def run_project(project_dir: str, options: OptimizeOptions,
         [a.rel for a in todo_images if a.ext in (".png", ".jpg", ".jpeg")],
         ".webp")
     clash_ogg = find_suffix_clashes(
-        [a.rel for a in todo_audio if a.ext in (".wav", ".mp3")], ".ogg")
+        [a.rel for a in todo_audio if a.ext in (".wav", ".mp3", ".flac", ".m4a")],
+        ".ogg")
+    clash_opus = find_suffix_clashes(
+        [a.rel for a in todo_audio
+         if a.ext in (".wav", ".mp3", ".flac", ".m4a", ".ogg")],
+        ".opus")
 
     # 记账唯一入口：成功与取消/异常两条路径都经 flush_view.absorb()
     # 转发到 _aggregate，谁都不会漏账，也不会被并两次（issue #39）。
     flush_view.with_aggregate(_aggregate)
 
     def _run_batch(jobs, kind):
-        return _run_jobs_or_flush(p, "optimize", jobs, cancel,
-                                  flush_view.with_kind(kind))
+        return _run_jobs_or_flush(
+            p, "optimize", jobs, cancel, flush_view.with_kind(kind),
+            workers_override=getattr(options, "workers", None))
 
     if options.do_images:
         jobs = [_safe_job("image", _img_job(a)) for a in todo_images
-                if (options.max_image_dim or a.size >= min_bytes)
+                if (_resolve_image_params(a.rel, options, preset, project_cfg)[1]
+                    or a.size >= min_bytes)
                 and a.ext not in (".gif", ".bmp", ".avif")]
         _run_batch(jobs, "image")
 
@@ -1097,6 +1362,8 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 "① 打开 PowerShell 运行 winget install Gyan.FFmpeg（推荐，装完重启工具）；"
                 "② 到 https://www.ffmpeg.org/download.html 下载，把 ffmpeg.exe 放到本工具旁边的 bin 文件夹。")
         else:
+            if want_any_opus and not use_opus:
+                report.warnings.append(packager.OPUS_DISABLED_WARNING)
             jobs = [_safe_job("audio", _aud_job(a)) for a in todo_audio
                     if a.size >= min_bytes]
             _run_batch(jobs, "audio")
@@ -1113,7 +1380,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
             elif use_av1:
                 report.warnings.append(_av1_enabled_warning(av1_source))
             jobs = [_safe_job("video", _vid_job(a)) for a in todo_videos
-                    if a.ext in (".mp4", ".webm", ".ogv")]
+                    if a.ext in (".mp4", ".webm", ".ogv", ".mkv")]
             _run_batch(jobs, "video")
 
     if options.do_fonts and preset.font_subset:
@@ -1188,6 +1455,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
             junk = cleanup.clean_junk(working)
             if junk["removed"]:
                 saved += junk["freed_bytes"]
+                saved_by_kind["other"] += junk["freed_bytes"]
                 records.append(ChangeRecord(
                     action="junk_clean", src=working,
                     detail=f"清理 {len(junk['removed'])} 项可再生垃圾，"
@@ -1235,6 +1503,11 @@ def run_project(project_dir: str, options: OptimizeOptions,
         _write_json(out / "changelog.json",
                     {"records": [r.to_dict() for r in records],
                      "saved_bytes": flush_view.total_saved()})
+        html_report_path = _write_html_report_safe(
+            f"{Path(project_dir).name} 瘦身审计报告",
+            report.total_size, saved, records, out, report,
+            saved_by_kind=saved_by_kind, validation=validation,
+            preset=options.preset, mode="project")
     except BaseException:
         # 与成功出口同一口径：saved 在落盘那一刻现取，
         # 不会把已吸收的成果写丢。
@@ -1247,7 +1520,10 @@ def run_project(project_dir: str, options: OptimizeOptions,
         "mode": "project",
         "working_dir": working,
         "game_dir": game_dir,
+        "total_before_bytes": report.total_size,
         "saved_bytes": saved,
+        "saved_by_kind": saved_by_kind,
+        "html_report": html_report_path,
         "report": out / "analysis.json",
         "changelog": out / "changelog.json",
         "warnings": report.warnings,
@@ -1304,7 +1580,9 @@ def _downscale_step(a, game_rel: str, out: dict, max_dim: int,
 
 
 def _convert_step(a, game_rel: str, out: dict, *, preset, remap_usable: bool,
-                  ref_index, clash_webp: set, game_dir, protected_textures) -> bool:
+                  ref_index, clash_webp: set, game_dir, protected_textures,
+                  quality: Optional[int] = None,
+                  is_protected: bool = False) -> bool:
     """把一张图换成 WebP，返回 True 表示「这张图到此为止，别再压」。
 
     两条通道合成一条：无源码走运行时重映射（封包内也能用，重建封包时改名替换），
@@ -1313,10 +1591,12 @@ def _convert_step(a, game_rel: str, out: dict, *, preset, remap_usable: bool,
     """
     if not (preset.png_to_webp and a.ext in (".png", ".jpg", ".jpeg")):
         return False
+    protected = (is_protected
+                 or game_rel.replace("\\", "/") in protected_textures)
+    if protected:
+        return False
     use_remap = bool(remap_usable)
-    use_rename = bool(ref_index is not None
-                      and game_rel.replace("\\", "/") not in protected_textures
-                      and ref_index.find(game_rel))
+    use_rename = bool(ref_index is not None and ref_index.find(game_rel))
     if not (use_remap or use_rename):
         return False
 
@@ -1335,7 +1615,8 @@ def _convert_step(a, game_rel: str, out: dict, *, preset, remap_usable: bool,
     # 封包内资源的目标目录往往在盘上没建（game/bgs/ 这种），必须先建，
     # 否则写失败且失败被静默吞掉（2026-12-10 实测：转换 0 张）
     Path(new_path).parent.mkdir(parents=True, exist_ok=True)
-    res = optimize_image(a.path, new_path, preset.image_quality, convert_webp=True)
+    img_q = quality if quality is not None else preset.image_quality
+    res = optimize_image(a.path, new_path, img_q, convert_webp=True)
     if res["status"] == "skipped":
         # 转出来反而更大：记一笔给收尾告警，落回同名压缩再试一次
         out["conv_skip"] = True
@@ -1361,12 +1642,14 @@ def _convert_step(a, game_rel: str, out: dict, *, preset, remap_usable: bool,
     return True
 
 
-def _compress_step(a, out: dict, *, preset, options) -> None:
+def _compress_step(a, out: dict, *, preset, options,
+                   quality: Optional[int] = None) -> None:
     """同名压缩（带增量缓存）。基准取「这一步开始前的大小」——降采样过
     的图不能拿扫描时的原始大小当基准，否则两头一起算会重复记账。"""
+    img_q = quality if quality is not None else preset.image_quality
     pre = Path(a.path).stat().st_size
     h = cache.hash_file(a.path) if options.use_cache else None
-    key = f"img|q{preset.image_quality}|same"
+    key = f"img|q{img_q}|same"
     hit = cache.lookup_hash(h, key) if h else None
     if hit and cache.apply_cached(hit, a.path):
         new_sz = Path(a.path).stat().st_size
@@ -1378,7 +1661,7 @@ def _compress_step(a, out: dict, *, preset, options) -> None:
             if a.in_rpa:
                 out["rpa"] = (a.rpa_name, a.rel, a.path)
         return
-    res = optimize_image(a.path, a.path, preset.image_quality, convert_webp=False)
+    res = optimize_image(a.path, a.path, img_q, convert_webp=False)
     if res["status"] == "ok":
         if h:
             cache.store_hash(h, key, a.path)
@@ -1407,6 +1690,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     dist_p = Path(dist_dir)
     if not dist_p.is_dir():
         raise PipelineError(f"成品目录不存在：{dist_dir}")
+    project_cfg = _load_rules(dist_dir, options)
 
     # --- 第 1 步：工作副本 ---
     if options.in_place:
@@ -1461,6 +1745,13 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     # 与工程模式同一个门控（issue #42）：成品优先看 game/script_version.txt，
     # 缺失时按本机 SDK 版本兜底，都拿不到就停用。
     use_av1, av1_source = packager.av1_decision(options, game_dir_p, sdk)
+    want_any_opus = (getattr(options, "audio_codec", "vorbis") == "opus"
+                     or any(r.audio_codec == "opus" for r in project_cfg.rules))
+    if want_any_opus:
+        use_opus, _opus_source = packager.opus_decision(
+            OptimizeOptions(audio_codec="opus"), game_dir_p, sdk)
+    else:
+        use_opus = False
     dec_stats = None
     if options.experimental_decompile and game_dir_p.is_dir():
         from . import decompile as _decompile
@@ -1495,9 +1786,12 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     has_rpy = bool(rpy_files)
     ref_index = None
     rename_map: dict[str, str] = {}
-    # 同 project 分支：Live2D/Spine 纹理清单是运行期字符串引用，
-    # 成品里这些图同样不能被改名成 .webp。
-    protected_textures = ast_scanner.find_protected_external_textures(game_dir_p)
+    # 同 project 分支：Live2D/Spine 与动态脚本模板受保护集合
+    if game_dir_p.is_dir():
+        protected_textures, auto_img_pats, auto_aud_pats = _apply_ast_protections(
+            game_dir_p, options, report)
+    else:
+        protected_textures, auto_img_pats, auto_aud_pats = set(), [], []
     if has_rpy:
         p.emit("analyze", f"检测到成品里带有 {len(rpy_files)} 个 .rpy 源码，"
                           "已解锁格式转换能力")
@@ -1525,6 +1819,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 "它们引用的资源已按保守策略同名处理。")
 
     saved = 0
+    saved_by_kind = {"image": 0, "audio": 0, "video": 0, "font": 0, "other": 0}
     rpa_replacements: dict[str, dict[str, str]] = {}   # rpa文件名 -> {内部路径: 优化后文件}
     # 封包内资产的记账事务（issue #37）：优化完先挂在这本账上，
     # 重建成功才提交进 records / saved，否则整体丢弃。见 _RpaLedger 的文档。
@@ -1547,7 +1842,8 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     def _dist_job(a):
         def job():
             out = {"records": [], "saved": 0, "rename": None, "remap": None,
-                   "rpa": None, "failed": None, "skipped": None, "warn": None}
+                   "rpa": None, "failed": None, "skipped": None, "warn": None,
+                   "kind": _DIST_KIND.get(a.kind, "other")}
             # 脚本引用用的是相对 game/ 的路径，换算一下再查
             try:
                 game_rel = Path(a.rel).relative_to("game").as_posix()
@@ -1556,75 +1852,103 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             if a.kind == AssetKind.IMAGE:
                 if a.ext in (".gif", ".bmp", ".avif"):
                     return out
+                img_q, img_max_dim = _resolve_image_params(
+                    game_rel, options, preset, project_cfg)
+                is_protected = (game_rel.replace("\\", "/") in protected_textures
+                                or _matches_any(game_rel, auto_img_pats))
 
                 # ① 分辨率上限：同名写回、不改引用 ⇒ 封包内的图也生效
-                if options.max_image_dim and game_rel not in protected_textures:
-                    _downscale_step(a, game_rel, out, options.max_image_dim,
-                                    preset.image_quality)
+                if img_max_dim and not is_protected:
+                    _downscale_step(a, game_rel, out, img_max_dim, img_q)
                 if a.size < preset.min_size_kb * 1024:
                     return out
 
-                # ② PNG 有损量化（散图、实验项）
+                # ② PNG 有损量化（实验项，含封包内资源）
                 if (options.png_quant and a.ext == ".png"
-                        and a.size >= 64 * 1024 and not a.in_rpa):
+                        and a.size >= 64 * 1024 and not is_protected):
                     qres = quantize_png(a.path, a.path)
                     if qres:
                         _with_delta(out, "quantize", a.rel,
                                     f"{_fmt(qres['old_size'])} -> "
                                     f"{_fmt(qres['new_size'])}（有损量化）",
                                     qres["old_size"] - qres["new_size"])
+                        if a.in_rpa:
+                            out["rpa"] = (a.rpa_name, a.rel, a.path)
                         return out
 
                 # ③ 换格式（重映射 / 改写引用），成功即收工
                 if _convert_step(a, game_rel, out, preset=preset,
                                  remap_usable=remap_usable, ref_index=ref_index,
                                  clash_webp=clash_webp, game_dir=game_dir_p,
-                                 protected_textures=protected_textures):
+                                 protected_textures=protected_textures,
+                                 quality=img_q, is_protected=is_protected):
                     return out
 
                 # ④ 兜底：同名压缩
-                _compress_step(a, out, preset=preset, options=options)
+                _compress_step(a, out, preset=preset, options=options,
+                               quality=img_q)
             elif a.kind == AssetKind.AUDIO:
-                # 带源码 + 查得到引用：WAV/MP3 可以转 OGG（反编译解锁后
-                # 也含封包内资源，转换产物按原样包回 rpa）
+                codec, target_br, channels = _resolve_audio_params(
+                    game_rel, options, preset, project_cfg, use_opus)
+                voice_mode = (codec == "opus" and is_voice_path(game_rel))
+                target_ext = ".opus" if codec == "opus" else ".ogg"
+                convert_exts = (".wav", ".mp3", ".flac", ".m4a")
+                if target_ext == ".opus":
+                    convert_exts = (*convert_exts, ".ogg")
+                clash_set = clash_opus if target_ext == ".opus" else clash_ogg
                 clash_key = (("game/" + game_rel) if a.in_rpa else a.rel
                              ).replace("\\", "/")
-                if (ref_index is not None
-                        and a.ext in (".wav", ".mp3")
-                        and Path(clash_key).with_suffix(".ogg").as_posix()
-                        not in clash_ogg
-                        and ref_index.find(game_rel)):
-                    new_rel = str(Path(game_rel).with_suffix(".ogg")).replace("\\", "/")
+                aud_protected = _matches_any(game_rel, auto_aud_pats)
+
+                has_ref = (ref_index is not None and not aud_protected
+                           and ref_index.find(game_rel))
+                use_remap = bool(remap_usable)
+                if a.ext in convert_exts and (has_ref or use_remap):
+                    new_rel = str(Path(game_rel).with_suffix(target_ext)).replace("\\", "/")
                     new_path = str(game_dir_p / new_rel)
-                    if Path(new_path).exists():
-                        # 审核修复（高-3）：目标已存在（如 wav 源与 ogg 发布版
-                        # 并存），绝不覆写，跳过格式转换
+                    if Path(clash_key).with_suffix(target_ext).as_posix() in clash_set:
+                        out["warn"] = (f"{a.rel}：换格式后与另一资源同名，"
+                                       "已跳过格式转换。")
+                    elif Path(new_path).exists():
                         out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
                                        "为避免覆盖已跳过格式转换。")
                     else:
-                        res = convert_audio(a.path, new_path, preset.audio_bitrate_k)
+                        Path(new_path).parent.mkdir(parents=True, exist_ok=True)
+                        res = convert_audio(a.path, new_path, target_br,
+                                            channels=channels,
+                                            **({"voice_mode": True} if voice_mode else {}))
                         if res["status"] == "ok":
                             if not a.in_rpa:
                                 Path(a.path).unlink()
-                            out["rename"] = (game_rel, new_rel)
+                            if use_remap:
+                                out["remap"] = (game_rel, new_rel)
+                            else:
+                                out["rename"] = (game_rel, new_rel)
                             out["saved"] = res["old_size"] - res["new_size"]
                             out["records"].append(ChangeRecord(
                                 action="convert", src=game_rel, dst=new_rel,
                                 detail=f"{_fmt(res['old_size'])} -> {_fmt(res['new_size'])}"
-                                       + ("（包回 rpa）" if a.in_rpa else "")))
+                                       + ("（运行时重映射）" if use_remap
+                                          else ("（包回 rpa）" if a.in_rpa else ""))))
                             if a.in_rpa:
                                 out["rpa"] = (a.rpa_name, a.rel,
                                               (new_rel, new_path))
+                            return out
                         elif res["status"] == "skipped":
                             out["skipped"] = "audio"
                         else:
                             out["failed"] = "audio"
                             out["warn"] = f"{a.rel}：{res['reason']}"
-                elif a.ext in (".ogg", ".mp3") and a.bitrate and \
-                        a.bitrate > preset.audio_bitrate_k + 32:
+                if a.ext in (".ogg", ".opus", ".mp3") and (
+                    (a.bitrate and a.bitrate > target_br + 32) or channels == 1
+                ):
+                    re_codec = "opus" if a.ext == ".opus" else (
+                        "vorbis" if a.ext == ".ogg" else "mp3")
+                    re_br = (opus_bitrate_for_preset(options.preset, None, channels)
+                             if a.ext == ".opus" else target_br)
                     # 同名同格式重编码，成品模式下安全（带增量缓存）
                     h = cache.hash_file(a.path) if options.use_cache else None
-                    key = f"aud|{preset.audio_bitrate_k}|re-{a.ext[1:]}"
+                    key = f"aud|{re_codec}|{re_br}|ch{channels}|v{int(voice_mode)}|re-{a.ext[1:]}"
                     hit = cache.lookup_hash(h, key) if h else None
                     if hit and cache.apply_cached(hit, a.path):
                         new_sz = Path(a.path).stat().st_size
@@ -1636,11 +1960,12 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                             if a.in_rpa:
                                 out["rpa"] = (a.rpa_name, a.rel, a.path)
                         return out
-                    res = reencode_audio(a.path, a.path, preset.audio_bitrate_k)
+                    res = reencode_audio(
+                        a.path, a.path, re_br, channels=channels,
+                        **({"voice_mode": True} if (a.ext == ".opus" and is_voice_path(game_rel)) else {}))
                     if res["status"] == "ok":
                         if h:
                             cache.store_hash(h, key, a.path)
-                        # 审核修复（中-10）：同上，防重编码代际累积
                         if options.use_cache:
                             cache.store_self(a.path, key)
                         out["saved"] = res["old_size"] - res["new_size"]
@@ -1654,7 +1979,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                     else:
                         out["failed"] = "audio"
                         out["warn"] = f"{a.rel}：{res['reason']}"
-                elif a.ext == ".wav":
+                elif a.ext == ".wav" and not use_remap:
                     if ref_index is not None:
                         out["warn"] = (f"{a.rel}：成品带源码但没查到它的字面引用，"
                                        "可能被变量拼接调用，为安全起见不换格式。")
@@ -1726,13 +2051,19 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         existing=all_rels)
     clash_ogg = find_suffix_clashes(
         [_working_rel(a) for a in all_assets if a.kind == AssetKind.AUDIO
-         and a.ext in (".wav", ".mp3")], ".ogg",
+         and a.ext in (".wav", ".mp3", ".flac", ".m4a")], ".ogg",
+        existing=all_rels)
+    clash_opus = find_suffix_clashes(
+        [_working_rel(a) for a in all_assets if a.kind == AssetKind.AUDIO
+         and a.ext in (".wav", ".mp3", ".flac", ".m4a", ".ogg")], ".opus",
         existing=all_rels)
 
     # 审核修复（中-2）：音频补 FFmpeg 预检（以前只有视频查），
     # 否则缺 FFmpeg 时音频优化被静默吞掉，用户完全不知情
     if options.do_audio and not find_ffmpeg():
         report.warnings.append("未找到 FFmpeg，音频优化已跳过。")
+    elif options.do_audio and want_any_opus and not use_opus:
+        report.warnings.append(packager.OPUS_DISABLED_WARNING)
 
     # --- remap 预检（第二波接线）---
     # 实验性运行时重映射必须在任务执行前通过两道预检，否则整批降级为
@@ -1789,6 +2120,9 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             continue
         if a.kind == AssetKind.VIDEO and not options.do_videos:
             continue
+        _rule_rel = a.rel if a.in_rpa else a.rel.replace("game/", "", 1)
+        if project_cfg.is_excluded(_rule_rel) or project_cfg.is_excluded(a.rel):
+            continue
         # 第二波：_safe_job 包装兜底异常并按资源类型归因计 failed；
         # 记账以返回 dict 的 failed/skipped 字段为准
         dist_jobs.append(_safe_job(_DIST_KIND.get(a.kind, "image"),
@@ -1807,15 +2141,18 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         nonlocal saved, conv_skipped
         before = saved
         for r in results:
+            r_kind = r.get("kind") or "other"
             if r["rpa"]:
                 # 封包内资产：先进账本，重建成功那一刻才决定要不要过账
                 rpa_name = r["rpa"][0]
                 rpa_replacements.setdefault(
                     rpa_name, {})[r["rpa"][1]] = r["rpa"][2]
-                rpa_ledger.stage(rpa_name, r["records"], r["saved"])
+                rpa_ledger.stage(rpa_name, r["records"], r["saved"],
+                                 kind=r_kind)
             else:
                 records.extend(r["records"])
                 saved += r["saved"]
+                saved_by_kind[r_kind] = saved_by_kind.get(r_kind, 0) + r["saved"]
             if r["rename"]:
                 rename_map[r["rename"][0]] = r["rename"][1]
             if r["remap"]:
@@ -1842,7 +2179,8 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
 
     # 接上记账入口：正常返回与取消/异常两条路径都经 flush_view.absorb()。
     flush_view.with_aggregate(_aggregate)
-    _run_jobs_or_flush(p, "optimize", dist_jobs, cancel, flush_view)
+    _run_jobs_or_flush(p, "optimize", dist_jobs, cancel, flush_view,
+                       workers_override=getattr(options, "workers", None))
 
 
     # 有源码、开了转换，却一张也没转成：说明脚本里没有可静态识别的图片引用
@@ -1985,8 +2323,10 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                     # 提交这笔记账事务：该封包名下的资产记录过账，
                     # 真实节省按封包净变化单独记——暂记的资产收益作废，
                     # 两者相加会重复记账。
-                    rpa_ledger.commit(rpa_name, records)
-                    saved += old_size - new_size
+                    kind_weights = rpa_ledger.commit(rpa_name, records)
+                    net_delta = old_size - new_size
+                    saved += net_delta
+                    _distribute_rpa_net(saved_by_kind, kind_weights, net_delta)
                     records.append(ChangeRecord(
                         action="rpa_rebuild", src=rpa_name,
                         detail=f"封包内 {total} 个文件，替换 {replaced} 个，"
@@ -2012,8 +2352,10 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 if archive_replaced and not committed:
                     # 原包已被新包换掉，改动确实落地了：照常提交并记账，
                     # 不能让一个后续异常把真实收益吞掉。
-                    rpa_ledger.commit(rpa_name, records)
-                    saved += old_size - new_size
+                    kind_weights = rpa_ledger.commit(rpa_name, records)
+                    net_delta = old_size - new_size
+                    saved += net_delta
+                    _distribute_rpa_net(saved_by_kind, kind_weights, net_delta)
                     records.append(ChangeRecord(
                         action="rpa_rebuild", src=rpa_name,
                         detail=f"封包内 {total} 个文件，替换 {replaced} 个，"
@@ -2060,10 +2402,17 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             junk = cleanup.clean_junk(working)
             if junk["removed"]:
                 saved += junk["freed_bytes"]
+                saved_by_kind["other"] += junk["freed_bytes"]
                 records.append(ChangeRecord(
                     action="junk_clean", src=working,
                     detail=f"清理 {len(junk['removed'])} 项可再生垃圾，"
                            f"释放 {_fmt(junk['freed_bytes'])}"))
+
+        # --- 第 6.8 步：智能软 lint（仅在动过脚本/格式/重映射且主版本匹配时执行） ---
+        validation = {"ran": False, "ok": False, "summary": "未改动脚本，跳过 lint", "suspects": []}
+        if rename_map or remap_map or options.experimental_decompile:
+            validation = _dist_soft_lint(
+                working, game_dir_p, output_dir, sdk, p, report)
 
         # --- 第 7 步：报告 ---
         _check_cancel(cancel)
@@ -2076,11 +2425,14 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         _write_json(out / "changelog.json",
                     {"records": [r.to_dict() for r in records],
                      "saved_bytes": flush_view.total_saved()})
+        html_report_path = _write_html_report_safe(
+            f"{dist_p.name} 成品瘦身审计报告",
+            report.total_size, saved, records, out, report,
+            saved_by_kind=saved_by_kind, validation=validation,
+            preset=options.preset, mode="dist")
     except BaseException:
-        # 审核修复（高-5）：任何异常（含取消）都落部分清单，
-        # 磁盘已被部分修改时用户有对账依据。
-        # issue #38：saved 只含已落地的改动——封包内资产还挂在账本上
-        # （没提交就等于没改过），这里不需要也不会再扣一次。
+        # 与成功出口同一口径：saved 在落盘那一刻现取，
+        # 不会把已吸收的成果写丢。
         flush_view.flush()
         raise
     finally:
@@ -2095,7 +2447,11 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     return {
         "mode": "dist",
         "working_dir": working,
+        "total_before_bytes": report.total_size,
         "saved_bytes": saved,
+        "saved_by_kind": saved_by_kind,
+        "html_report": html_report_path,
+        "validation": validation,
         "has_rpy": has_rpy,
         "report": str(out / "analysis.json"),
         "changelog": str(out / "changelog.json"),

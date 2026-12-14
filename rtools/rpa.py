@@ -14,12 +14,19 @@
 """
 from __future__ import annotations
 
+import base64
+import fnmatch
 import hashlib
+import io
 import logging
+import os
 import pickle
+import uuid
 import zlib
 from pathlib import Path
-from typing import BinaryIO, Dict, List, Tuple
+from typing import BinaryIO, Dict, List, Optional, Sequence, Tuple
+
+from . import models, utils
 
 logger = logging.getLogger(__name__)
 
@@ -351,3 +358,308 @@ def rebuild_archive(src_rpa: str, dest_rpa: str,
     finally:
         arc.close()
     return replaced, total
+
+
+def _rpa_entry_kind(name: str) -> str:
+    """将封包内条目路径归类为 image / audio / video / font / script / other。"""
+    ext = Path(name).suffix.lower()
+    if ext in models.SCRIPT_EXTS or ext in (".rpyc", ".rpymc"):
+        return "script"
+    return models.kind_of(ext).value
+
+
+def inspect_archive(path: str) -> dict:
+    """只读深度检查 RPA 封包：版本、密钥、体积、分类分布与 SHA-256 重复块估算。"""
+    p = Path(path)
+    if not p.is_file():
+        raise RpaError(f"封包文件不存在：{path}")
+    arc_size = p.stat().st_size
+    by_kind: dict[str, dict[str, int]] = {
+        k: {"count": 0, "bytes": 0}
+        for k in ("image", "audio", "video", "font", "script", "other")
+    }
+    total_bytes = 0
+    already_deduped_bytes = 0
+    dedup_potential_bytes = 0
+    entries: list[dict] = []
+
+    with RpaArchive(str(p)) as arc:
+        names = arc.names()
+        seen_spans: dict[tuple[tuple[int, int, bytes], ...], str] = {}
+        shared_names: set[str] = set()
+        size_groups: dict[int, list[str]] = {}
+        entry_sizes: dict[str, int] = {}
+
+        for name in names:
+            sz = arc.size(name)
+            entry_sizes[name] = sz
+            total_bytes += sz
+            kind = _rpa_entry_kind(name)
+            by_kind[kind]["count"] += 1
+            by_kind[kind]["bytes"] += sz
+
+            span_key = tuple(arc._entries[name])
+            if sz > 0 and span_key in seen_spans:
+                shared_names.add(name)
+                already_deduped_bytes += sz
+            else:
+                seen_spans[span_key] = name
+                if sz > 0:
+                    size_groups.setdefault(sz, []).append(name)
+
+        dup_names: set[str] = set()
+        # 只对同大小且跨不同偏移块的条目做字节读取与 SHA-256，大文件设上限 64MB
+        for sz, group in size_groups.items():
+            if len(group) < 2 or sz > 64 * 1024 * 1024:
+                continue
+            seen_hashes: dict[str, str] = {}
+            for name in group:
+                try:
+                    data = arc.read(name)
+                except RpaError:
+                    continue
+                digest = hashlib.sha256(data).hexdigest()
+                if digest in seen_hashes:
+                    dup_names.add(name)
+                    dedup_potential_bytes += sz
+                else:
+                    seen_hashes[digest] = name
+
+        for name in names:
+            entries.append({
+                "name": name,
+                "size": entry_sizes[name],
+                "kind": _rpa_entry_kind(name),
+                "shared": name in shared_names,
+                "duplicate": name in dup_names,
+            })
+
+    return {
+        "path": str(p),
+        "name": p.name,
+        "version": arc.version,
+        "key": f"0x{arc.key:08x}",
+        "archive_size": arc_size,
+        "total_files": len(entries),
+        "total_bytes": total_bytes,
+        "already_deduped_bytes": already_deduped_bytes,
+        "dedup_potential_bytes": dedup_potential_bytes,
+        "by_kind": by_kind,
+        "entries": entries,
+    }
+
+
+_PREVIEW_IMAGE_MIMES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+_PREVIEW_TEXT_EXTS = {
+    ".rpy", ".rpym", ".py", ".txt", ".json", ".csv",
+    ".toml", ".md", ".xml", ".ini", ".cfg", ".yml", ".yaml",
+}
+
+
+def preview_archive_entry(
+    rpa_path: str,
+    entry_name: str,
+    *,
+    max_image_bytes: int = 8 * 1024 * 1024,
+    max_text_bytes: int = 64 * 1024,
+) -> dict:
+    """从 RPA 封包纯内存预览单个条目（图片 Data URI 或文本片段，不落盘）。"""
+    ext = Path(entry_name).suffix.lower()
+    with RpaArchive(rpa_path) as arc:
+        sz = arc.size(entry_name) if entry_name in arc._entries else 0
+        if ext in _PREVIEW_IMAGE_MIMES and sz > max_image_bytes:
+            return {
+                "kind": "too_large",
+                "name": entry_name,
+                "size": sz,
+                "limit": max_image_bytes,
+            }
+        data = arc.read(entry_name)
+
+    if ext in _PREVIEW_IMAGE_MIMES:
+        w = h = None
+        try:
+            from PIL import Image
+            with Image.open(io.BytesIO(data)) as im:
+                w, h = im.size
+        except Exception:
+            pass
+        mime = _PREVIEW_IMAGE_MIMES[ext]
+        b64 = base64.b64encode(data).decode("ascii")
+        return {
+            "kind": "image",
+            "name": entry_name,
+            "size": len(data),
+            "width": w,
+            "height": h,
+            "mime": mime,
+            "data_uri": f"data:{mime};base64,{b64}",
+        }
+
+    if ext in _PREVIEW_TEXT_EXTS:
+        truncated = len(data) > max_text_bytes
+        snippet = data[:max_text_bytes].decode("utf-8", "replace")
+        return {
+            "kind": "text",
+            "name": entry_name,
+            "size": len(data),
+            "text": snippet,
+            "truncated": truncated,
+        }
+
+    return {
+        "kind": "binary",
+        "name": entry_name,
+        "size": len(data),
+        "ext": ext,
+    }
+
+
+def extract_archive_entries(
+    rpa_path: str,
+    dest_dir: str,
+    names: Optional[List[str]] = None,
+    filter_glob: Optional[str] = None,
+) -> dict:
+    """安全解压 RPA 封包里的全部或指定条目（safe_join 严格拦截 zip-slip）。"""
+    dest_p = Path(dest_dir)
+    dest_p.mkdir(parents=True, exist_ok=True)
+    extracted = 0
+    total_bytes = 0
+    skipped_unsafe: list[str] = []
+
+    with RpaArchive(rpa_path) as arc:
+        all_names = arc.names()
+        if names is not None:
+            wanted = set(names)
+            targets = [n for n in all_names if n in wanted]
+        else:
+            targets = all_names
+        if filter_glob:
+            targets = [n for n in targets if fnmatch.fnmatch(n, filter_glob)]
+
+        for name in targets:
+            out_path = utils.safe_join(dest_p, name)
+            if out_path is None:
+                skipped_unsafe.append(name)
+                continue
+            data = arc.read(name)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(data)
+            extracted += 1
+            total_bytes += len(data)
+
+    return {
+        "output_dir": str(dest_p),
+        "extracted": extracted,
+        "total_bytes": total_bytes,
+        "skipped_unsafe": skipped_unsafe,
+    }
+
+
+def pack_directory(
+    src_dir: str,
+    dest_rpa: str,
+    *,
+    dedup: bool = True,
+    key: Optional[int] = None,
+    exclude_globs: Sequence[str] = (),
+) -> dict:
+    """把文件夹打包为官方兼容 RPA-3.0 封包（支持 SHA-256 内容去重与原子写入）。"""
+    src_p = Path(src_dir)
+    if not src_p.is_dir():
+        raise RpaError(f"源目录不存在：{src_dir}")
+    dest_p = Path(dest_rpa)
+    dest_p.parent.mkdir(parents=True, exist_ok=True)
+    dest_res = dest_p.resolve()
+    tmp_p = dest_p.with_name(f"{dest_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp")
+
+    total_files = 0
+    total_bytes = 0
+    writer = RpaWriter(str(tmp_p), key=key, dedup=dedup)
+    try:
+        for root, dirs, files in os.walk(src_p, followlinks=False):
+            root_p = Path(root)
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in models.SKIP_DIRS and not (root_p / d).is_symlink()
+            )
+            for fname in sorted(files):
+                fp = root_p / fname
+                if fp.is_symlink():
+                    continue
+                try:
+                    if fp.resolve() == dest_res or fp.resolve() == tmp_p.resolve():
+                        continue
+                except OSError:
+                    continue
+                rel = fp.relative_to(src_p).as_posix()
+                if exclude_globs and any(fnmatch.fnmatch(rel, pat) for pat in exclude_globs):
+                    continue
+                sz = fp.stat().st_size
+                writer.add_file(rel, str(fp))
+                total_files += 1
+                total_bytes += sz
+        writer.close()
+        os.replace(tmp_p, dest_p)
+    except BaseException:
+        writer.abort()
+        tmp_p.unlink(missing_ok=True)
+        raise
+
+    return {
+        "output": str(dest_p),
+        "total_files": total_files,
+        "total_bytes": total_bytes,
+        "archive_bytes": dest_p.stat().st_size,
+        "dedup_saved_bytes": writer.dedup_saved_bytes,
+        "dedup": dedup,
+    }
+
+
+def dedup_repack(src_rpa: str, dest_rpa: Optional[str] = None) -> dict:
+    """将已有 RPA 封包按 SHA-256 内容去重并重建为新封包（默认不覆盖原包）。"""
+    src_p = Path(src_rpa)
+    if not src_p.is_file():
+        raise RpaError(f"封包文件不存在：{src_rpa}")
+    dest_p = Path(dest_rpa) if dest_rpa else src_p.with_name(f"{src_p.stem}-去重.rpa")
+    dest_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = dest_p.with_name(f"{dest_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp")
+
+    old_size = src_p.stat().st_size
+    arc = RpaArchive(str(src_p))
+    writer: Optional[RpaWriter] = None
+    try:
+        key = arc.key if (arc.version == "RPA-3.0" and arc.key) else OFFICIAL_KEY
+        names = arc.names()
+        writer = RpaWriter(str(tmp_p), key=key, dedup=True)
+        for name in names:
+            writer.add(name, arc.read(name))
+        writer.close()
+        dedup_saved = writer.dedup_saved_bytes
+    except BaseException:
+        if writer is not None:
+            writer.abort()
+        tmp_p.unlink(missing_ok=True)
+        raise
+    finally:
+        arc.close()
+
+    os.replace(tmp_p, dest_p)
+    new_size = dest_p.stat().st_size
+    return {
+        "src": str(src_p),
+        "output": str(dest_p),
+        "old_size": old_size,
+        "new_size": new_size,
+        "saved_bytes": max(0, old_size - new_size),
+        "dedup_saved_bytes": dedup_saved,
+        "total_files": len(names),
+    }

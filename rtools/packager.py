@@ -82,10 +82,15 @@ _ARCHIVED_PATTERNS = (
 )
 
 
-def inject_archive_config(project_dir: str) -> tuple[str, bool]:
-    """在工程里写入官方归档配置，打包时资源会自动封入 main.rpa。
+def inject_archive_config(project_dir: str,
+                          strategy: str = "single") -> tuple[str, bool]:
+    """在工程里写入官方归档配置，打包时资源会自动封入 RPA。
 
-    只封资源类文件；脚本、配置一律留在包外，不影响任何运行逻辑。
+    strategy:
+    - "single"（默认）：只封资源类文件进 main.rpa，脚本与配置留在包外；
+    - "by-type"：按资产类型拆成 scripts/images/audio/movies/fonts 五个包；
+    - "none"：不封包（由调用方跳过注入）。
+
     重复注入本工具自己的文件时直接覆写，避免叠加。
     收口修复：若同名文件已存在且不含本工具模板标记（用户自己的文件），
     覆写前先备份为 *.user.bak，绝不无声覆盖用户内容。
@@ -102,13 +107,18 @@ def inject_archive_config(project_dir: str) -> tuple[str, bool]:
             bak_path = cfg_path.with_name(cfg_path.name + USER_BACKUP_SUFFIX)
             shutil.copy2(cfg_path, bak_path)
             backed_up = True
-    lines = [f"{ARCHIVE_TEMPLATE_MARKER}：打包时把资源封入 main.rpa",
-             "init python:",
-             '    build.archive("main", "all")']
-    for pat in _ARCHIVED_PATTERNS:
-        lines.append(f'    build.classify("game/{pat}", "main")')
+    if strategy == "by-type":
+        body = build_rpa_archive_script("by-type")
+        text = f"{ARCHIVE_TEMPLATE_MARKER}：按资产类型拆分 RPA 归档\n{body}"
+    else:
+        lines = [f"{ARCHIVE_TEMPLATE_MARKER}：打包时把资源封入 main.rpa",
+                 "init python:",
+                 '    build.archive("main", "all")']
+        for pat in _ARCHIVED_PATTERNS:
+            lines.append(f'    build.classify("game/{pat}", "main")')
+        text = "\n".join(lines) + "\n"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cfg_path.write_text(text, encoding="utf-8")
     return str(cfg_path), backed_up
 
 
@@ -305,6 +315,28 @@ def av1_decision(options, game_dir,
     return tuple(version) >= AV1_MIN_ENGINE_VERSION, source
 
 
+# Opus 音频从 Ren'Py 7.4 起官方内置支持（fail-closed）
+OPUS_MIN_ENGINE_VERSION = (7, 4, 0)
+OPUS_DISABLED_WARNING = (
+    "Opus 音频编码已回退为 OGG Vorbis：无法确认目标引擎版本"
+    "（Opus 要求 Ren'Py 7.4 及以上），"
+    "为免老引擎播放失败，本次改用兼容的 OGG。"
+    "解除办法：在 game/script_version.txt 里写入目标引擎版本"
+    "（如 (8, 3, 4)，只要不低于 (7, 4, 0)），"
+    "或在设置里指定 7.4 及以上的 SDK 目录。")
+
+
+def opus_decision(options, game_dir,
+                  sdk: Optional[str] = None) -> tuple[bool, Optional[str]]:
+    """Opus 编码的最终生效值 + 判定依据（fail-closed，与 AV1 同口径）。"""
+    if getattr(options, "audio_codec", "vorbis") != "opus":
+        return False, None
+    version, source = _av1_engine_version(game_dir, sdk)
+    if version is None:
+        return False, None
+    return tuple(version) >= OPUS_MIN_ENGINE_VERSION, source
+
+
 def check_environment(sdk: Optional[str] = None) -> dict:
     """环境体检：SDK / FFmpeg / Java（安卓需要）。"""
     sdk_path = find_sdk(sdk)
@@ -316,6 +348,8 @@ def check_environment(sdk: Optional[str] = None) -> dict:
         "ffmpeg": toolpath.find_ffmpeg(),
         "java": toolpath.find_java(),
         "rapt": bool(sdk_path and (Path(sdk_path) / "rapt").exists()),
+        "oxipng": toolpath.find_oxipng(),
+        "pngquant": toolpath.find_pngquant(),
     }
     result["android_ready"] = bool(result["java"] and result["rapt"])
     return result
@@ -372,10 +406,11 @@ def unnamed_project_warning(project_dir: str) -> Optional[str]:
 
 def package_project(sdk: str, project_dir: str, platforms: list[str],
                     destination: Optional[str] = None,
-                    log=print, archive_rpa: bool = False) -> dict:
+                    log=print, archive_rpa: bool = False,
+                    archive_strategy: str = "single") -> dict:
     """调用官方 SDK 打发布包。platforms: pc/win/linux/mac/android 的组合。
 
-    archive_rpa=True 时先注入官方归档配置，让打包产物里的资源封入 main.rpa。
+    archive_rpa=True 时先注入官方归档配置（支持 single / by-type / none）。
     """
     # 平台校验必须最先做：空/未知平台在此抛 ValueError，不产生任何
     # 目录或文件副作用（测试与调用方据此保证“失败不建工作目录”）。
@@ -394,8 +429,9 @@ def package_project(sdk: str, project_dir: str, platforms: list[str],
     # 必须删掉，不能永久留在用户工程里。注意清理在 try 块内、
     # SDK 命令执行完之后（finally 语义），打包过程中引擎能读到它。
     injected = False
-    if archive_rpa:
-        cfg, backed_up = inject_archive_config(project_dir)
+    if archive_rpa and archive_strategy != "none":
+        cfg, backed_up = inject_archive_config(project_dir,
+                                               strategy=archive_strategy)
         injected = True
         log(f"已注入 RPA 归档配置：{cfg}")
         if backed_up:
@@ -543,8 +579,12 @@ def build_rpa_archive_script(strategy: str = "single") -> str:
             "    build.classify('game/**.opus', 'audio')\n"
             "    build.classify('game/**.mp3', 'audio')\n"
             "    build.classify('game/**.wav', 'audio')\n"
+            "    build.classify('game/**.flac', 'audio')\n"
+            "    build.classify('game/**.m4a', 'audio')\n"
             "    build.classify('game/**.webm', 'movies')\n"
             "    build.classify('game/**.mp4', 'movies')\n"
+            "    build.classify('game/**.mkv', 'movies')\n"
+            "    build.classify('game/**.ogv', 'movies')\n"
             "    build.classify('game/**.ttf', 'fonts')\n"
             "    build.classify('game/**.otf', 'fonts')\n"
             "    build.classify('game/**.woff2', 'fonts')\n"

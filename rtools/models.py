@@ -98,6 +98,7 @@ class AnalysisReport:
     languages: list[str] = field(default_factory=list)  # tl/ 下检测到的翻译语言（不含 None）
     font_usage: dict = field(default_factory=dict)      # 字体引用处数：rel -> {refs, files}
     font_slim_modes: dict = field(default_factory=dict)  # 字体瘦身模式：rel -> precise/global
+    case_mismatches: list[dict] = field(default_factory=list)  # 引用大小写不一致（Linux/Mac/Android 闪退隐患）
 
     def to_dict(self) -> dict:
         return {
@@ -108,6 +109,7 @@ class AnalysisReport:
             "languages": self.languages,
             "font_usage": self.font_usage,
             "font_slim_modes": self.font_slim_modes,
+            "case_mismatches": self.case_mismatches,
             "warnings": self.warnings,
             "entries": [e.to_dict() for e in self.entries],
         }

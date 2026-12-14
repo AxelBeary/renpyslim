@@ -268,7 +268,7 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D29 | 视频线程数按核心数分档 | 原来是 `cpu//6`、最小 1 线程：2 核的 CI runner 上算出 1，撞红老测试（本机 28 核算 4，所以本地全绿、流水线全红）。改成纯函数 `_video_threads()`：≤4 核→2、≤8 核→3、更多→4。下限 2 是硬约束（单线程 VP9 编码大文件会超时），上限 4 保留 | ✅ |
 | D30 | 分档逻辑的回归覆盖 | 新增 `tests/test_video_threads.py`：三档取值 + 下限恒 ≥2 + 上限恒 ≤4 + 「把 cpu_count 换成 2 后重算仍 ≥2」。原老测试只在导入时断言一次，换机器就测不到分档 | ✅ |
 | D31 | 八语 WebP 选项指引 | 已同步八语与首页默认说明，见 D34。 | ✅ |
-| D32 | APK 路径未对齐新能力 | 降采样（`--max-image-dim`）、`.mkv` 视频、换格式与降采样叠加，只在成品/工程路径上。APK 瘦身仍是「图转 WebP + 音转 OGG」，没有分辨率上限、没有视频重编码 | ⬜ |
+| D32 | APK 路径对齐新能力 | 2026-12-14 已接通：`slim_apk` 支持 `--max-image-dim`（含 gui/雪碧图/动图/Live2D 豁免）、`--videos`（含 AV1 8.0+ 门控）、`--png-quant`、`.flac`/`.m4a` remap、`zipalign -p` 页对齐与 `saved_by_kind`，CLI 与 Web APK 页同步上线 | ✅ |
 
 ## 十六、2026-12-11 夜：1920 档实测对照 + 界面错话订正（实测完成，门禁例外见 STATUS）
 
@@ -289,7 +289,19 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 
 <a id="d39"></a>
 
-### D39 Windows 正式版在默认临时目录下启动失败（待排查）
+### D39 Windows 正式版在默认临时目录下启动失败（根因已确证）
 
-2026-12-12 下载正式版复测时，一台 Windows 机器上的两个程序均无法正常启动。仅为测试进程指定独立临时目录后，版本查询通过。根因和影响范围未知。优先复测不同环境和旧版，验收以原失败条件下两个程序均正常启动为准。详见[交接单](HANDOFF-2026-12-12.md)。
+2026-12-12 下载正式版复测时，一台 Windows 机器上的两个程序均无法正常启动。仅为测试进程指定独立临时目录后，版本查询通过。详见[交接单](HANDOFF-2026-12-12.md)。
+
+- **2026-12-14 复核确证根因**：实测 `icacls %LOCALAPPDATA%\Temp` 显示本机用户 `%TEMP%` 目录继承了 30 余条沙箱/外部 SID 写入 ACE（如 `<Host>\CodexSandboxUsers:(OI)(CI)(M)`）。PyInstaller 6.22.3 单文件引导器会对 `%TEMP%` 做安全校验，发现非本用户/非管理员的可写权限后主动拒绝创建 `_MEI*` 并报 `Could not create temporary directory!`。属**宿主机共享临时目录 ACL 触发上游引导器安全拦截**，非 RenPySlim 代码缺陷；按安全原则不修改宿主机系统临时目录 ACL，遇到此环境的机器只需将 `TEMP`/`TMP` 指向独立私人目录即可正常运行。
+
+## 十八、2026-12-14 完美成品全面升级（已完成）
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| D40 | 压缩能力全面补齐 | 假透明剥离（WebP/PNG）、PNG 数学无损 8 位索引色降深、Vorbis VBR 动态质量、Opus 音频 + 7.4+ fail-closed 门控 + 单声道、`.flac`/`.m4a`/`.opus`、工程 `.mkv`、成品音频 remap、成品 RPA 内 PNG 量化、视频无损/高码率音轨重压缩、`renpyslim.toml` 分目录规则、按类型分包 RPA、APK D32 全部接进主流程 | ✅ |
+| D41 | 兼容性与智能校验 | `remap.build_remap_script` 升级为链式回调 + 线程递归保护 + `RENPYSLIM_DISABLE_REMAP` 熔断（保兼容 `parse_remap_mapping` 与 Python 语法）；`ast_scanner.scan_script_patterns` 动态模板保护正式接入；成品模式接入同大版本 SDK 智能软 lint；APK `zipalign -p` 自动回退 | ✅ |
+| D42 | 前端小白级打磨与报表 | 网页防误拖放与路径拖拽、选路自动切模式、工程/成品场景一键预设卡、保守档+remap 防空转联动条、“只优化不打包”提到主区、结果页前后对比 + `.bar-stack` 分类条 + 离线 `report.html` + 成品 lint 结果、APK 高级抽屉、原生弹窗换自绘组件、设置页 7-Zip 灯与一键复制命令、八语 `i18n.js` 齐全 | ✅ |
+| D43 | Ren'Py 专属 7-Zip（RPA 封包箱） | `rtools/rpa.py` + CLI `rpa inspect/extract/pack/dedup` + Web `/api/rpa/*` 与侧边栏「RPA 封包箱」：免解压浏览、按类型/搜索筛选、纯内存图片/脚本预览、SHA-256 重复块分析与一键无损去重重建、`safe_join` 防 zip-slip | ✅ |
+| D44 | 实景画质试压对比器 + 旗舰压缩/洞察 | `#previewmodal` 拖动分屏前后对比（字节/尺寸/PSNR dB）；PNG→WebP 智能无损抉择、JPEG 元数据剥离、`oxipng`/`pngquant` 自动发现加速；Opus 语音目录自动 `voip`+单声道；工程大小写不一致隐患扫描（`case_mismatches`）；分析洞察卡+搜索/类型过滤；执行 5 步流水线状态+计时；高管级离线 `report.html` | ✅ |
 

@@ -132,6 +132,7 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
 | `package` | 只打包（需 SDK） | `python cli.py package <工程路径> --platforms pc` |
 | `slimapk` | APK 瘦身 + 重签名 | `python cli.py slimapk <apk> --remap --gen-key` |
 | `slimfont` | 独立字体瘦身 | `python cli.py slimfont <字体> <文本来源...>` |
+| `rpa` | RPA 封包箱（检查/解包/打包/去重） | `python cli.py rpa inspect <archive.rpa>` |
 | `history` | 查看 / 清空本机任务历史 | `python cli.py history --limit 20` |
 
 要点：
@@ -415,6 +416,7 @@ failure; the `passed / failed` counts are the real signal.
 | `package` | Package only (needs SDK) | `python cli.py package <project> --platforms pc` |
 | `slimapk` | APK slim + re-sign | `python cli.py slimapk <apk> --remap --gen-key` |
 | `slimfont` | Standalone font subsetting | `python cli.py slimfont <font> <text sources...>` |
+| `rpa` | RPA Explorer (inspect/extract/pack/dedup) | `python cli.py rpa inspect <archive.rpa>` |
 | `history` | View / clear local task history | `python cli.py history --limit 20` |
 
 Notes:

@@ -51,6 +51,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
       <span data-i18n="nav_font">字体瘦身</span>
     </button>
+    <button type="button" class="nav-item" data-view="rpa" onclick="go('rpa')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+      <span data-i18n="nav_rpa">RPA 封包箱</span>
+    </button>
     <div class="nav-sec" data-i18n="nav_other">其他</div>
     <button type="button" class="nav-item" data-view="settings" onclick="go('settings')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -107,6 +111,7 @@
           <button class="btn ghost" data-i18n="browse_dir" onclick="browse('dir')">浏览文件夹</button>
           <button class="btn primary" data-i18n="analyze" onclick="analyze()">扫描分析</button>
         </div>
+        <div class="drop-hint" id="dropzone" data-i18n="drop_hint">提示：可直接把压缩包、APK 或文件夹拖到桌面工具图标上，或点上方按钮选择（会自动识别工程/成品并切换页面）。</div>
         <div class="row hidden" id="pwdrow" style="margin-top:10px">
           <input type="password" id="arc_pwd" data-i18n-ph="pwd_ph" placeholder="压缩包密码（没有留空）">
         </div>
@@ -122,6 +127,7 @@
       <div class="card hidden" id="reportcard">
         <h2><span class="stepnum">2</span><span data-i18n="s2_title">分析报告</span></h2>
         <div class="stats" id="reportstats"></div>
+        <div id="reportinsights"></div>
         <div class="row" style="margin-bottom:12px">
           <button type="button" class="btn ghost small" data-i18n="export_csv" onclick="exportReport('project','csv')">导出 CSV</button>
           <button type="button" class="btn ghost small" data-i18n="export_json" onclick="exportReport('project','json')">导出 JSON</button>
@@ -129,6 +135,16 @@
         <div class="row hidden" id="reportactions" role="group"></div>
         <details class="advgroup">
           <summary data-i18n="report_expand">资源明细清单（点一下展开，不看不影响继续）</summary>
+          <div class="filter-bar" id="reportfilterbar">
+            <input type="text" id="reportsearch" data-i18n-ph="report_search_ph" placeholder="搜索文件名 / 路径…">
+            <div class="chip-group" id="reportkindchips">
+              <button type="button" class="chip-btn on" data-rkind="all" data-i18n="filter_all">全部</button>
+              <button type="button" class="chip-btn" data-rkind="image" data-i18n="filter_img">图片</button>
+              <button type="button" class="chip-btn" data-rkind="audio" data-i18n="filter_aud">音频</button>
+              <button type="button" class="chip-btn" data-rkind="video" data-i18n="filter_vid">视频</button>
+              <button type="button" class="chip-btn" data-rkind="font" data-i18n="filter_fnt">字体</button>
+            </div>
+          </div>
           <div style="max-height:300px;overflow-y:auto;border:1px solid var(--border);border-radius:13px">
             <table id="reporttable"></table>
           </div>
@@ -141,6 +157,8 @@
       <div class="card hidden" id="optcard">
         <h2><span class="stepnum">3</span><span data-i18n="s3_title">选择优化项目</span></h2>
         <div class="desc" data-i18n="s3_desc">默认配置已经过安全验证，一般直接开始即可。</div>
+        <div class="group-title" data-i18n="grp_scene">一键推荐方案</div>
+        <div class="scene-grid" id="scenecards"></div>
         <div class="group-title" data-i18n="grp_basic">基础项</div>
         <div class="opts">
           <label class="opt"><input type="checkbox" id="do_images" checked>
@@ -158,6 +176,12 @@
           <option value="balanced" data-i18n="preset_bal">均衡档：肉眼几乎无差，体积减 40~60%</option>
           <option value="aggressive" data-i18n="preset_agg">激进档：体积优先，画质音质有可感损失</option>
         </select>
+        <div id="remapwarn" class="box warn hidden" style="margin-top:10px">
+          <span data-i18n="remap_con_warn">当前为“保守档（画质 95）”，成品强行转 WebP 后常比原图还大并自动跳过。想真正省体积建议切到“均衡档”。</span>
+          <div style="margin-top:8px">
+            <button type="button" class="btn small ghost" data-i18n="remap_switch_bal" onclick="switchPresetBalanced()">一键切换为均衡档</button>
+          </div>
+        </div>
         <div class="group-title" data-i18n="grp_charset">字体保底字符集（防误删安全垫）</div>
         <div class="opts">
           <label class="opt"><input type="checkbox" id="cs_latin" checked><span data-i18n="cs_latin">基础拉丁字母+数字+标点（强烈推荐）</span></label>
@@ -171,8 +195,6 @@
         <details class="advgroup">
           <summary data-i18n="grp_adv">高级与实验性选项</summary>
           <div class="opts">
-            <label class="opt hidden" id="onlywrap"><input type="checkbox" id="opt_only">
-              <span data-i18n="opt_only">只优化，不打包（不需要 SDK）<br><span class="hint">只瘦身，不生成安装包；之后想打包再取消勾选执行一次</span></span></label>
             <label class="opt"><input type="checkbox" id="in_place">
               <span data-i18n="opt_inplace">直接修改原文件（危险）<br><span class="hint">不勾选则在副本上操作；勾选后会先强制生成备份压缩包</span></span></label>
             <label class="opt hidden" id="delwrap"><input type="checkbox" id="del_unref">
@@ -186,18 +208,26 @@
               <span data-i18n="opt_max_dim">图片长边上限（像素，0 = 不缩放）<br><span class="hint">只缩不放，gui/、雪碧图、动图自动豁免；封包内资源同样生效——成品瘦身最有效的一档</span></span></label>
             <label class="opt"><input type="checkbox" id="opt_videos">
               <span data-i18n="opt_video">压缩视频（实验性）<br><span class="hint">同名重编码，兼容性最脆弱的一类，默认关闭</span></span></label>
-            <label class="opt"><input type="checkbox" id="opt_av1">
+            <label class="opt expert-only"><input type="checkbox" id="opt_av1">
               <span data-i18n="opt_av1">视频用 AV1 编码（实验性）<br><span class="hint">官方支持且更省体积；仅 Ren'Py 8.0+ 构建的游戏能放；需先勾选“压缩视频”</span></span></label>
+            <label class="opt"><input type="checkbox" id="opt_opus">
+              <span data-i18n="opt_opus">音频改用 Opus 编码（仅 7.4+）<br><span class="hint">同等听感比 OGG 再省 30~50%；老引擎会自动回退 OGG</span></span></label>
+            <label class="opt"><input type="checkbox" id="opt_mono">
+              <span data-i18n="opt_mono">音频单声道降混<br><span class="hint">将转码音频转为单声道，纯对白语音类可再省约一半</span></span></label>
             <label class="opt"><input type="checkbox" id="opt_remap">
               <span data-i18n="opt_remap">成品强行转 WebP（实验性）<br><span class="hint">注入映射脚本运行时重定向；原图已换掉，删脚本只还原引用，回滚请用备份包或原始成品</span>；保守档转出的 WebP 常比原图还大、会自动跳过——想拿体积请改用均衡或极限档</span></label>
-            <label class="opt"><input type="checkbox" id="opt_decompile">
+            <label class="opt expert-only"><input type="checkbox" id="opt_decompile">
               <span data-i18n="opt_decompile">反编译脚本解锁格式转换（实验性）<br><span class="hint">用 unrpyc 从 rpyc 找回源码，封包内图片/音频也能转格式并包回封包；处理后请试跑游戏确认正常</span></span></label>
-            <label class="opt"><input type="checkbox" id="opt_nocache">
+            <label class="opt expert-only"><input type="checkbox" id="opt_nocache">
               <span data-i18n="opt_nocache">禁用增量缓存<br><span class="hint">默认开启：重复处理同一批文件时秒级跳过</span></span></label>
           </div>
         </details>
         <div id="inplacewarn" class="box warn hidden" data-i18n="inplace_warn">
           你勾选了"直接修改原文件"：工具会先生成完整备份压缩包，但操作本身不可逆。请确认你有把握。
+        </div>
+        <div style="margin-top:14px">
+          <label class="opt hidden" id="onlywrap"><input type="checkbox" id="opt_only">
+            <span data-i18n="opt_only">只优化，不打包（不需要 SDK）<br><span class="hint">只瘦身，不生成安装包；之后想打包再取消勾选执行一次</span></span></label>
         </div>
         <div id="platarea">
           <div class="group-title" data-i18n="grp_plat">打包平台（优化完成后自动打包）</div>
@@ -207,6 +237,15 @@
             <label class="opt"><input type="checkbox" id="pl_android"><span data-i18n="plat_android">Android（首次需先在 Ren'Py 启动器完成安卓配置）</span></label>
             <label class="opt"><input type="checkbox" id="rpa_pack">
               <span data-i18n="opt_rpa">资源封入 RPA 封包<br><span class="hint">走官方通道，防顺手牵羊但不能防破解</span></span></label>
+            <label class="opt expert-only hidden" id="rpastratwrap" style="grid-column:1 / -1">
+              <span style="flex:1">
+                <span data-i18n="opt_rpa_strat">RPA 分包策略</span>
+                <select id="archive_strategy" style="margin-left:10px">
+                  <option value="single" selected data-i18n="rpa_strat_single">单包（main.rpa，默认）</option>
+                  <option value="by-type" data-i18n="rpa_strat_bytype">按类型分包（Steam/itch 热更友好）</option>
+                </select>
+              </span>
+            </label>
           </div>
           <div class="note hidden" id="platwarn" role="status" aria-live="polite" style="margin-top:8px"
                data-i18n="plat_none">还没有勾选任何打包平台：请至少勾选一个，或改勾“只优化，不打包”。</div>
@@ -222,9 +261,17 @@
     <!-- 第 4 步：执行（工作流与 APK 页共用的执行卡） -->
     <div class="card hidden" id="runcard">
       <h2><span class="stepnum">4</span><span data-i18n="s4_title">执行中</span>
+        <span class="elapsed-pill hidden" id="runelapsed">00:00</span>
         <button class="btn ghost small" id="cancelbtn" style="margin-left:auto;display:none"
                 data-i18n="cancel" onclick="cancelJob()">停止任务</button>
       </h2>
+      <div class="stepper hidden" id="runstepper">
+        <div class="step-node" data-step="0" data-i18n="step_prep">准备</div>
+        <div class="step-node" data-step="1" data-i18n="step_scan">扫描</div>
+        <div class="step-node" data-step="2" data-i18n="step_opt">优化</div>
+        <div class="step-node" data-step="3" data-i18n="step_pack">封包与验证</div>
+        <div class="step-node" data-step="4" data-i18n="step_done">完成</div>
+      </div>
       <div class="desc" id="runstatus" role="status" aria-live="polite">—</div>
       <div class="progress ind" id="progressbar"><i id="progressfill"></i></div>
       <div id="log" role="log" aria-live="polite"></div>
@@ -241,6 +288,7 @@
           <button class="btn ghost" data-i18n="apk_browse" onclick="browseFor('apk_path','apk')">浏览 APK</button>
           <button class="btn primary" id="apkanalyze" data-i18n="analyze" onclick="analyzeApk()">扫描分析</button>
         </div>
+        <div class="drop-hint" id="apkdropzone" data-i18n="drop_hint">提示：可直接把压缩包、APK 或文件夹拖到桌面工具图标上，或点上方按钮选择（会自动识别工程/成品并切换页面）。</div>
         <div class="note" data-i18n="apk_analyze_hint" style="margin-top:8px">先扫描分析看看能省多少（只读，不改原包），也可以直接跳到第 2 步开始瘦身。</div>
         <div id="apkanalyzeinfo" class="hidden" style="margin-top:10px"></div>
       </div>
@@ -279,6 +327,20 @@
           <label class="opt"><input type="checkbox" id="apk_remap">
             <span data-i18n="apk_remap">最大瘦身（实验性）：图片转 WebP、音频转 OGG，通常能多省一半以上<br><span class="hint">原理是注入一个小脚本透明改指，不改任何游戏文件；万一出问题，不勾此项重跑一次即可还原</span></span></label>
         </div>
+        <details class="advgroup">
+          <summary data-i18n="apk_adv">APK 高级瘦身选项（长边限制 / 视频 / 量化）</summary>
+          <div class="opts">
+            <label class="opt"><input type="number" id="apk_max_dim" min="0" step="160"
+              style="width:72px" placeholder="0">
+              <span data-i18n="apk_max_dim">图片长边上限（像素，0 = 不缩放）<br><span class="hint">手机端推荐 1280，大幅省体积与显存</span></span></label>
+            <label class="opt"><input type="checkbox" id="apk_quant">
+              <span data-i18n="apk_quant">PNG 深度压缩（实验性）<br><span class="hint">真彩大图有损量化，再省 60~80%</span></span></label>
+            <label class="opt"><input type="checkbox" id="apk_videos">
+              <span data-i18n="apk_video">压缩 APK 内视频（实验性）<br><span class="hint">需 FFmpeg，支持 mp4/webm/mkv/ogv</span></span></label>
+            <label class="opt expert-only"><input type="checkbox" id="apk_av1">
+              <span data-i18n="apk_av1">视频用 AV1 编码（实验性）<br><span class="hint">仅 Ren'Py 8.0+ APK 可放；需先勾选“压缩视频”</span></span></label>
+          </div>
+        </details>
         <div class="group-title" data-i18n="apk_sig_title">应用签名（安卓要求：必须签名才能安装）</div>
         <div class="opts" style="grid-template-columns:1fr">
           <label class="opt"><input type="radio" name="sigmode" value="gen" checked>
@@ -335,6 +397,67 @@
       </div>
     </div>
 
+    <!-- ========== 视图：RPA 封包箱（Ren'Py 专属 7-Zip 工作台） ========== -->
+    <div id="view-rpa" class="hidden">
+      <div class="card" id="rpaidcard">
+        <h2><span class="stepnum">1</span><span data-i18n="rpa_inspect_title">打开 / 浏览 / 解包 / 去重 .rpa 封包</span></h2>
+        <div class="desc" data-i18n="rpa_inspect_desc">像 7-Zip 一样免解压直接浏览 Ren'Py .rpa 封包：按类型检索、实时预览图片或脚本、发现重复冗余块并一键无损去重。</div>
+        <div class="row">
+          <input type="text" id="rpa_path" data-i18n-ph="rpa_path_ph" placeholder="例如：E:\MyGame\game\archive.rpa">
+          <button type="button" class="btn ghost" data-i18n="rpa_browse" onclick="browseFor('rpa_path','rpa')">浏览 RPA</button>
+          <button type="button" class="btn primary" id="rpainspectbtn" data-i18n="rpa_inspect_btn" onclick="inspectRpa()">打开封包</button>
+          <button type="button" class="btn ghost hidden" id="rpadedupbtn" data-i18n="rpa_dedup_btn" onclick="dedupRpa()">一键去重重建</button>
+        </div>
+        <div id="rpabody" class="hidden" style="margin-top:14px">
+          <div class="stats" id="rpastats"></div>
+          <div id="rpabar"></div>
+          <div class="filter-bar">
+            <input type="text" id="rpasearch" data-i18n-ph="rpa_search_ph" placeholder="筛选包内文件名 / 路径…">
+            <div class="chip-group" id="rpakindchips">
+              <button type="button" class="chip-btn on" data-rpakind="all" data-i18n="filter_all">全部</button>
+              <button type="button" class="chip-btn" data-rpakind="image" data-i18n="filter_img">图片</button>
+              <button type="button" class="chip-btn" data-rpakind="audio" data-i18n="filter_aud">音频</button>
+              <button type="button" class="chip-btn" data-rpakind="video" data-i18n="filter_vid">视频</button>
+              <button type="button" class="chip-btn" data-rpakind="font" data-i18n="filter_fnt">字体</button>
+              <button type="button" class="chip-btn" data-rpakind="script" data-i18n="filter_script">脚本</button>
+              <button type="button" class="chip-btn" data-rpakind="other" data-i18n="filter_other">其他</button>
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:8px">
+            <button type="button" class="btn ghost small" data-i18n="rpa_sel_all" onclick="rpaSelectVisible(true)">全选当前</button>
+            <button type="button" class="btn ghost small" data-i18n="rpa_sel_clear" onclick="rpaSelectVisible(false)">清除选择</button>
+            <input type="text" id="rpa_dest" data-i18n-ph="rpa_dest_ph" placeholder="解压目标文件夹（留空默认放封包旁）" style="min-width:210px">
+            <button type="button" class="btn ghost small" data-i18n="browse_dir" onclick="browseFor('rpa_dest','dir')">浏览文件夹</button>
+            <button type="button" class="btn ghost small" data-i18n="rpa_extract_sel" onclick="extractRpa(true)">解压选中</button>
+            <button type="button" class="btn primary small" data-i18n="rpa_extract_all" onclick="extractRpa(false)">全部解压</button>
+          </div>
+          <div class="note" id="rpacount"></div>
+          <div class="rpa-split">
+            <div class="rpa-table-wrap"><table id="rpatable"></table></div>
+            <div class="rpa-preview" id="rpapreview">
+              <div class="note" data-i18n="rpa_preview_hint">点击左侧任意文件即可免解压实时预览图片或文本内容。</div>
+            </div>
+          </div>
+        </div>
+        <div id="rpaactionres" style="margin-top:12px"></div>
+      </div>
+
+      <div class="card">
+        <h2><span class="stepnum">2</span><span data-i18n="rpa_pack_title">文件夹打包为 .rpa（SHA-256 自动去重）</span></h2>
+        <div class="desc" data-i18n="rpa_pack_desc">选一个游戏资源目录，打包为官方兼容 RPA-3.0 封包；重复文件只存一份内容，自动省空间。</div>
+        <div class="row">
+          <input type="text" id="rpa_pack_src" data-i18n-ph="rpa_pack_src_ph" placeholder="例如：E:\MyGame\game">
+          <button type="button" class="btn ghost" data-i18n="browse_dir" onclick="browseFor('rpa_pack_src','dir')">浏览文件夹</button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <input type="text" id="rpa_pack_dest" data-i18n-ph="rpa_pack_dest_ph" placeholder="输出 .rpa 路径（留空默认生成在源目录旁）">
+          <label class="opt" style="flex:0 0 auto;padding:8px 12px"><input type="checkbox" id="rpa_pack_dedup" checked><span data-i18n="rpa_pack_dedup">启用 SHA-256 重复内容去重</span></label>
+          <button type="button" class="btn primary" id="rpapackbtn" data-i18n="rpa_pack_btn" onclick="packRpa()">打包为 .rpa</button>
+        </div>
+        <div id="rpapackres" style="margin-top:12px"></div>
+      </div>
+    </div>
+
     <!-- ========== 视图：设置 ========== -->
     <div id="view-settings" class="hidden">
       <div class="card">
@@ -349,7 +472,8 @@
       </div>
       <div class="card">
         <h2 data-i18n="set_env">环境状态</h2>
-        <div class="stats" style="grid-template-columns:repeat(3,1fr)" id="envstats"></div>
+        <div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))" id="envstats"></div>
+        <div id="envinstall" style="margin-top:10px"></div>
         <div id="updbox"></div>
       </div>
       <div class="card" id="historycard">
@@ -384,6 +508,40 @@
       <button type="button" class="btn ghost" id="modalcancel" data-modal-cancel>取消</button>
       <button type="button" class="btn danger" id="modalconfirm">确认</button>
     </div>
+  </div>
+</div>
+
+<!-- 实景图片画质对比弹窗 -->
+<div id="previewmodal" class="modal hidden" aria-hidden="true">
+  <div class="modal-backdrop" onclick="closePreviewModal()"></div>
+  <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="prevtitle">
+    <div class="modal-head">
+      <h3 id="prevtitle" data-i18n="prev_title">画质试压对比</h3>
+      <button type="button" class="btn ghost small" id="prevclose" data-i18n="btn_cancel" onclick="closePreviewModal()">关闭</button>
+    </div>
+    <div class="cmp-stage" id="cmpstage">
+      <img id="prevafterimg" alt="After">
+      <img id="prevbeforeimg" class="cmp-before" alt="Before">
+      <div class="cmp-divider"></div>
+      <span class="cmp-badge left" data-i18n="prev_before">原图</span>
+      <span class="cmp-badge right" data-i18n="prev_after">压缩后</span>
+    </div>
+    <input type="range" id="prevslider" class="cmp-slider" min="0" max="100" value="50" data-i18n-ph="prev_slider_aria">
+    <div class="cmp-controls">
+      <label class="cmp-ctrl"><span><span data-i18n="prev_q">画质（60–95）</span>：<b id="prevqval">85</b></span>
+        <input type="range" id="prev_q" min="60" max="95" value="85">
+      </label>
+      <label class="cmp-ctrl"><span data-i18n="prev_dim">长边上限</span>
+        <select id="prev_dim">
+          <option value="0" data-i18n="prev_dim_none">不缩放（原尺寸）</option>
+          <option value="1920">1920 px</option>
+          <option value="1280">1280 px</option>
+        </select>
+      </label>
+      <label class="opt" style="padding:8px 10px"><input type="checkbox" id="prev_webp" checked><span data-i18n="prev_webp">转为 WebP</span></label>
+      <label class="opt" style="padding:8px 10px"><input type="checkbox" id="prev_quant"><span data-i18n="prev_quant">PNG 量化</span></label>
+    </div>
+    <div class="cmp-meta" id="prevmeta"></div>
   </div>
 </div>
 

@@ -30,26 +30,67 @@ REMAP_SCRIPT_NAME = "rtools_remap.rpy"
 _MIN_REMAP_VERSION = (8, 0, 0)
 
 _TEMPLATE = '''# 由 RenPySlim 自动生成：运行时文件重映射（实验性功能）。
-# 转换后的图片依赖此映射。完整回滚请使用原始成品或备份。请勿手动编辑。
+# 转换后的图片/音频依赖此映射。完整回滚请使用原始成品或备份。请勿手动编辑。
 init -999 python:
+    import os as _rtools_os, threading as _rtools_thr
+    _renpyslim_local = _rtools_thr.local()
     _renpyslim_remap = {mapping}
 
-    def _renpyslim_remap_open(name):
-        _key = name.replace("\\\\", "/").lower()
-        _new = _renpyslim_remap.get(_key)
-        if _new is None:
+    def _renpyslim_resolve(name):
+        if not name or _rtools_os.environ.get("RENPYSLIM_DISABLE_REMAP") == "1":
             return None
-        return renpy.loader.load_core(_new)
-
-    def _renpyslim_remap_loadable(name):
         _key = name.replace("\\\\", "/").lower()
-        _new = _renpyslim_remap.get(_key)
-        if _new is None:
-            return None
-        return renpy.loader.loadable_core(_new)
+        return _renpyslim_remap.get(_key)
 
-    config.file_open_callback = _renpyslim_remap_open
-    config.loadable_callback = _renpyslim_remap_loadable
+    def _renpyslim_wrap_callbacks():
+        prev_open = getattr(config, "file_open_callback", None)
+        prev_load = getattr(config, "loadable_callback", None)
+        if getattr(prev_open, "_renpyslim_v2", False):
+            return
+
+        def _renpyslim_remap_open(name):
+            if getattr(_renpyslim_local, "busy", False):
+                return prev_open(name) if prev_open else None
+            _new = _renpyslim_resolve(name)
+            if _new:
+                _renpyslim_local.busy = True
+                try:
+                    _loader = getattr(renpy.loader, "load_core", None) or renpy.loader.load
+                    return _loader(_new)
+                except Exception:
+                    pass
+                finally:
+                    _renpyslim_local.busy = False
+            return prev_open(name) if prev_open else None
+
+        def _renpyslim_remap_loadable(name):
+            if getattr(_renpyslim_local, "busy", False):
+                return prev_load(name) if prev_load else None
+            _new = _renpyslim_resolve(name)
+            if _new:
+                _renpyslim_local.busy = True
+                try:
+                    _check = getattr(renpy.loader, "loadable_core", None) or renpy.loader.loadable
+                    return _check(_new)
+                except Exception:
+                    pass
+                finally:
+                    _renpyslim_local.busy = False
+            return prev_load(name) if prev_load else None
+
+        _renpyslim_remap_open._renpyslim_v2 = True
+        config.file_open_callback = _renpyslim_remap_open
+        config.loadable_callback = _renpyslim_remap_loadable
+
+    _renpyslim_wrap_callbacks()
+    try:
+        renpy.game.post_init.append(_renpyslim_wrap_callbacks)
+    except Exception:
+        pass
+    try:
+        config.start_callbacks.append(_renpyslim_wrap_callbacks)
+    except Exception:
+        pass
 '''
 
 

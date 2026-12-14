@@ -248,3 +248,26 @@ def find_keytool() -> Optional[str]:
     return (find_exe(("keytool",), app_path_entries=("keytool.exe",))
             or _java_home_exe("keytool")
             or _scan_jdk_bases("keytool"))
+
+
+def find_oxipng() -> Optional[str]:
+    """找可选的无损 PNG 极限压缩器 oxipng（没装不影响主流程）。"""
+    bundled = _bundled_bin_dirs()
+    cargo_bin = Path.home() / ".cargo" / "bin"
+    scoop_shims = Path.home() / "scoop" / "shims"
+    return find_exe(
+        ("oxipng",),
+        windows_dirs=bundled + _winget_links() + [cargo_bin, scoop_shims],
+        unix_dirs=bundled + [cargo_bin, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+    )
+
+
+def find_pngquant() -> Optional[str]:
+    """找可选的感知量化 PNG 压缩器 pngquant（没装时自动回退 Pillow）。"""
+    bundled = _bundled_bin_dirs()
+    scoop_shims = Path.home() / "scoop" / "shims"
+    return find_exe(
+        ("pngquant",),
+        windows_dirs=bundled + _winget_links() + [scoop_shims],
+        unix_dirs=bundled + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"],
+    )

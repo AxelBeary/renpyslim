@@ -76,6 +76,55 @@ def probe_video_codec(path: str) -> Optional[str]:
         return None
 
 
+def probe_audio_stream(path: str) -> Optional[dict]:
+    """用 ffprobe 探测视频内首条音轨的编码与码率，失败或无音轨返回 None。"""
+    from .scanner import find_ffprobe
+    ffprobe = find_ffprobe()
+    if not ffprobe:
+        return None
+    try:
+        proc = run_quiet(
+            [ffprobe, "-v", "quiet", "-print_format", "json",
+             "-select_streams", "a:0",
+             "-show_entries", "stream=codec_name,bit_rate", path],
+            capture_output=True, timeout=30)
+        data = json.loads(proc.stdout.decode("utf-8", "replace"))
+        streams = data.get("streams") or []
+        if not streams:
+            return None
+        st = streams[0]
+        br_raw = st.get("bit_rate")
+        try:
+            br = int(br_raw) if br_raw is not None else None
+        except (TypeError, ValueError):
+            br = None
+        return {"codec_name": st.get("codec_name"), "bit_rate": br}
+    except Exception:
+        return None
+
+
+def _video_audio_args(ext: str, path: str) -> list[str]:
+    """按容器与音轨状况决定是否压缩视频内的高码率/无损音轨。"""
+    if ext == ".mp4":
+        return ["-c:a", "copy"]
+    info = probe_audio_stream(path)
+    if not info:
+        return ["-c:a", "copy"]
+    acodec = (info.get("codec_name") or "").lower()
+    br = info.get("bit_rate") or 0
+    heavy = acodec.startswith("pcm_") or acodec in ("flac", "alac") or br > 192_000
+    if not heavy:
+        return ["-c:a", "copy"]
+    if ext in (".webm", ".mkv"):
+        if encoder_available("libopus"):
+            return ["-c:a", "libopus", "-b:a", "128k"]
+        if encoder_available("libvorbis"):
+            return ["-c:a", "libvorbis", "-b:a", "128k"]
+    elif ext == ".ogv" and encoder_available("libvorbis"):
+        return ["-c:a", "libvorbis", "-b:a", "128k"]
+    return ["-c:a", "copy"]
+
+
 _encoder_cache: dict = {}
 
 
@@ -187,10 +236,11 @@ def compress_video(src: str, dst: str, preset: str = DEFAULT_PRESET,
     # 审核修复（高-3）：tmp 名带随机后缀防并行踩踏；old_size 挪进 try：
     # 源文件不存在/被占用等真错误归 failed，不再裸抛（第二波修复）
     tmp = dst_p.with_name(f"{dst_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp{ext}")
+    a_args = _video_audio_args(ext, str(src_p))
     try:
         old_size = src_p.stat().st_size
         cmd = [ffmpeg, "-y", "-v", "error", "-threads", str(_V_THREADS),
-               "-i", str(src_p), *v_codec, "-c:a", "copy", str(tmp)]
+               "-i", str(src_p), *v_codec, *a_args, str(tmp)]
         proc = run_quiet(cmd, capture_output=True, timeout=7200)
         if proc.returncode != 0 or not tmp.exists():
             tmp.unlink(missing_ok=True)

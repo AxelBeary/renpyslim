@@ -22,6 +22,17 @@ let FS_JOB = null, FS_IDX = 0, FS_RESULT = null, FS_GEN = 0;
 let HISTORY = null;            // null = 还没加载过；[] = 加载过且为空
 let MODAL = { resolve: null, lastFocus: null };
 let TOAST_TIMER = null;
+let ACTIVE_SCENE = null;
+let REPORT_KIND_FILTER = "all";
+let RPA_ARCHIVE = null;
+let RPA_KIND_FILTER = "all";
+let RPA_SELECTED = new Set();
+let RPA_ACTIVE_ENTRY = null;
+let PREV_CTX = null;
+let PREV_TIMER = null;
+let PREV_REQ_GEN = 0;
+let RUN_TIMER = null;
+let RUN_START_MS = 0;
 
 /* ===================== 会话令牌（只影响写操作） =====================
    宿主进程启动时生成令牌，通过 URL 的 ?t=... 交给浏览器（见 main.py）。
@@ -142,6 +153,8 @@ function applyLang() {
   applyThemeBtn();
   /* 动态内容跟随语言重渲染 */
   applyViewText();
+  renderSceneCards();
+  syncRemapPresetHint();
   renderEnv();
   renderRecent();
   /* 执行状态文案：已完成的任务切语言后同步重绘（防中文残留） */
@@ -150,6 +163,7 @@ function applyLang() {
   if (rs && ["完成", "Done"].includes(rsTxt)) rs.textContent = t("st_done");
   if (REPORT) renderReport(REPORT.report, REPORT.mode);
   if (APK_REPORT) renderApkReport();
+  if (RPA_ARCHIVE) renderRpaView();
   if (HISTORY) renderHistory();
   else if (VIEW === "settings") loadHistory();
   if (LAST_RESULT) renderResult(LAST_RESULT);
@@ -159,7 +173,7 @@ function applyLang() {
 /* ===================== 导航 ===================== */
 function applyViewText() {
   const key = { project: "title_project", dist: "title_dist", apk: "title_apk",
-                font: "title_font", settings: "title_settings" }[VIEW];
+                font: "title_font", rpa: "title_rpa", settings: "title_settings" }[VIEW];
   document.getElementById("viewtitle").textContent = t(key);
   const isP = MODE === "project";
   document.getElementById("s1title").textContent = isP ? t("s1_title_p") : t("s1_title_d");
@@ -178,6 +192,8 @@ function go(v) {
   document.getElementById("view-workflow").classList.toggle("hidden", !wf);
   document.getElementById("view-apk").classList.toggle("hidden", v !== "apk");
   document.getElementById("view-font").classList.toggle("hidden", v !== "font");
+  const rpaV = document.getElementById("view-rpa");
+  if (rpaV) rpaV.classList.toggle("hidden", v !== "rpa");
   document.getElementById("view-settings").classList.toggle("hidden", v !== "settings");
   if (wf && v !== prev) {           // project ↔ dist 切换：重置工作流
     MODE = v;
@@ -193,6 +209,10 @@ function go(v) {
   }
   applyViewText();
   if (v === "settings") loadHistory();   // 进入设置时刷新任务历史
+  if (wf) {
+    renderSceneCards();
+    syncRemapPresetHint();
+  }
 }
 /* ===================== 环境检测 / 更新提醒 ===================== */
 let ENV = null;
@@ -255,33 +275,105 @@ function renderEnv() {
   const st = (ok, name, detail) =>
     `<div class="stat"><b style="color:${ok ? "var(--ok-ink)" : "var(--warn-ink)"}">` +
     `${ok ? "✓" : "✗"}</b><span>${esc(name)}${detail ? " · " + esc(detail) : ""}</span></div>`;
+  const optStat = (ok, name) =>
+    `<div class="stat"><b style="color:${ok ? "var(--ok-ink)" : "var(--muted)"}">` +
+    `${ok ? "✓" : "○"}</b><span>${esc(name)} · ${esc(t(ok ? "env_opt_accel" : "env_opt_miss"))}</span></div>`;
   document.getElementById("envstats").innerHTML =
     st(!!e.sdk_version, "Ren'Py SDK", e.sdk_version || t("env_sdk_miss")) +
     st(!!e.ffmpeg, "FFmpeg", e.ffmpeg ? t("env_ready") : t("env_ff_miss")) +
-    st(!!e.java, "Java", e.java ? t("env_ready") : t("env_java_miss"));
+    st(!!e.java, "Java", e.java ? t("env_ready") : t("env_java_miss")) +
+    st(!!e.sevenzip, "7-Zip", e.sevenzip ? t("env_ready") : t("env_7z_miss")) +
+    optStat(!!e.oxipng, "oxipng") +
+    optStat(!!e.pngquant, "pngquant");
+  const inst = document.getElementById("envinstall");
+  if (inst) {
+    const tips = [];
+    if (!e.ffmpeg) {
+      tips.push(`<div class="box warn">${esc(t("install_ffmpeg_hint"))}` +
+        `<code>winget install Gyan.FFmpeg</code> ` +
+        `<button type="button" class="btn ghost small" data-copy="winget install Gyan.FFmpeg">${esc(t("copy_cmd"))}</button></div>`);
+    }
+    if (!e.sevenzip) {
+      tips.push(`<div class="box warn">${esc(t("install_7z_hint"))}` +
+        `<code>winget install 7zip.7zip</code> ` +
+        `<button type="button" class="btn ghost small" data-copy="winget install 7zip.7zip">${esc(t("copy_cmd"))}</button></div>`);
+    }
+    inst.innerHTML = tips.join("");
+  }
 }
 
 /* ===================== 浏览选择框 / 最近路径 ===================== */
 function isArchiveName(s) { return /\.(zip|7z|rar|tar|tar\.bz2|tbz2|tar\.gz|tgz|tar\.xz)$/i.test(s.trim()); }
 function isApkName(s) { return /\.apk$/i.test(s.trim()); }
+function isRpaName(s) { return /\.rpa$/i.test(s.trim()); }
 
 /* 按文件类型把路径送进正确的入口（小白不用自己猜该用哪个页面） */
 function routePath(p) {
   if (isApkName(p)) { go("apk"); document.getElementById("apk_path").value = p; return true; }
+  if (isRpaName(p)) {
+    go("rpa");
+    const rEl = document.getElementById("rpa_path");
+    if (rEl) { rEl.value = p; inspectRpa(); }
+    return true;
+  }
   return false;
+}
+
+async function probeAndRoute(p) {
+  const clean = (p || "").trim();
+  if (!clean) return;
+  try {
+    const probe = await api("/api/probe", { path: clean });
+    const note = document.getElementById("probenote");
+    if (!probe || !probe.ok) {
+      if (note) note.classList.add("hidden");
+      return;
+    }
+    const PROBE_KEYS = {
+      project: "probe_dir",
+      dist: "probe_dist",
+      apk: "probe_apk",
+      rpa: "probe_rpa",
+      archive: "probe_archive",
+      file: "probe_file",
+    };
+    if (note) {
+      note.textContent = tf(PROBE_KEYS[probe.kind] || "probe_dir", { name: probe.name || "" });
+      note.classList.remove("hidden");
+    }
+    if (probe.kind === "apk") {
+      go("apk");
+      document.getElementById("apk_path").value = clean;
+      return;
+    }
+    if (probe.kind === "rpa") {
+      go("rpa");
+      const rEl = document.getElementById("rpa_path");
+      if (rEl) { rEl.value = clean; inspectRpa(); }
+      return;
+    }
+    const targetMode = probe.kind === "project" ? "project"
+      : (probe.kind === "dist" || probe.kind === "archive") ? "dist" : null;
+    if (targetMode && (VIEW === "project" || VIEW === "dist") && MODE !== targetMode) {
+      go(targetMode);
+      document.getElementById("path").value = clean;
+      toast(tf("probe_switched", { mode: t(targetMode === "project" ? "nav_project" : "nav_dist") }));
+    }
+  } catch (_) {}
 }
 
 async function browse(kind) {
   const d = await api("/api/browse?kind=" + kind);
-  if (!d.ok) { alert(d.error || t("browse_fail")); return; }
+  if (!d.ok) { toast(d.error || t("browse_fail")); return; }
   if (!d.path) return;                 // 用户取消了选择
   if (routePath(d.path)) return;
   document.getElementById("path").value = d.path;
   if (isArchiveName(d.path) && MODE !== "dist") go("dist");
+  await probeAndRoute(d.path);
 }
 async function browseFor(inputId, kind, append = false) {
   const d = await api("/api/browse?kind=" + kind);
-  if (!d || !d.ok) { alert((d && d.error) || t("browse_fail")); return; }
+  if (!d || !d.ok) { toast((d && d.error) || t("browse_fail")); return; }
   if (!d.path) return;
   const el = document.getElementById(inputId);
   const shouldAppend = append || inputId === "fs_src";
@@ -310,6 +402,7 @@ function useRecent(el) {
   if (routePath(p)) return;
   document.getElementById("path").value = p;
   if (isArchiveName(p) && MODE !== "dist") go("dist");
+  probeAndRoute(p);
 }
 
 /* ===================== 分析流程 ===================== */
@@ -317,7 +410,7 @@ async function analyze() {
   /* 审核修复（中-26）：防连击——上一次分析还在跑时不起第二个 */
   if (ANALYZE_BUSY) return;
   const path = document.getElementById("path").value.trim();
-  if (!path) { alert(t("fill_path")); return; }
+  if (!path) { toast(t("fill_path")); return; }
   document.getElementById("analyzewarn").innerHTML =
     `<div class="box ok"><div id="analystate">${t("analyzing")}</div>` +
     `<div class="logbox" id="anlog" style="margin-top:8px;max-height:110px"></div></div>`;
@@ -433,6 +526,65 @@ function warnBox(list) {
 
 /* 报告渲染：工程报告与 APK 预分析共用；targets 可换目标 DOM，
    statsHtml 可替换统计卡（APK 用体积/可优化数/两档预估）。 */
+function joinLocalPath(base, rel) {
+  const sep = String(base || "").includes("\\") ? "\\" : "/";
+  const b = String(base || "").replace(/[\\/]+$/, "");
+  const r = String(rel || "").replace(/^[\\/]+/, "").replace(/[\\/]+/g, sep);
+  return b ? b + sep + r : r;
+}
+
+function renderReportInsights(r, mode) {
+  const box = document.getElementById("reportinsights");
+  if (!box) return;
+  const entries = r.entries || [];
+  if (!entries.length && !(r.case_mismatches && r.case_mismatches.length)) {
+    box.innerHTML = "";
+    return;
+  }
+  const byKind = { image: 0, audio: 0, video: 0, font: 0, other: 0 };
+  for (const e of entries) {
+    const k = e.asset && e.asset.kind;
+    const sz = Math.max(0, Number((e.asset && e.asset.size) || 0));
+    byKind[k in byKind ? k : "other"] += sz;
+  }
+  const total = Object.values(byKind).reduce((a, b) => a + b, 0);
+  const segDefs = [
+    ["image", "bar-seg-img", t("kinds").image],
+    ["audio", "bar-seg-aud", t("kinds").audio],
+    ["video", "bar-seg-vid", t("kinds").video],
+    ["font", "bar-seg-fnt", t("kinds").font],
+    ["other", "bar-seg-oth", t("filter_other")],
+  ].map(([k, cls, label]) => ({ cls, label, val: byKind[k] })).filter(x => x.val > 0);
+  let compHtml = `<div class="insight-card"><div class="insight-title">${esc(t("insight_comp"))}</div>`;
+  if (total > 0) {
+    compHtml += `<div class="bar-stack">` +
+      segDefs.map(s => `<span class="${s.cls}" style="width:${(s.val / total * 100).toFixed(1)}%" title="${esc(s.label)}: ${esc(fmtSize(s.val))}"></span>`).join("") +
+      `</div><div class="bar-legend">` +
+      segDefs.map(s => `<span class="bar-legend-item"><i class="bar-dot ${s.cls}"></i>${esc(s.label)} ${esc(fmtSize(s.val))}</span>`).join("") +
+      `</div>`;
+  }
+  compHtml += `</div>`;
+
+  const hogs = entries.slice().sort((a, b) => ((b.asset && b.asset.size) || 0) - ((a.asset && a.asset.size) || 0)).slice(0, 6);
+  const maxHog = Math.max(1, ...hogs.map(e => (e.asset && e.asset.size) || 0));
+  const hogsHtml = `<div class="insight-card"><div class="insight-title">${esc(t("insight_hogs"))}</div><div class="hog-list">` +
+    hogs.map(e => {
+      const a = e.asset || {};
+      const w = Math.max(3, Math.round(((a.size || 0) / maxHog) * 100));
+      return `<div class="hog-row"><span class="hog-name" title="${esc(a.rel)}">${esc(a.rel)}</span>` +
+        `<span><b>${fmtSize(a.size)}</b></span><div class="hog-bar"><i style="width:${w}%"></i></div></div>`;
+    }).join("") + `</div></div>`;
+
+  let caseHtml = "";
+  if (r.case_mismatches && r.case_mismatches.length) {
+    const samples = r.case_mismatches.slice(0, 5)
+      .map(m => `<code>${esc(m.ref)}</code> ≠ <code>${esc(m.actual)}</code>`).join("<br>");
+    caseHtml = `<div class="box warn" style="margin-bottom:10px"><b>${esc(tf("insight_case_title", { n: r.case_mismatches.length }))}</b><br>` +
+      `${esc(t("insight_case_desc"))}<br>${samples}</div>`;
+  }
+  box.innerHTML = caseHtml + `<div class="insights-grid">${compHtml}${hogsHtml}</div>`;
+}
+
 function renderReport(r, mode, targets) {
   const tg = Object.assign({
     card: "reportcard", stats: "reportstats", table: "reporttable",
@@ -440,20 +592,44 @@ function renderReport(r, mode, targets) {
   }, targets || {});
   document.getElementById(tg.card).classList.remove("hidden");
   document.getElementById(tg.stats).innerHTML = tg.statsHtml || defaultReportStats(r);
+  if (tg.card === "reportcard") renderReportInsights(r, mode);
+
+  const baseSlice = r.entries.slice(0, 300);
+  const isMainReport = tg.card === "reportcard";
+  const q = isMainReport ? ((document.getElementById("reportsearch") || {}).value || "").trim().toLowerCase() : "";
+  const kf = isMainReport ? REPORT_KIND_FILTER : "all";
+  const rows = (q || kf !== "all")
+    ? (r.entries || []).filter(e => {
+        const a = e.asset || {};
+        if (kf !== "all" && String(a.kind) !== kf) return false;
+        if (q && !String(a.rel || "").toLowerCase().includes(q)) return false;
+        return true;
+      }).slice(0, 300)
+    : baseSlice;
+  const canPreview = isMainReport && r.root && !isArchiveName(r.root);
 
   let html = `<tr><th>${t("th_pri")}</th><th>${t("th_kind")}</th><th>${t("th_file")}</th>` +
     `<th>${t("th_size")}</th><th>${t("th_issue")}</th></tr>`;
-  for (const e of r.entries.slice(0, 300)) {
+  for (const e of rows) {
     const a = e.asset;
     const issues = e.issues.map(i => tf("issue_tpl", { m: esc(i.message), s: esc(i.suggestion) })).join("<br>");
     /* 安全（XSS）：priority / kind 目前是后端枚举，但仍按不可信数据处理——
        进 HTML 之前一律 esc()，不假设下游永远只给那三种/四种值。 */
     const pri = String(e.priority);
     const kind = String(a.kind);
+    let prevBtn = "";
+    if (canPreview && kind === "image" && /\.(png|jpe?g|webp)$/i.test(a.rel || "")) {
+      const fPath = a.in_rpa && a.rpa_name
+        ? joinLocalPath(r.root, "game/" + a.rpa_name)
+        : joinLocalPath(r.root, a.rel);
+      const rpaAttr = a.in_rpa ? ` data-preview-rpa="${esc(a.rel)}"` : "";
+      prevBtn = ` <button type="button" class="btn ghost small" style="padding:2px 8px;font-size:11.5px;margin-top:4px" ` +
+        `data-preview-path="${esc(fPath)}"${rpaAttr}>${esc(t("btn_preview"))}</button>`;
+    }
     html += `<tr><td class="pri-${esc(pri)}">${esc(t("pri")[pri] || pri)}</td>` +
       `<td><span class="badge">${esc(t("kinds")[kind] || kind)}` +
       `${a.in_rpa ? t("kind_rpa") : ""}</span></td>` +
-      `<td style="word-break:break-all">${esc(a.rel)}</td><td>${fmtSize(a.size)}</td>` +
+      `<td style="word-break:break-all">${esc(a.rel)}${prevBtn}</td><td>${fmtSize(a.size)}</td>` +
       `<td>${issues || "—"}</td></tr>`;
   }
   document.getElementById(tg.table).innerHTML = html;
@@ -623,6 +799,79 @@ function downloadCharlist() {
   a.click();
   URL.revokeObjectURL(a.href);
 }
+/* ===================== 场景一键预设与联动 ===================== */
+const SCENE_DEFS = {
+  dist: [
+    { id: "safe", title: "scene_safe_t", desc: "scene_safe_d",
+      cfg: { preset: "conservative", max_dim: 0, remap: false, videos: false, opus: false, mono: false, quant: false } },
+    { id: "pc_slim", title: "scene_pc_t", desc: "scene_pc_d", rec: true,
+      cfg: { preset: "balanced", max_dim: 1920, remap: true, videos: false, opus: false, mono: false, quant: false } },
+    { id: "extreme", title: "scene_ext_t", desc: "scene_ext_d",
+      cfg: { preset: "aggressive", max_dim: 1280, remap: true, videos: true, opus: true, mono: true, quant: false } },
+  ],
+  project: [
+    { id: "steam", title: "scene_steam_t", desc: "scene_steam_d",
+      cfg: { preset: "conservative", max_dim: 0, videos: false, opus: false, mono: false, rpa: true, strat: "by-type" } },
+    { id: "itch", title: "scene_itch_t", desc: "scene_itch_d", rec: true,
+      cfg: { preset: "balanced", max_dim: 1920, videos: false, opus: false, mono: false, rpa: true, strat: "single" } },
+    { id: "mobile", title: "scene_mob_t", desc: "scene_mob_d",
+      cfg: { preset: "aggressive", max_dim: 1280, videos: true, opus: true, mono: true, rpa: false, strat: "none" } },
+  ],
+};
+
+function renderSceneCards() {
+  const box = document.getElementById("scenecards");
+  if (!box) return;
+  const items = SCENE_DEFS[MODE] || SCENE_DEFS.dist;
+  box.innerHTML = items.map(s => {
+    const on = ACTIVE_SCENE === s.id ? " on" : "";
+    const tag = s.rec ? `<span class="scene-tag">${esc(t("scene_rec"))}</span>` : "";
+    return `<button type="button" class="scene-card${on}" data-scene="${esc(s.id)}">` +
+      `<div class="scene-head"><b>${esc(t(s.title))}</b>${tag}</div>` +
+      `<small>${esc(t(s.desc))}</small></button>`;
+  }).join("");
+}
+
+function applyScene(id) {
+  const items = SCENE_DEFS[MODE] || [];
+  const item = items.find(x => x.id === id);
+  if (!item) return;
+  ACTIVE_SCENE = id;
+  const c = item.cfg;
+  document.getElementById("preset").value = c.preset;
+  document.getElementById("opt_max_dim").value = c.max_dim || 0;
+  document.getElementById("opt_videos").checked = !!c.videos;
+  document.getElementById("opt_videos").dispatchEvent(new Event("change"));
+  document.getElementById("opt_opus").checked = !!c.opus;
+  document.getElementById("opt_mono").checked = !!c.mono;
+  if (MODE === "dist") {
+    document.getElementById("opt_remap").checked = !!c.remap;
+    document.getElementById("opt_quant").checked = !!c.quant;
+  } else {
+    document.getElementById("rpa_pack").checked = !!c.rpa;
+    const strat = document.getElementById("archive_strategy");
+    if (strat && c.strat && c.strat !== "none") strat.value = c.strat;
+    syncRpaStrategyWrap();
+  }
+  syncRemapPresetHint();
+  renderSceneCards();
+}
+
+function switchPresetBalanced() {
+  document.getElementById("preset").value = "balanced";
+  ACTIVE_SCENE = null;
+  syncRemapPresetHint();
+  renderSceneCards();
+}
+
+function syncRemapPresetHint() {
+  const box = document.getElementById("remapwarn");
+  if (!box) return;
+  const presetVal = (document.getElementById("preset") || {}).value;
+  const remapOn = !!(document.getElementById("opt_remap") || {}).checked;
+  box.classList.toggle("hidden", !(MODE === "dist" && remapOn && presetVal === "conservative"));
+}
+
 /* ===================== 选项收集 ===================== */
 function collectOptions() {
   return {
@@ -637,6 +886,8 @@ function collectOptions() {
     png_quant: document.getElementById("opt_quant").checked,
     do_videos: document.getElementById("opt_videos").checked,
     max_image_dim: Number((document.getElementById("opt_max_dim") || {}).value || 0),
+    audio_codec: (document.getElementById("opt_opus") || {}).checked ? "opus" : "vorbis",
+    audio_channels: (document.getElementById("opt_mono") || {}).checked ? 1 : 0,
     experimental_av1: document.getElementById("opt_av1").checked,
     experimental_remap: document.getElementById("opt_remap").checked,
     experimental_decompile: document.getElementById("opt_decompile").checked,
@@ -652,6 +903,8 @@ function collectOptions() {
 }
 document.getElementById("in_place").addEventListener("change", e =>
   document.getElementById("inplacewarn").classList.toggle("hidden", !e.target.checked));
+document.getElementById("preset").addEventListener("change", () => { ACTIVE_SCENE = null; syncRemapPresetHint(); renderSceneCards(); });
+document.getElementById("opt_remap").addEventListener("change", () => { ACTIVE_SCENE = null; syncRemapPresetHint(); renderSceneCards(); });
 
 /* ===================== 执行流程 ===================== */
 function scrollToRunCard() {
@@ -660,7 +913,7 @@ function scrollToRunCard() {
 }
 async function runJob() {
   const path = document.getElementById("path").value.trim();
-  if (!path) { alert(t("fill_path")); return; }
+  if (!path) { toast(t("fill_path")); return; }
   const opts = collectOptions();
   const onlyOpt = MODE === "project" && document.getElementById("opt_only").checked;
 
@@ -702,6 +955,8 @@ async function runJob() {
   document.getElementById("resultarea").innerHTML = "";
   document.getElementById("runstatus").textContent = t("st_preparing");
   resetProgress();
+  startRunTimer();
+  updateRunStepper("copy");
   document.getElementById("runbtn").disabled = true;
   LAST_RESULT = null;
   LOGIDX = 0;
@@ -715,7 +970,8 @@ async function runJob() {
       d = await api("/api/optimize", { path, mode: "project", options: opts });
     } else {
       d = await api("/api/full", { path, platforms, options: opts,
-        archive_rpa: document.getElementById("rpa_pack").checked });
+        archive_rpa: document.getElementById("rpa_pack").checked,
+        archive_strategy: (document.getElementById("archive_strategy") || {}).value || "single" });
     }
   } else {
     d = await api("/api/optimize", { path, mode: "dist", options: opts, password: pwd });
@@ -734,6 +990,45 @@ async function runJob() {
   const cb = document.getElementById("cancelbtn");
   cb.style.display = ""; cb.disabled = false;
   pollJob(gen);
+}
+
+function startRunTimer() {
+  stopRunTimer();
+  RUN_START_MS = Date.now();
+  const el = document.getElementById("runelapsed");
+  const st = document.getElementById("runstepper");
+  if (st) st.classList.remove("hidden");
+  if (!el) return;
+  el.classList.remove("hidden");
+  const fmtClock = () => {
+    const sec = Math.max(0, Math.floor((Date.now() - RUN_START_MS) / 1000));
+    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+    const ss = String(sec % 60).padStart(2, "0");
+    el.textContent = `${mm}:${ss}`;
+  };
+  fmtClock();
+  RUN_TIMER = setInterval(fmtClock, 1000);
+}
+function stopRunTimer() {
+  if (RUN_TIMER) { clearInterval(RUN_TIMER); RUN_TIMER = null; }
+}
+function stageStepIdx(stage) {
+  if (stage === "done") return 4;
+  if (stage === "rpa" || stage === "repack" || stage === "verify" || stage === "package") return 3;
+  if (stage === "optimize" || stage === "rewrite" || stage === "junk" || stage === "clean"
+      || stage === "quarantine" || stage === "font" || stage === "apk") return 2;
+  if (stage === "scan" || stage === "analyze" || stage === "decompile") return 1;
+  return 0;
+}
+function updateRunStepper(stage) {
+  const st = document.getElementById("runstepper");
+  if (!st) return;
+  const idx = stageStepIdx(stage);
+  st.querySelectorAll(".step-node").forEach(node => {
+    const n = Number(node.getAttribute("data-step") || 0);
+    node.classList.toggle("done", n < idx || (idx === 4 && n === 4));
+    node.classList.toggle("active", n === idx && idx < 4);
+  });
 }
 
 /* 进度条：日志里出现 i/total 就按真实百分比走，否则滑动动画 */
@@ -764,6 +1059,7 @@ async function pollJob(gen) {
     /* 审核修复（中-29）：任务被清理/断连时恢复按钮并给出状态，
        不再永久卡在“执行中”（高-2 的前端放大器） */
     JOB_RUNNING = false;
+    stopRunTimer();
     clearSavedJob();
     loadHistory();
     document.getElementById("cancelbtn").style.display = "none";
@@ -781,6 +1077,7 @@ async function pollJob(gen) {
     log.textContent += `[${t("stages")[l.stage] || l.stage}] ${trLog(l)}\n`;
     LOGIDX++;
     tickProgress(l.message);
+    updateRunStepper(l.stage);
   }
   log.scrollTop = log.scrollHeight;
   if (d.status === "running") {
@@ -799,6 +1096,7 @@ async function pollJob(gen) {
     return;
   }
   JOB_RUNNING = false;
+  stopRunTimer();
   clearSavedJob();
   loadHistory();                       // 任务结束：刷新设置页的历史卡
   document.getElementById("cancelbtn").style.display = "none";
@@ -819,6 +1117,7 @@ async function pollJob(gen) {
       `<div class="box err">${esc(d.error)}<br>${t("err_next")}</div>`;
     return;
   }
+  updateRunStepper("done");
   document.getElementById("runstatus").textContent = t("st_done");
   setProgress(100);
   LAST_RESULT = d.result;
@@ -891,6 +1190,42 @@ async function tryResumeJob() {
    安全约定（XSS）：拼进 innerHTML 的字符串里，动态值一律先过 esc()；
    结构性标签只用代码里的字面量。纯文本提示优先用 textContent / DOM API
    构造（见 loadEnv 的更新提醒），不把远端/用户数据拼进 HTML。 */
+function renderSavingsOverview(res) {
+  if (!res) return "";
+  const before = Number(res.total_before_bytes || 0);
+  const saved = Number(res.saved_bytes || 0);
+  const byKind = res.saved_by_kind || {};
+  let html = "";
+  if (before > 0 && saved > 0) {
+    const after = Math.max(0, before - saved);
+    const pct = Math.min(100, (saved / before) * 100).toFixed(1);
+    html += `<div class="size-compare"><div class="size-compare-txt">` +
+      `${esc(tf("r_compare", { before: fmtSize(before), after: fmtSize(after), pct }))}` +
+      `</div>`;
+  } else if (Object.values(byKind).some(v => v > 0)) {
+    html += `<div class="size-compare">`;
+  } else {
+    return "";
+  }
+  const segs = [
+    ["image", "bar-seg-img", t("kinds").image],
+    ["audio", "bar-seg-aud", t("kinds").audio],
+    ["video", "bar-seg-vid", t("kinds").video],
+    ["font", "bar-seg-fnt", t("kinds").font],
+    ["other", "bar-seg-oth", t("r_kind_other")],
+  ].map(([k, cls, label]) => ({ k, cls, label, val: Math.max(0, Number(byKind[k] || 0)) }))
+   .filter(s => s.val > 0);
+  const segTotal = segs.reduce((acc, s) => acc + s.val, 0);
+  if (segTotal > 0) {
+    html += `<div class="bar-stack">` +
+      segs.map(s => `<span class="${s.cls}" style="width:${(s.val / segTotal * 100).toFixed(1)}%" title="${esc(s.label)}: ${esc(fmtSize(s.val))}"></span>`).join("") +
+      `</div><div class="bar-legend">` +
+      segs.map(s => `<span class="bar-legend-item"><i class="bar-dot ${s.cls}"></i>${esc(s.label)} ${esc(fmtSize(s.val))}</span>`).join("") +
+      `</div>`;
+  }
+  return html + `</div>`;
+}
+
 function optimizeActions(o) {
   const acts = [];
   if (!o) return "";
@@ -900,6 +1235,7 @@ function optimizeActions(o) {
   }
   if (o.changelog) acts.push({ kind: "file", path: o.changelog, label: t("locate_changelog") });
   if (o.report) acts.push({ kind: "file", path: o.report, label: t("locate_report") });
+  if (o.html_report) acts.push({ kind: "file", path: o.html_report, label: t("locate_html_report") });
   return pathActionButtons(acts);
 }
 
@@ -909,6 +1245,7 @@ function renderOptimizeBody(o, only) {
     `<div class="stat big"><b>${fmtSize(o.saved_bytes)}</b><span>${esc(label)}</span></div>` +
     `<div class="stat"><b style="font-size:13px">${esc(o.working_dir)}</b><span>${t("r_workdir")}</span></div>` +
     `<div class="stat"><b style="font-size:13px">${esc(String(o.changelog))}</b><span>${t("r_changelog")}</span></div></div>`;
+  html += renderSavingsOverview(o);
   if (o.validation && o.validation.ran) {
     html += o.validation.ok
       ? `<div class="box ok">${t("r_lint_ok")}</div>`
@@ -959,6 +1296,7 @@ function renderResult(res) {
       `<div class="stat"><b>${res.changes}</b><span>${t("r_apk_changes")}</span></div>` +
       `<div class="stat"><b style="font-size:13px;color:${res.signed ? "var(--ok-ink)" : "var(--warn-ink)"}">` +
       `${res.signed ? t("r_apk_signed_yes") : t("r_apk_signed_no")}</b><span>${t("r_apk_signed")}</span></div></div>`;
+    html += renderSavingsOverview(res);
     html += `<div class="box ok">${t("r_apk_out")}：${esc(res.output)}` +
       (res.keystore
         ? `<br>${t("r_apk_ks")}：${esc(res.keystore.keystore)}` +
@@ -995,6 +1333,15 @@ function renderResult(res) {
         ? `<div class="stat"><b style="font-size:13px">${esc(res.archive_output)}</b><span>${t("r_deliver")}</span></div>`
         : `<div class="stat"><b style="font-size:13px">${esc(String(res.changelog))}</b><span>${t("r_changelog")}</span></div>`)
       + `</div>`;
+    html += renderSavingsOverview(res);
+    if (res.validation && res.validation.ran) {
+      html += res.validation.ok
+        ? `<div class="box ok">${t("r_lint_ok")}</div>`
+        : `<div class="box warn">${t("r_lint_head")}${esc(res.validation.summary)}` +
+          (res.validation.suspects && res.validation.suspects.length
+            ? "<br>" + res.validation.suspects.slice(0, 5).map(s => "· " + esc(s)).join("<br>") : "") +
+          `</div>`;
+    }
     if (res.has_rpy) html += `<div class="box ok">${t("r_has_rpy")}</div>`;
     html += warnBox(res.warnings);
     const acts = [];
@@ -1005,6 +1352,7 @@ function renderResult(res) {
     if (res.archive_output) acts.push({ kind: "file", path: res.archive_output, label: t("locate_deliver") });
     if (res.changelog) acts.push({ kind: "file", path: res.changelog, label: t("locate_changelog") });
     if (res.report) acts.push({ kind: "file", path: res.report, label: t("locate_report") });
+    if (res.html_report) acts.push({ kind: "file", path: res.html_report, label: t("locate_html_report") });
     html += pathActionButtons(acts);
   }
   const pkg = res.package || (res.built && res.destination ? res : null);
@@ -1041,7 +1389,7 @@ document.getElementById("opt_only").addEventListener("change", updatePlatWarn);
 async function runFontSlim() {
   const font = document.getElementById("fs_font").value.trim();
   const srcRaw = document.getElementById("fs_src").value.trim();
-  if (!font || !srcRaw) { alert(t("fill_font")); return; }
+  if (!font || !srcRaw) { toast(t("fill_font")); return; }
   const sources = srcRaw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
   document.getElementById("fsresult").innerHTML =
     `<div class="box ok">${t("font_running")}<div class="logbox" id="fslog" ` +
@@ -1147,6 +1495,8 @@ function prepareRunCard() {
   document.getElementById("resultarea").innerHTML = "";
   document.getElementById("runstatus").textContent = t("st_preparing");
   resetProgress();
+  startRunTimer();
+  updateRunStepper("apk");
   LAST_RESULT = null;
   LOGIDX = 0;
   scrollToRunCard();
@@ -1154,12 +1504,16 @@ function prepareRunCard() {
 
 async function runApkSlim() {
   const path = document.getElementById("apk_path").value.trim();
-  if (!path) { alert(t("fill_apk")); return; }
+  if (!path) { toast(t("fill_apk")); return; }
   const sig = sigMode();
   const body = {
     path,
     preset: document.getElementById("apk_preset").value,
     remap: document.getElementById("apk_remap").checked,
+    max_image_dim: Number((document.getElementById("apk_max_dim") || {}).value || 0),
+    do_videos: !!(document.getElementById("apk_videos") || {}).checked,
+    png_quant: !!(document.getElementById("apk_quant") || {}).checked,
+    use_av1: !!(document.getElementById("apk_av1") || {}).checked,
     gen_key: sig === "gen",
     keystore: sig === "own" ? document.getElementById("apk_ks").value.trim() : null,
     ks_pass: sig === "own" ? document.getElementById("apk_kspass").value : null,
@@ -1167,7 +1521,7 @@ async function runApkSlim() {
       ? (document.getElementById("apk_ksalias").value.trim() || null) : null,
   };
   if (sig === "own" && (!body.keystore || !body.ks_pass)) {
-    alert(t("sig_own_need")); return;
+    toast(t("sig_own_need")); return;
   }
   prepareRunCard();
   /* 审核修复（中-26）：起新任务作废旧轮询链 */
@@ -1195,7 +1549,7 @@ async function runApkSlim() {
 async function analyzeApk() {
   if (APK_ANALYZE_BUSY) return;
   const path = document.getElementById("apk_path").value.trim();
-  if (!path) { alert(t("fill_apk")); return; }
+  if (!path) { toast(t("fill_apk")); return; }
   const info = document.getElementById("apkanalyzeinfo");
   info.classList.remove("hidden");
   info.innerHTML = `<div class="box ok">` +
@@ -1501,7 +1855,12 @@ document.addEventListener("keydown", e => {
 
 /* ===================== 退出工具 ===================== */
 async function shutdownTool() {
-  if (!confirm(t("quit_confirm"))) return;
+  const okay = await confirmDanger({
+    title: t("quit"),
+    message: t("quit_confirm"),
+    confirmText: t("quit"),
+  });
+  if (!okay) return;
   document.getElementById("runstate").textContent = t("quit_ing");
   try {
     await api("/api/shutdown", {});
@@ -1516,9 +1875,10 @@ async function handleOpenParam() {
   const open = new URLSearchParams(location.search).get("open");
   if (!open) return;
   if (isApkName(open)) { go("apk"); document.getElementById("apk_path").value = open; }
+  else if (isRpaName(open)) { go("rpa"); document.getElementById("rpa_path").value = open; inspectRpa(); }
   else { document.getElementById("path").value = open; if (isArchiveName(open)) go("dist"); }
   history.replaceState(null, "", location.pathname);
-  if (!isApkName(open)) await analyze();   // APK 不自动开跑，由用户确认方案后手动开始
+  if (!isApkName(open) && !isRpaName(open)) await analyze();   // APK/RPA 不走整工程自动扫描
 }
 
 /* ===================== 启动 ===================== */
@@ -1591,4 +1951,432 @@ function toggleUiMode() {
     vcb.addEventListener("change", sync);
     sync();
   }
+  const avcb = document.getElementById("apk_videos");
+  const aav1 = document.getElementById("apk_av1");
+  if (avcb && aav1) {
+    const asyncFn = () => { aav1.disabled = !avcb.checked; if (!avcb.checked) aav1.checked = false; };
+    avcb.addEventListener("change", asyncFn);
+    asyncFn();
+  }
+  const scBox = document.getElementById("scenecards");
+  if (scBox) {
+    scBox.addEventListener("click", e => {
+      const btn = e.target.closest("button[data-scene]");
+      if (btn) applyScene(btn.getAttribute("data-scene"));
+    });
+  }
+  const pathInput = document.getElementById("path");
+  if (pathInput) {
+    pathInput.addEventListener("change", () => probeAndRoute(pathInput.value));
+  }
+  const rSearch = document.getElementById("reportsearch");
+  if (rSearch) {
+    rSearch.addEventListener("input", () => { if (REPORT) renderReport(REPORT.report, REPORT.mode); });
+  }
+  const rChips = document.getElementById("reportkindchips");
+  if (rChips) {
+    rChips.addEventListener("click", e => {
+      const btn = e.target.closest("button[data-rkind]");
+      if (!btn) return;
+      REPORT_KIND_FILTER = btn.getAttribute("data-rkind") || "all";
+      rChips.querySelectorAll(".chip-btn").forEach(b => b.classList.toggle("on", b === btn));
+      if (REPORT) renderReport(REPORT.report, REPORT.mode);
+    });
+  }
+  initRpaAndPreviewBindings();
+  const rpaCb = document.getElementById("rpa_pack");
+  if (rpaCb) {
+    rpaCb.addEventListener("change", syncRpaStrategyWrap);
+    syncRpaStrategyWrap();
+  }
+  window.addEventListener("dragover", e => {
+    e.preventDefault();
+    const card = e.target.closest && e.target.closest("#pickcard, #view-apk .card:first-child, #rpaidcard");
+    if (card) card.classList.add("drag-over");
+  });
+  window.addEventListener("dragleave", e => {
+    const card = e.target.closest && e.target.closest("#pickcard, #view-apk .card:first-child, #rpaidcard");
+    if (card) card.classList.remove("drag-over");
+  });
+  window.addEventListener("drop", async e => {
+    e.preventDefault();
+    document.querySelectorAll(".card.drag-over").forEach(el => el.classList.remove("drag-over"));
+    const txt = (e.dataTransfer && e.dataTransfer.getData("text/plain") || "").trim();
+    if (txt && (/^[A-Za-z]:[\\/]/.test(txt) || txt.startsWith("/"))) {
+      if (isApkName(txt)) {
+        go("apk");
+        document.getElementById("apk_path").value = txt;
+      } else if (isRpaName(txt)) {
+        go("rpa");
+        const rEl = document.getElementById("rpa_path");
+        if (rEl) { rEl.value = txt; inspectRpa(); }
+      } else {
+        document.getElementById("path").value = txt;
+        await probeAndRoute(txt);
+      }
+      return;
+    }
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      toast(t("drop_browser_hint"));
+    }
+  });
+  renderSceneCards();
+  syncRemapPresetHint();
 })();
+
+function syncRpaStrategyWrap() {
+  const wrap = document.getElementById("rpastratwrap");
+  const cb = document.getElementById("rpa_pack");
+  if (wrap && cb) wrap.classList.toggle("hidden", !cb.checked);
+}
+
+/* ===================== RPA 封包箱（Ren'Py 专属 7-Zip 工作台） ===================== */
+function rpaVisibleEntries() {
+  if (!RPA_ARCHIVE || !Array.isArray(RPA_ARCHIVE.entries)) return [];
+  const q = ((document.getElementById("rpasearch") || {}).value || "").trim().toLowerCase();
+  return RPA_ARCHIVE.entries.filter(e => {
+    if (RPA_KIND_FILTER !== "all" && e.kind !== RPA_KIND_FILTER) return false;
+    if (q && !String(e.name || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+async function inspectRpa() {
+  const path = (document.getElementById("rpa_path") || {}).value.trim();
+  if (!path) { toast(t("rpa_need_path")); return; }
+  const btn = document.getElementById("rpainspectbtn");
+  if (btn) btn.disabled = true;
+  const resBox = document.getElementById("rpaactionres");
+  if (resBox) resBox.innerHTML = "";
+  const d = await api("/api/rpa/inspect", { path });
+  if (btn) btn.disabled = false;
+  if (!d || !d.ok || !d.archive) {
+    if (resBox) resBox.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    return;
+  }
+  RPA_ARCHIVE = d.archive;
+  RPA_SELECTED = new Set();
+  RPA_ACTIVE_ENTRY = null;
+  document.getElementById("rpabody").classList.remove("hidden");
+  document.getElementById("rpadedupbtn").classList.toggle("hidden", !(RPA_ARCHIVE.dedup_potential_bytes > 0));
+  const pv = document.getElementById("rpapreview");
+  if (pv) pv.innerHTML = `<div class="note">${esc(t("rpa_preview_hint"))}</div>`;
+  renderRpaView();
+}
+
+function renderRpaView() {
+  if (!RPA_ARCHIVE) return;
+  const arc = RPA_ARCHIVE;
+  const dedupVal = (arc.dedup_potential_bytes || 0) > 0
+    ? fmtSize(arc.dedup_potential_bytes)
+    : ((arc.already_deduped_bytes || 0) > 0 ? fmtSize(arc.already_deduped_bytes) : "0 KB");
+  document.getElementById("rpastats").innerHTML =
+    `<div class="stat"><b>${arc.total_files}</b><span>${esc(t("rpa_stat_files"))}</span></div>` +
+    `<div class="stat"><b>${fmtSize(arc.archive_size)}</b><span>${esc(t("rpa_stat_arc"))}</span></div>` +
+    `<div class="stat"><b>${fmtSize(arc.total_bytes)}</b><span>${esc(t("rpa_stat_raw"))}</span></div>` +
+    `<div class="stat big"><b>${dedupVal}</b><span>${esc(t("rpa_stat_dedup"))}</span></div>`;
+
+  const bk = arc.by_kind || {};
+  const segs = [
+    ["image", "bar-seg-img", t("filter_img")],
+    ["audio", "bar-seg-aud", t("filter_aud")],
+    ["video", "bar-seg-vid", t("filter_vid")],
+    ["font", "bar-seg-fnt", t("filter_fnt")],
+    ["script", "bar-seg-img", t("filter_script")],
+    ["other", "bar-seg-oth", t("filter_other")],
+  ].map(([k, cls, label]) => ({
+    cls, label, val: (bk[k] && bk[k].bytes) || 0, count: (bk[k] && bk[k].count) || 0,
+  })).filter(s => s.val > 0);
+  const totB = segs.reduce((acc, s) => acc + s.val, 0);
+  const barEl = document.getElementById("rpabar");
+  if (barEl) {
+    barEl.innerHTML = totB > 0
+      ? `<div class="bar-stack">` +
+        segs.map(s => `<span class="${s.cls}" style="width:${(s.val / totB * 100).toFixed(1)}%" title="${esc(s.label)}: ${esc(fmtSize(s.val))}"></span>`).join("") +
+        `</div><div class="bar-legend" style="margin-bottom:8px">` +
+        segs.map(s => `<span class="bar-legend-item"><i class="bar-dot ${s.cls}"></i>${esc(s.label)} ${s.count} (${esc(fmtSize(s.val))})</span>`).join("") +
+        `</div>`
+      : "";
+  }
+  renderRpaTable();
+}
+
+function renderRpaTable() {
+  if (!RPA_ARCHIVE) return;
+  const rows = rpaVisibleEntries();
+  const countEl = document.getElementById("rpacount");
+  if (countEl) {
+    countEl.textContent = RPA_ARCHIVE.truncated
+      ? tf("rpa_truncated_hint", { n: RPA_ARCHIVE.total_files })
+      : `${rows.length} / ${RPA_ARCHIVE.total_files}`;
+  }
+  const kindLabel = k => t({
+    image: "filter_img", audio: "filter_aud", video: "filter_vid",
+    font: "filter_fnt", script: "filter_script", other: "filter_other",
+  }[k] || "filter_other");
+  let html = `<tr><th style="width:32px"></th><th>${esc(t("th_kind"))}</th>` +
+    `<th>${esc(t("th_file"))}</th><th>${esc(t("th_size"))}</th></tr>`;
+  for (const e of rows.slice(0, 800)) {
+    const chk = RPA_SELECTED.has(e.name) ? " checked" : "";
+    const selCls = RPA_ACTIVE_ENTRY === e.name ? ' class="sel"' : "";
+    const badge = e.duplicate
+      ? `<span class="dup-pill">${esc(t("rpa_dup_badge"))}</span>`
+      : (e.shared ? `<span class="dup-pill">${esc(t("rpa_shared_badge"))}</span>` : "");
+    html += `<tr${selCls} data-rpa-entry="${esc(e.name)}">` +
+      `<td><input type="checkbox" class="rpachk" data-rpa-chk="${esc(e.name)}"${chk}></td>` +
+      `<td><span class="badge">${esc(kindLabel(e.kind))}</span></td>` +
+      `<td style="word-break:break-all">${esc(e.name)}${badge}</td>` +
+      `<td style="white-space:nowrap">${fmtSize(e.size)}</td></tr>`;
+  }
+  document.getElementById("rpatable").innerHTML = html;
+}
+
+function rpaSelectVisible(selectAll) {
+  const rows = rpaVisibleEntries();
+  for (const e of rows) {
+    if (selectAll) RPA_SELECTED.add(e.name);
+    else RPA_SELECTED.delete(e.name);
+  }
+  renderRpaTable();
+}
+
+async function previewRpaEntry(name) {
+  if (!RPA_ARCHIVE || !name) return;
+  RPA_ACTIVE_ENTRY = name;
+  renderRpaTable();
+  const pv = document.getElementById("rpapreview");
+  if (pv) pv.innerHTML = `<div class="note">${esc(t("prev_loading"))}</div>`;
+  const d = await api("/api/rpa/preview", { path: RPA_ARCHIVE.path, entry: name });
+  if (!d || !d.ok || !d.preview) {
+    if (pv) pv.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    return;
+  }
+  const p = d.preview;
+  let html = `<div class="note"><b>${esc(p.name)}</b> · ${fmtSize(p.size)}` +
+    (p.width && p.height ? ` · ${p.width}×${p.height}` : "") + `</div>`;
+  if (p.kind === "image" && p.data_uri) {
+    html += `<img class="rpa-preview-img" src="${p.data_uri}" alt="${esc(p.name)}">`;
+    if (/\.(png|jpe?g|webp)$/i.test(p.name)) {
+      html += `<div class="row"><button type="button" class="btn primary small" ` +
+        `data-preview-path="${esc(RPA_ARCHIVE.path)}" data-preview-rpa="${esc(p.name)}">` +
+        `${esc(t("btn_preview"))}</button></div>`;
+    }
+  } else if (p.kind === "text") {
+    html += `<pre class="rpa-preview-text">${esc(p.text || "")}</pre>` +
+      (p.truncated ? `<div class="note">${esc(t("rpa_preview_trunc"))}</div>` : "");
+  } else if (p.kind === "too_large") {
+    html += `<div class="box warn">${esc(tf("rpa_preview_large", { size: fmtSize(p.size) }))}</div>` +
+      `<div class="row"><button type="button" class="btn primary small" ` +
+      `data-preview-path="${esc(RPA_ARCHIVE.path)}" data-preview-rpa="${esc(p.name)}">` +
+      `${esc(t("btn_preview"))}</button></div>`;
+  } else {
+    html += `<div class="note">${esc(tf("rpa_preview_bin", { ext: p.ext || "?", size: fmtSize(p.size) }))}</div>`;
+  }
+  if (pv) pv.innerHTML = html;
+}
+
+async function extractRpa(selectedOnly) {
+  const path = (document.getElementById("rpa_path") || {}).value.trim();
+  if (!path) { toast(t("rpa_need_path")); return; }
+  const dest = (document.getElementById("rpa_dest") || {}).value.trim() || null;
+  const entries = selectedOnly ? Array.from(RPA_SELECTED) : null;
+  if (selectedOnly && (!entries || !entries.length)) {
+    toast(t("rpa_sel_all"));
+    return;
+  }
+  const d = await api("/api/rpa/extract", { path, dest, entries });
+  const box = document.getElementById("rpaactionres");
+  if (!d || !d.ok || !d.result) {
+    if (box) box.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    return;
+  }
+  const r = d.result;
+  if (box) {
+    box.innerHTML = `<div class="box ok">${esc(tf("rpa_extract_done", {
+      n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir,
+    }))}</div>` + pathActionButtons([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]);
+  }
+}
+
+async function dedupRpa() {
+  const path = (document.getElementById("rpa_path") || {}).value.trim();
+  if (!path) { toast(t("rpa_need_path")); return; }
+  const btn = document.getElementById("rpadedupbtn");
+  if (btn) btn.disabled = true;
+  const d = await api("/api/rpa/dedup", { path });
+  if (btn) btn.disabled = false;
+  const box = document.getElementById("rpaactionres");
+  if (!d || !d.ok || !d.result) {
+    if (box) box.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    return;
+  }
+  const r = d.result;
+  if (box) {
+    box.innerHTML = `<div class="box ok">${esc(tf("rpa_dedup_done", {
+      old: fmtSize(r.old_size), neu: fmtSize(r.new_size), s: fmtSize(r.saved_bytes),
+    }))}<br>${esc(r.output)}</div>` +
+      pathActionButtons([
+        { kind: "file", path: r.output, label: t("locate_output") },
+        { kind: "copy", path: r.output },
+      ]);
+  }
+}
+
+async function packRpa() {
+  const src = (document.getElementById("rpa_pack_src") || {}).value.trim();
+  if (!src) { toast(t("rpa_need_src")); return; }
+  const dest = (document.getElementById("rpa_pack_dest") || {}).value.trim() || null;
+  const dedup = !!(document.getElementById("rpa_pack_dedup") || {}).checked;
+  const btn = document.getElementById("rpapackbtn");
+  if (btn) btn.disabled = true;
+  const d = await api("/api/rpa/pack", { src, dest, dedup });
+  if (btn) btn.disabled = false;
+  const box = document.getElementById("rpapackres");
+  if (!d || !d.ok || !d.result) {
+    if (box) box.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    return;
+  }
+  const r = d.result;
+  if (box) {
+    box.innerHTML = `<div class="box ok">${esc(tf("rpa_pack_done", {
+      n: r.total_files, raw: fmtSize(r.total_bytes),
+      arc: fmtSize(r.archive_bytes), dedup: fmtSize(r.dedup_saved_bytes),
+    }))}<br>${esc(r.output)}</div>` +
+      pathActionButtons([
+        { kind: "file", path: r.output, label: t("locate_output") },
+        { kind: "copy", path: r.output },
+      ]);
+  }
+}
+
+/* ===================== 实景图片画质对比弹窗 ===================== */
+function openImagePreview(path, rpaEntry) {
+  const modal = document.getElementById("previewmodal");
+  if (!modal || !path) return;
+  PREV_CTX = { path, rpaEntry: rpaEntry || null };
+  document.getElementById("prevtitle").textContent =
+    (rpaEntry || path.split(/[\\/]/).pop() || t("prev_title"));
+  const qEl = document.getElementById("prev_q");
+  const wEl = document.getElementById("prev_webp");
+  const dEl = document.getElementById("prev_dim");
+  const pEl = document.getElementById("prev_quant");
+  if (qEl && document.getElementById("preset")) {
+    const pr = document.getElementById("preset").value;
+    qEl.value = pr === "aggressive" ? 75 : (pr === "balanced" ? 85 : 95);
+    document.getElementById("prevqval").textContent = qEl.value;
+  }
+  if (wEl) wEl.checked = true;
+  if (dEl) dEl.value = "0";
+  if (pEl) pEl.checked = false;
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  refreshImagePreview(true);
+}
+
+function closePreviewModal() {
+  const modal = document.getElementById("previewmodal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.setAttribute("aria-hidden", "true");
+  PREV_CTX = null;
+}
+
+function scheduleImagePreview() {
+  clearTimeout(PREV_TIMER);
+  PREV_TIMER = setTimeout(() => refreshImagePreview(false), 180);
+}
+
+async function refreshImagePreview(immediate) {
+  if (!PREV_CTX) return;
+  const gen = ++PREV_REQ_GEN;
+  const meta = document.getElementById("prevmeta");
+  if (meta) meta.innerHTML = `<span class="note">${esc(t("prev_loading"))}</span>`;
+  const body = {
+    path: PREV_CTX.path,
+    rpa_entry: PREV_CTX.rpaEntry || null,
+    quality: Number((document.getElementById("prev_q") || {}).value || 85),
+    convert_webp: !!(document.getElementById("prev_webp") || {}).checked,
+    max_image_dim: Number((document.getElementById("prev_dim") || {}).value || 0),
+    png_quant: !!(document.getElementById("prev_quant") || {}).checked,
+  };
+  const d = await api("/api/preview-image", body);
+  if (gen !== PREV_REQ_GEN || !PREV_CTX) return;
+  if (!d || !d.ok || !d.preview) {
+    if (meta) meta.innerHTML = `<span style="color:var(--err-ink)">${esc(apiErr(d))}</span>`;
+    return;
+  }
+  const p = d.preview;
+  document.getElementById("prevbeforeimg").src = p.before_b64;
+  document.getElementById("prevafterimg").src = p.after_b64;
+  const cls = p.psnr >= 40 ? "good" : (p.psnr >= 33 ? "mid" : "low");
+  const dims = `${p.before_dim[0]}×${p.before_dim[1]}` +
+    ((p.before_dim[0] !== p.after_dim[0] || p.before_dim[1] !== p.after_dim[1])
+      ? ` → ${p.after_dim[0]}×${p.after_dim[1]}` : "");
+  let html = `<b>${fmtSize(p.before_size)} → ${fmtSize(p.after_size)} (-${p.saved_pct}%)</b>` +
+    `<span class="badge">${esc(p.out_format)} · ${esc(dims)}</span>` +
+    `<span class="psnr-badge ${cls}">${esc(tf("prev_psnr", { db: p.psnr }))}</span>`;
+  if (p.kept_original) html += `<span class="note">${esc(t("prev_kept"))}</span>`;
+  if (meta) meta.innerHTML = html;
+}
+
+function initRpaAndPreviewBindings() {
+  const rSearch = document.getElementById("rpasearch");
+  if (rSearch) rSearch.addEventListener("input", renderRpaTable);
+
+  const rChips = document.getElementById("rpakindchips");
+  if (rChips) {
+    rChips.addEventListener("click", e => {
+      const btn = e.target.closest("button[data-rpakind]");
+      if (!btn) return;
+      RPA_KIND_FILTER = btn.getAttribute("data-rpakind") || "all";
+      rChips.querySelectorAll(".chip-btn").forEach(b => b.classList.toggle("on", b === btn));
+      renderRpaTable();
+    });
+  }
+
+  const rTable = document.getElementById("rpatable");
+  if (rTable) {
+    rTable.addEventListener("change", e => {
+      const chk = e.target.closest("input[data-rpa-chk]");
+      if (!chk) return;
+      const name = chk.getAttribute("data-rpa-chk");
+      if (chk.checked) RPA_SELECTED.add(name);
+      else RPA_SELECTED.delete(name);
+    });
+    rTable.addEventListener("click", e => {
+      if (e.target.closest("input[data-rpa-chk]")) return;
+      const tr = e.target.closest("tr[data-rpa-entry]");
+      if (tr) previewRpaEntry(tr.getAttribute("data-rpa-entry"));
+    });
+  }
+
+  document.addEventListener("click", e => {
+    const pbtn = e.target.closest("button[data-preview-path]");
+    if (!pbtn) return;
+    openImagePreview(pbtn.getAttribute("data-preview-path"), pbtn.getAttribute("data-preview-rpa") || "");
+  });
+
+  const slider = document.getElementById("prevslider");
+  const stage = document.getElementById("cmpstage");
+  if (slider && stage) {
+    slider.addEventListener("input", () => stage.style.setProperty("--split", slider.value + "%"));
+  }
+  const pq = document.getElementById("prev_q");
+  if (pq) {
+    pq.addEventListener("input", () => {
+      document.getElementById("prevqval").textContent = pq.value;
+      scheduleImagePreview();
+    });
+  }
+  for (const id of ["prev_webp", "prev_dim", "prev_quant"]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", () => refreshImagePreview(true));
+  }
+  document.addEventListener("keydown", e => {
+    const pm = document.getElementById("previewmodal");
+    if (e.key === "Escape" && pm && !pm.classList.contains("hidden")) {
+      e.preventDefault();
+      closePreviewModal();
+    }
+  });
+}

@@ -90,6 +90,23 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
              and a.ext in (".ttf", ".otf")]
     report.font_usage, usage_warns = cleanup.font_usage_report(ref_index, fonts)
     report.warnings.extend(usage_warns)
+
+    # 跨平台大小写一致性体检（Windows 不报错，Linux/Mac/Android 直接崩溃）
+    mismatches = analyzer.find_case_mismatches(str(game), ref_index)
+    if mismatches:
+        report.case_mismatches = [
+            {"ref": m["referenced"], "actual": m["actual"],
+             "script": m["script"], "line": m["line"]}
+            for m in mismatches[:100]
+        ]
+        samples = "、".join(
+            f"{m['referenced']} ≠ {m['actual']}" for m in mismatches[:3]
+        )
+        report.warnings.append(
+            f"检测到 {len(mismatches)} 处脚本引用与磁盘文件名大小写不一致"
+            f"（{samples}）。Windows 可正常跑，打包给 Linux / Mac / Android 必崩，"
+            "建议尽早修正。")
+
     charlist = "".join(sorted(c for c in chars if c.isprintable()))
     return report, charlist
 

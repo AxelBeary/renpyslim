@@ -50,7 +50,7 @@ if _missing:
     sys.exit(1)
 
 from rtools import packager, pipeline, scanner, font_tool  # noqa: E402
-from rtools import analysis, archives, crashdump, jobstore, backup  # noqa: E402
+from rtools import analysis, archives, crashdump, jobstore, backup, rpa  # noqa: E402
 from rtools import __version__  # noqa: E402
 from rtools.config import (OptimizeOptions, CharsetOptions, PRESETS,  # noqa: E402
                            DEFAULT_PRESET)
@@ -216,6 +216,9 @@ def _absorb_summary(summary: dict, data) -> None:
     saved = data.get("saved_bytes")
     if isinstance(saved, (int, float)) and not isinstance(saved, bool):
         summary["saved_bytes"] = saved
+    before_b = data.get("total_before_bytes")
+    if isinstance(before_b, (int, float)) and not isinstance(before_b, bool):
+        summary["total_before_bytes"] = before_b
     signed = data.get("signed")
     if isinstance(signed, bool):
         summary["signed"] = signed
@@ -351,6 +354,9 @@ def _build_options(args) -> OptimizeOptions:
     opts.experimental_decompile = getattr(args, "decompile", False)
     opts.do_videos = getattr(args, "videos", False)
     opts.max_image_dim = int(getattr(args, "max_image_dim", 0) or 0)
+    opts.audio_codec = getattr(args, "audio_codec", "vorbis") or "vorbis"
+    opts.audio_channels = 1 if getattr(args, "mono_audio", False) else 0
+    opts.archive_strategy = getattr(args, "archive_strategy", "single") or "single"
     if getattr(args, "no_cache", False):
         opts.use_cache = False
     cs = CharsetOptions()
@@ -464,6 +470,8 @@ def cmd_optimize(args) -> int:
     result.pop("report_dict", None)
     result["report"] = str(result["report"])
     result["changelog"] = str(result["changelog"])
+    if result.get("html_report"):
+        result["html_report"] = str(result["html_report"])
     return _ok({"result": result})
 
 
@@ -487,9 +495,11 @@ def cmd_package(args) -> int:
     if not sdk:
         return _fail("找不到 Ren'Py SDK，请用 --sdk 指定 SDK 目录。")
     try:
-        result = packager.package_project(sdk, args.path, platforms,
-                                          args.destination, log=_log_wrapper,
-                                          archive_rpa=args.archive_rpa)
+        result = packager.package_project(
+            sdk, args.path, platforms,
+            args.destination, log=_log_wrapper,
+            archive_rpa=args.archive_rpa,
+            archive_strategy=getattr(args, "archive_strategy", "single"))
     except Exception as e:
         # 审核修复（中-32）：不只捕 FileNotFoundError，权限/超时等
         # 同样要以 JSON 出口收场
@@ -547,10 +557,12 @@ def cmd_full(args) -> int:
         # 审核修复（中-32）：打包段以前完全无异常捕获，
         # PermissionError/OSError/TimeoutExpired 裸 traceback 退出，
         # stdout 无 JSON，违反"结果 JSON 走 stdout"契约
-        pkg_result = packager.package_project(sdk, opt_result["working_dir"],
-                                              platforms, args.destination,
-                                              log=_log_wrapper,
-                                              archive_rpa=args.archive_rpa)
+        pkg_result = packager.package_project(
+            sdk, opt_result["working_dir"],
+            platforms, args.destination,
+            log=_log_wrapper,
+            archive_rpa=args.archive_rpa,
+            archive_strategy=getattr(args, "archive_strategy", "single"))
     except Exception as e:
         return _fail(f"优化已完成但打包失败：{e}")
     if pkg_result.get("errors"):
@@ -562,6 +574,8 @@ def cmd_full(args) -> int:
     opt_result.pop("report_dict", None)
     opt_result["report"] = str(opt_result["report"])
     opt_result["changelog"] = str(opt_result["changelog"])
+    if opt_result.get("html_report"):
+        opt_result["html_report"] = str(opt_result["html_report"])
     return _ok({"optimize": opt_result, "package": pkg_result})
 
 
@@ -579,6 +593,10 @@ def cmd_slimapk(args) -> int:
             generate_key=args.gen_key,
             new_key_password=args.key_password,
             remap_convert=args.remap,
+            max_image_dim=int(getattr(args, "max_image_dim", 0) or 0),
+            do_videos=bool(getattr(args, "videos", False)),
+            png_quant=bool(getattr(args, "png_quant", False)),
+            use_av1=bool(getattr(args, "av1", False)),
             progress=Progress(_log))
     except apk.ApkError as e:
         return _fail(str(e))
@@ -617,6 +635,47 @@ def cmd_history(args) -> int:
     if args.clear:
         return _ok({"cleared": jobstore.clear()})
     return _ok({"jobs": jobstore.list_jobs(limit=args.limit)})
+
+
+def cmd_rpa_inspect(args) -> int:
+    """检查 RPA 封包结构、体积构成与可去重空间。"""
+    try:
+        info = rpa.inspect_archive(args.rpa)
+    except rpa.RpaError as e:
+        return _fail(str(e))
+    return _ok({"archive": info})
+
+
+def cmd_rpa_extract(args) -> int:
+    """安全解压 RPA 封包（支持 --filter 通配过滤与 zip-slip 防护）。"""
+    rpa_p = Path(args.rpa)
+    dest = args.out or str(rpa_p.with_name(f"{rpa_p.stem}-解包"))
+    try:
+        res = rpa.extract_archive_entries(
+            str(rpa_p), dest, filter_glob=args.filter)
+    except rpa.RpaError as e:
+        return _fail(str(e))
+    return _ok({"result": res})
+
+
+def cmd_rpa_pack(args) -> int:
+    """把文件夹打包为官方兼容 RPA-3.0 封包（默认开启 SHA-256 去重）。"""
+    src_p = Path(args.dir)
+    out = args.out or str(src_p.parent / f"{src_p.name}.rpa")
+    try:
+        res = rpa.pack_directory(str(src_p), out, dedup=not args.no_dedup)
+    except rpa.RpaError as e:
+        return _fail(str(e))
+    return _ok({"result": res})
+
+
+def cmd_rpa_dedup(args) -> int:
+    """把已有 RPA 封包按 SHA-256 去重并重建为新封包（不覆盖原文件）。"""
+    try:
+        res = rpa.dedup_repack(args.rpa, args.out)
+    except rpa.RpaError as e:
+        return _fail(str(e))
+    return _ok({"result": res})
 
 
 def main(argv=None) -> int:
@@ -673,6 +732,10 @@ def main(argv=None) -> int:
         p.add_argument("--max-image-dim", type=int, default=0, metavar="N",
                        help="把图片长边限制到 N 像素（0=不缩放）：只缩不放，gui/、雪碧图、动图自动豁免；"
                             "封包内资源同样生效（同名写回，不改引用）。成品瘦身最有效的一档")
+        p.add_argument("--audio-codec", choices=["vorbis", "opus"], default="vorbis",
+                       help="音频转码目标格式（opus 仅 7.4+ 支持，默认 vorbis/OGG）")
+        p.add_argument("--mono-audio", action="store_true",
+                       help="将转码/重编码音频降混为单声道（语音类可再省约一半体积）")
         p.add_argument("--no-cache", action="store_true",
                        help="禁用增量缓存")
         p.add_argument("--extra-chars", default="", help="字体瘦身手动追加字符")
@@ -686,7 +749,10 @@ def main(argv=None) -> int:
             p.add_argument("--destination", default=None)
             p.add_argument("--sdk", default=None)
             p.add_argument("--archive-rpa", action="store_true",
-                           help="打包时把资源封入 main.rpa（官方通道）")
+                           help="打包时把资源封入 RPA 封包（官方通道）")
+            p.add_argument("--archive-strategy",
+                           choices=["single", "by-type", "none"], default="single",
+                           help="RPA 分包策略：single（单包，默认）/ by-type（按类型分包）/ none")
         p.set_defaults(func=func)
 
     p = sub.add_parser("slimapk", help="APK 瘦身（实验性）")
@@ -703,6 +769,14 @@ def main(argv=None) -> int:
     p.add_argument("--extra-chars", default="", help="字体保底手动追加字符")
     p.add_argument("--remap", action="store_true",
                    help="实验性：图转 WebP、音转 OGG + 注入运行时重映射脚本（收益最大，需 SDK）")
+    p.add_argument("--max-image-dim", type=int, default=0, metavar="N",
+                   help="把图片长边限制到 N 像素（0=不缩放，移动端推荐 1280）")
+    p.add_argument("--videos", action="store_true",
+                   help="实验性：压缩 APK 内视频（需 FFmpeg）")
+    p.add_argument("--png-quant", action="store_true",
+                   help="实验性：PNG 有损量化深度压缩")
+    p.add_argument("--av1", action="store_true",
+                   help="实验性：APK 内视频用 AV1 编码（需 8.0+ 与 --videos）")
     p.set_defaults(func=cmd_slimapk)
 
     p = sub.add_parser("slimfont", help="独立字体瘦身（不依赖游戏工程）")
@@ -723,13 +797,40 @@ def main(argv=None) -> int:
     p.add_argument("--clear", action="store_true", help="清空任务历史")
     p.set_defaults(func=cmd_history)
 
+    p_rpa = sub.add_parser("rpa", help="RPA 封包管理器（检查 / 解包 / 打包 / SHA-256 去重）")
+    rpa_sub = p_rpa.add_subparsers(dest="rpa_action", required=True)
+
+    rp = rpa_sub.add_parser("inspect", help="只读分析 RPA 封包清单与可去重空间")
+    rp.add_argument("rpa", help=".rpa 封包路径")
+    rp.set_defaults(func=cmd_rpa_inspect)
+
+    rp = rpa_sub.add_parser("extract", help="安全解压 RPA 封包（防 zip-slip）")
+    rp.add_argument("rpa", help=".rpa 封包路径")
+    rp.add_argument("--out", default=None, help="解压输出目录（默认放在封包旁）")
+    rp.add_argument("--filter", default=None, help="只解匹配通配符的条目（如 images/*.png）")
+    rp.set_defaults(func=cmd_rpa_extract)
+
+    rp = rpa_sub.add_parser("pack", help="把文件夹打包为官方兼容 RPA-3.0 封包")
+    rp.add_argument("dir", help="要封包的源目录")
+    rp.add_argument("--out", default=None, help="输出 .rpa 路径（默认 <目录名>.rpa）")
+    rp.add_argument("--no-dedup", action="store_true", help="禁用 SHA-256 内容去重")
+    rp.set_defaults(func=cmd_rpa_pack)
+
+    rp = rpa_sub.add_parser("dedup", help="对已有 RPA 封包做 SHA-256 去重重建")
+    rp.add_argument("rpa", help="源 .rpa 封包路径")
+    rp.add_argument("--out", default=None, help="输出新 .rpa 路径（默认 <原名>-去重.rpa）")
+    rp.set_defaults(func=cmd_rpa_dedup)
+
     p = sub.add_parser("package", help="调用官方 SDK 打包")
     p.add_argument("path")
     p.add_argument("--platforms", default="pc")
     p.add_argument("--destination", default=None)
     p.add_argument("--sdk", default=None)
     p.add_argument("--archive-rpa", action="store_true",
-                   help="打包时把资源封入 main.rpa（官方通道）")
+                   help="打包时把资源封入 RPA 封包（官方通道）")
+    p.add_argument("--archive-strategy",
+                   choices=["single", "by-type", "none"], default="single",
+                   help="RPA 分包策略：single（单包，默认）/ by-type（按类型分包）/ none")
     p.set_defaults(func=cmd_package)
 
     args = ap.parse_args(argv)

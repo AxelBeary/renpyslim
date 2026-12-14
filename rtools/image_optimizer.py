@@ -1,13 +1,18 @@
 """图片优化：PNG/JPG/WebP 压缩与格式转换（Pillow）。"""
 from __future__ import annotations
 
+import base64
+import io
+import math
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Optional
 
-from PIL import Image
+from PIL import Image, ImageChops
 
-from .procutil import TaskCancelled, check_cancelled
+from . import toolpath
+from .procutil import TaskCancelled, check_cancelled, run_quiet
 
 
 class OptimizeResult(dict):
@@ -61,15 +66,84 @@ def optimize_image(src: str, dst: str, quality: int,
                                       reason="动图不处理（只保存第一帧会弄坏资源）")
 
             if convert_webp and ext in (".png", ".jpg", ".jpeg"):
-                out = im.convert("RGBA") if ext == ".png" else im.convert("RGB")
+                if ext == ".png":
+                    out = (im.convert("RGBA") if has_effective_alpha(im)
+                           else im.convert("RGB"))
+                else:
+                    out = im if im.mode == "RGB" else im.convert("RGB")
                 out.save(tmp, "WEBP", quality=quality, method=6)
+                # PNG 转 WebP 智能无损抉择：高画质或 <=256 色扁平 UI 图常有无损更小/更锐利的表现
+                if ext == ".png":
+                    palette_like = (out.getcolors(maxcolors=256) is not None)
+                    if quality >= 90 or palette_like:
+                        ll_tmp = dst_p.with_name(
+                            f"{dst_p.name}.rtools.{uuid.uuid4().hex[:8]}.ll.tmp.webp")
+                        try:
+                            out.save(ll_tmp, "WEBP", lossless=True,
+                                     quality=100, method=6)
+                            lossy_sz = tmp.stat().st_size
+                            ll_sz = ll_tmp.stat().st_size
+                            if ll_sz < old_size and (
+                                ll_sz <= lossy_sz
+                                or (palette_like and ll_sz <= int(lossy_sz * 1.05))
+                            ):
+                                ll_tmp.replace(tmp)
+                        except Exception:
+                            pass
+                        finally:
+                            ll_tmp.unlink(missing_ok=True)
             elif ext == ".png":
-                # PNG 只做无损优化（量化有丢色风险，默认不做）
-                im.save(tmp, "PNG", optimize=True)
+                # PNG 只做无损优化（量化有丢色风险，默认不做）；
+                # 全 255 假透明剥离 Alpha，纯色/UI 图在像素 0 误差下无损转 8 位索引色
+                out = (im.convert("RGB")
+                       if im.mode == "RGBA" and not has_effective_alpha(im)
+                       else im)
+                out.save(tmp, "PNG", optimize=True, compress_level=9)
+                if out.mode == "RGB":
+                    colors = out.getcolors(maxcolors=256)
+                    if colors is not None and len(colors) > 0:
+                        pal_tmp = dst_p.with_name(
+                            f"{dst_p.name}.rtools.{uuid.uuid4().hex[:8]}.pal.tmp.png")
+                        try:
+                            p_im = out.convert(
+                                "P", palette=Image.Palette.ADAPTIVE,
+                                colors=max(2, len(colors)))
+                            if ImageChops.difference(
+                                    out, p_im.convert("RGB")).getbbox() is None:
+                                p_im.save(pal_tmp, "PNG", optimize=True,
+                                          compress_level=9)
+                                if (pal_tmp.exists() and pal_tmp.stat().st_size
+                                        < tmp.stat().st_size):
+                                    pal_tmp.replace(tmp)
+                        except Exception:
+                            pass
+                        finally:
+                            pal_tmp.unlink(missing_ok=True)
+                # 可选无损极速加速：如果本机装有 oxipng，再压榨一遍 zlib 流与块（只删安全元数据）
+                oxipng = toolpath.find_oxipng()
+                if oxipng:
+                    check_cancelled()
+                    try:
+                        run_quiet([oxipng, "-o", "4", "--strip", "safe",
+                                   "--quiet", str(tmp)],
+                                  capture_output=True, timeout=120)
+                    except TaskCancelled:
+                        raise
+                    except Exception:
+                        pass
             elif ext in (".jpg", ".jpeg"):
                 out = im.convert("RGB") if im.mode not in ("RGB", "L") else im
-                out.save(tmp, "JPEG", quality=quality, optimize=True,
-                         progressive=True)
+                # 自动剥离 EXIF/XMP/Photoshop 冗余元数据（只保留 <=4KB 的 ICC 色彩描述）
+                save_jpg: dict = {
+                    "quality": quality,
+                    "optimize": True,
+                    "progressive": True,
+                    "subsampling": 0 if quality >= 90 else "4:2:0",
+                }
+                icc = im.info.get("icc_profile")
+                if isinstance(icc, (bytes, bytearray)) and len(icc) <= 4096:
+                    save_jpg["icc_profile"] = bytes(icc)
+                out.save(tmp, "JPEG", **save_jpg)
             elif ext == ".webp":
                 im.save(tmp, "WEBP", quality=quality, method=6)
             else:
@@ -110,6 +184,30 @@ def quantize_png(src: str, dst: str, max_colors: int = 256) -> Optional[dict]:
     old_size = src_p.stat().st_size
     # 审核修复（高-3）：同 optimize_image，tmp 名带随机后缀防并行踩踏
     tmp = dst_p.with_name(f"{dst_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp.png")
+    pq = toolpath.find_pngquant()
+    if pq:
+        try:
+            check_cancelled()
+            proc = run_quiet(
+                [pq, "--quality=65-85", "--speed", "1", "--force",
+                 "--output", str(tmp), str(src_p)],
+                capture_output=True, timeout=120,
+            )
+            if proc.returncode == 0 and tmp.exists():
+                new_size = tmp.stat().st_size
+                if 0 < new_size < old_size:
+                    check_cancelled()
+                    dst_p.parent.mkdir(parents=True, exist_ok=True)
+                    tmp.replace(dst_p)
+                    return {"old_size": old_size, "new_size": new_size,
+                            "converted": False}
+        except TaskCancelled:
+            tmp.unlink(missing_ok=True)
+            raise
+        except Exception:
+            pass
+        tmp.unlink(missing_ok=True)
+
     try:
         with Image.open(src) as im:
             im.load()
@@ -180,7 +278,7 @@ def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
         return {"ok": False, "skipped": True, "reason": "gui_exempt"}
     p = Path(path)
     old_size = p.stat().st_size
-    tmp = p.with_name(p.name + ".rtools_resize.tmp")
+    tmp = p.with_name(f"{p.name}.rtools.{uuid.uuid4().hex[:8]}.resize.tmp")
     try:
         with Image.open(p) as im:
             if getattr(im, "n_frames", 1) > 1:
@@ -209,6 +307,7 @@ def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
             resized.save(tmp, format=fmt, **save_kw)
         new_size = tmp.stat().st_size
         if new_size < old_size or enforce_limit:
+            check_cancelled()
             tmp.replace(p)          # 源句柄已关闭，Windows 上不会再 WinError 5
             return {
                 "ok": True,
@@ -219,6 +318,142 @@ def safe_downscale_image(path: str, max_dim: int, *, rel: str = "",
             }
         tmp.unlink(missing_ok=True)
         return {"ok": False, "skipped": True, "reason": "not_smaller"}
+    except TaskCancelled:
+        tmp.unlink(missing_ok=True)
+        raise
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def compute_psnr(im_a: Image.Image, im_b: Image.Image) -> float:
+    """计算两张图片的 PSNR（dB，纯 Pillow 无 numpy；完全一致返回 99.9）。"""
+    mode = "RGBA" if ("A" in im_a.getbands() or "A" in im_b.getbands()) else "RGB"
+    a = im_a if im_a.mode == mode else im_a.convert(mode)
+    b = im_b if im_b.mode == mode else im_b.convert(mode)
+    if a.size != b.size:
+        a = a.resize(b.size, Image.Resampling.LANCZOS)
+    diff = ImageChops.difference(a, b)
+    hist = diff.histogram()
+    channels = len(mode)
+    total_samples = b.size[0] * b.size[1] * channels
+    if total_samples <= 0:
+        return 99.9
+    sq_err = 0
+    for band in range(channels):
+        offset = band * 256
+        for val, count in enumerate(hist[offset:offset + 256]):
+            if count and val:
+                sq_err += count * (val * val)
+    mse = sq_err / float(total_samples)
+    if mse <= 1e-12:
+        return 99.9
+    psnr = 10.0 * math.log10((255.0 * 255.0) / mse)
+    return round(min(99.9, psnr), 2)
+
+
+def _encode_preview_data_uri(path: Path, ext: str, max_edge: int = 1600) -> str:
+    """把磁盘图片编码为网页对比器可用的 Data URI（超大图仅对展示副本降采样至 1600px）。"""
+    mime_map = {
+        ".png": "image/png", ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg", ".webp": "image/webp",
+        ".gif": "image/gif", ".bmp": "image/bmp",
+    }
+    ext_l = ext.lower()
+    raw = path.read_bytes()
+    with Image.open(io.BytesIO(raw)) as im:
+        if max(im.size) <= max_edge and ext_l in mime_map:
+            b64 = base64.b64encode(raw).decode("ascii")
+            return f"data:{mime_map[ext_l]};base64,{b64}"
+        im.load()
+        scale = max_edge / float(max(1, max(im.size)))
+        if scale < 1.0:
+            im = im.resize(
+                (max(1, int(round(im.size[0] * scale))),
+                 max(1, int(round(im.size[1] * scale)))),
+                Image.Resampling.LANCZOS,
+            )
+        has_a = has_effective_alpha(im)
+        out = im.convert("RGBA") if has_a else im.convert("RGB")
+        buf = io.BytesIO()
+        out.save(buf, "PNG" if has_a else "WEBP", quality=92)
+        mime = "image/png" if has_a else "image/webp"
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+
+
+def preview_image_compression(
+    src_bytes: bytes,
+    ext: str,
+    *,
+    quality: int = 85,
+    convert_webp: bool = False,
+    max_dim: int = 0,
+    png_quant: bool = False,
+) -> dict:
+    """只读试压预览：在临时目录运行真实压缩流水线，返回对比图与 PSNR/字节指标。"""
+    ext_l = ext.lower() if ext.startswith(".") else f".{ext.lower()}"
+    if ext_l not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ValueError(f"暂不支持试压该图片格式：{ext_l}")
+    quality = max(30, min(100, int(quality)))
+    max_dim = max(0, int(max_dim or 0))
+
+    with tempfile.TemporaryDirectory(prefix="rtools_prev_") as td:
+        td_p = Path(td)
+        orig_p = td_p / f"orig{ext_l}"
+        work_p = td_p / f"work{ext_l}"
+        orig_p.write_bytes(src_bytes)
+        work_p.write_bytes(src_bytes)
+
+        with Image.open(orig_p) as im_orig:
+            im_orig.load()
+            before_dim = list(im_orig.size)
+
+        before_size = len(src_bytes)
+        if max_dim > 0:
+            safe_downscale_image(str(work_p), max_dim, exempt_gui=False,
+                                 quality=quality, enforce_limit=True)
+
+        target_p = work_p
+        if convert_webp and ext_l in (".png", ".jpg", ".jpeg"):
+            dst_webp = td_p / "work.webp"
+            res = optimize_image(str(work_p), str(dst_webp), quality,
+                                 convert_webp=True)
+            if res["status"] == "ok" and dst_webp.exists():
+                target_p = dst_webp
+        elif png_quant and ext_l == ".png":
+            quantize_png(str(work_p), str(work_p))
+        else:
+            optimize_image(str(work_p), str(work_p), quality, convert_webp=False)
+
+        after_size = target_p.stat().st_size
+        # 如果压完反而更大且未改分辨率，则预览也体现“保留原图”策略
+        kept_original = False
+        if after_size >= before_size and max_dim == 0:
+            target_p = orig_p
+            after_size = before_size
+            kept_original = True
+
+        with Image.open(orig_p) as im_a, Image.open(target_p) as im_b:
+            im_a.load()
+            im_b.load()
+            after_dim = list(im_b.size)
+            psnr = compute_psnr(im_a, im_b)
+
+        saved_bytes = max(0, before_size - after_size)
+        saved_pct = round(saved_bytes / before_size * 100.0, 1) if before_size > 0 else 0.0
+        out_ext = target_p.suffix.lower()
+
+        return {
+            "before_size": before_size,
+            "after_size": after_size,
+            "saved_bytes": saved_bytes,
+            "saved_pct": saved_pct,
+            "before_dim": before_dim,
+            "after_dim": after_dim,
+            "psnr": psnr,
+            "out_format": out_ext.lstrip(".").upper(),
+            "kept_original": kept_original,
+            "before_b64": _encode_preview_data_uri(orig_p, ext_l),
+            "after_b64": _encode_preview_data_uri(target_p, out_ext),
+        }
