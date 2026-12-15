@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import shutil
 import sys
 import threading
@@ -100,7 +101,6 @@ async def guard_local_only(request: Request, call_next):
         # 会话令牌：只对写操作生效（见上方设计取舍第 1 条）
         expected = _expected_token()
         if expected:
-            import secrets
             got = request.headers.get(_TOKEN_HEADER, "")
             if not secrets.compare_digest(got, expected):
                 return JSONResponse(
@@ -249,7 +249,7 @@ def _ensure_heartbeat_thread() -> threading.Thread:
         return thread
 
 
-def _new_job(kind: str, title: str = "") -> str:
+def _new_job(kind: str, title: str = "", meta: Optional[dict] = None) -> str:
     """创建内存任务并登记到磁盘历史；title 供“任务历史”列表展示。"""
     job_id = uuid.uuid4().hex[:8]
     with JOBS_LOCK:
@@ -273,6 +273,7 @@ def _new_job(kind: str, title: str = "") -> str:
             "logs": [], "result": None, "error": None,
             "cancel": False,
             "created": time.time(),
+            "meta": dict(meta) if isinstance(meta, dict) else {},
         }
     # 磁盘写入放在 JOBS_LOCK 外：历史登记失败不影响任务本身
     try:
@@ -409,7 +410,9 @@ def _run_in_thread(job_id: str, fn) -> None:
         # 审核修复（高-2）：kind 在任务还在时先捕获，后面不依赖
         # JOBS[job_id] 下标（任务字典可能被清理删掉）
         with JOBS_LOCK:
-            kind = JOBS.get(job_id, {}).get("kind", "job")
+            job_entry = JOBS.get(job_id, {})
+            kind = job_entry.get("kind", "job")
+            job_meta = dict(job_entry.get("meta") or {})
         final = {"status": "done", "result": None, "error": None,
                  "traceback": None}
         try:
@@ -473,7 +476,7 @@ def _run_in_thread(job_id: str, fn) -> None:
             try:
                 jobstore.record_finish(
                     job_id, final["status"],
-                    summary=_history_summary(kind, final["result"]),
+                    summary=_history_summary(kind, final["result"], meta=job_meta),
                     error=final["error"])
             except Exception:
                 _LOG.warning("写入任务历史失败（%s），不影响任务结果",
@@ -503,6 +506,12 @@ def _options_from_dict(d: dict) -> OptimizeOptions:
     opts.audio_channels = int(d.get("audio_channels") or 0)
     opts.archive_strategy = d.get("archive_strategy") or "single"
     opts.use_cache = d.get("use_cache", True)
+    q_override = d.get("image_quality_override")
+    if q_override is not None and str(q_override).strip() != "":
+        try:
+            opts.image_quality_override = max(1, min(100, int(q_override)))
+        except (TypeError, ValueError, OverflowError):
+            pass
     cs = CharsetOptions()
     csd = d.get("charset", {})
     cs.base_latin = csd.get("base_latin", True)
@@ -524,7 +533,9 @@ def _clean_result(result: dict) -> dict:
 
 
 # 任务历史只留小字段：完整 report/changelog 可能几十 MB，绝不进历史。
-_HISTORY_FIELDS = ("mode", "total_before_bytes", "saved_bytes", "working_dir",
+_HISTORY_FIELDS = ("mode", "input_path", "preset", "max_image_dim",
+                   "charset_size", "lint_ok",
+                   "total_before_bytes", "saved_bytes", "working_dir",
                    "archive_output", "output", "destination", "changelog",
                    "charlist", "signed")
 _HISTORY_APK_FIELDS = ("apk_size", "optimizable", "est_saving",
@@ -544,6 +555,9 @@ def _absorb_history(summary: dict, data: dict) -> None:
             summary[key] = value
         elif isinstance(value, (bool, int, float)):
             summary[key] = value
+    validation = data.get("validation")
+    if isinstance(validation, dict) and validation.get("ran"):
+        summary["lint_ok"] = bool(validation.get("ok"))
     changes = data.get("changes")
     if isinstance(changes, (list, tuple, set, frozenset)):
         summary["changes"] = len(changes)
@@ -557,13 +571,18 @@ def _absorb_history(summary: dict, data: dict) -> None:
         summary["errors"] = len(errors)
 
 
-def _history_summary(kind: str, result) -> dict:
-    """从任务结果提取可 JSON 序列化的历史摘要（失败/取消返回空 dict）。"""
+def _history_summary(kind: str, result, meta: Optional[dict] = None) -> dict:
+    """从任务结果提取可 JSON 序列化的历史摘要（失败/取消只留元路径摘要）。"""
     del kind   # 目前所有任务共用同一套字段，保留参数便于将来分类型裁剪
-    if not isinstance(result, dict):
-        return {}
     summary: dict = {}
+    if isinstance(meta, dict):
+        _absorb_history(summary, meta)
+    if not isinstance(result, dict):
+        return summary
     _absorb_history(summary, result)
+    report = result.get("report")
+    if isinstance(report, dict) and type(report.get("charset_size")) is int:
+        summary["charset_size"] = report["charset_size"]
     # full 的结果是 {"optimize": ..., "package": ...}，摊平后取摘要
     for nested in ("optimize", "package"):
         child = result.get(nested)
@@ -733,7 +752,8 @@ def api_analyze(req: AnalyzeReq):
 
     # APK 走只读预分析：只读 ZIP 条目表，不解包、不建工作目录、不改原包
     if path.suffix.lower() == ".apk":
-        job_id = _new_job("analyze", title=path.name)
+        job_id = _new_job("analyze", title=path.name,
+                          meta={"input_path": str(path), "mode": "apk"})
 
         def apk_task():
             _job_log(job_id, "analyze",
@@ -751,7 +771,8 @@ def api_analyze(req: AnalyzeReq):
     # 真正的分析在 rtools.analysis（与 CLI 共用一份实现）——旧版这里
     # 另写了一份，且已经与 CLI 漂了（压缩包多成品在 GUI 里被静默取
     # 第一个、带源码的压缩包被判成 project）。
-    job_id = _new_job("analyze", title=path.name)
+    job_id = _new_job("analyze", title=path.name,
+                      meta={"input_path": str(path), "mode": req.mode})
 
     def task():
         progress = _job_progress(job_id)
@@ -800,7 +821,10 @@ def api_optimize(req: OptimizeReq):
     work_root, output_dir = str(work_path), str(out_path)
     work_path.mkdir(parents=True, exist_ok=True)
 
-    job_id = _new_job("optimize", title=path.name)
+    job_id = _new_job("optimize", title=path.name,
+                      meta={"input_path": str(path), "mode": mode,
+                            "preset": opts.preset,
+                            "max_image_dim": opts.max_image_dim})
     progress = _job_progress(job_id)
 
     def task():
@@ -862,7 +886,8 @@ def api_package(req: PackageReq):
     if not sdk:
         return JSONResponse({"ok": False,
                              "error": "找不到 Ren'Py SDK，请在设置里指定 SDK 目录"})
-    job_id = _new_job("package", title=path.name)
+    job_id = _new_job("package", title=path.name,
+                      meta={"input_path": str(path), "mode": "project"})
 
     def task():
         return packager.package_project(sdk, str(path), req.platforms,
@@ -906,7 +931,10 @@ def api_full(req: FullReq):
     output_dir = str(path.parent / "_rtools_output")
     work_path.mkdir(parents=True, exist_ok=True)
 
-    job_id = _new_job("full", title=path.name)
+    job_id = _new_job("full", title=path.name,
+                      meta={"input_path": str(path), "mode": "project",
+                            "preset": opts.preset,
+                            "max_image_dim": opts.max_image_dim})
     progress = _job_progress(job_id)
 
     def task():
@@ -1002,7 +1030,7 @@ def api_job_cancel(job_id: str):
 
 
 @app.get("/api/history")
-def api_history(limit: int = jobstore.DEFAULT_LIMIT):
+def api_history(request: Request, limit: int = jobstore.DEFAULT_LIMIT):
     """跨重启的任务历史（磁盘）。运行态靠心跳与进程判活识别中断。
 
     防御（2026-11-28 评审阻断 2）：历史是可选功能，读盘/加锁出问题
@@ -1015,6 +1043,14 @@ def api_history(limit: int = jobstore.DEFAULT_LIMIT):
         _LOG.warning("读取任务历史失败：%s", exc, exc_info=True)
         return {"ok": True, "jobs": [],
                 "warning": "任务历史读取失败，本次按空历史显示。"}
+    # 普通 GET 仍可列历史，载入配置所需的源路径仅随当前会话返回。
+    expected = _expected_token()
+    if expected and not secrets.compare_digest(
+            request.headers.get(_TOKEN_HEADER, "").encode(), expected.encode()):
+        for job in jobs:
+            summary = job.get("summary")
+            if isinstance(summary, dict) and "input_path" in summary:
+                job["summary"] = {k: v for k, v in summary.items() if k != "input_path"}
     return {"ok": True, "jobs": jobs}
 
 
@@ -1443,7 +1479,8 @@ def api_slimfont(req: FontSlimReq):
     cs.kana = csd.get("kana", False)
     cs.extra_chars = csd.get("extra_chars", "")
 
-    job_id = _new_job("slimfont", title=font.name)
+    job_id = _new_job("slimfont", title=font.name,
+                      meta={"input_path": str(font)})
     progress = _job_progress(job_id)
 
     def task():
@@ -1466,7 +1503,10 @@ def api_slimapk(req: SlimApkReq):
         if error:
             return JSONResponse({"ok": False, "error": error})
         keystore = str(ks_path)
-    job_id = _new_job("slimapk", title=path.name)
+    job_id = _new_job("slimapk", title=path.name,
+                      meta={"input_path": str(path), "mode": "apk",
+                            "preset": req.preset,
+                            "max_image_dim": req.max_image_dim})
     progress = _job_progress(job_id)
 
     def task():
@@ -1508,8 +1548,8 @@ def api_rpa_inspect(req: RpaInspectReq):
         return JSONResponse({"ok": False, "error": "请选择有效的文件（.rpa 封包）"})
     try:
         info = rpa_mod.inspect_archive(str(p))
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "无法读取封包，请检查文件是否完整、可读且版本受支持。"})
     entries = info.get("entries") or []
     truncated = len(entries) > _RPA_UI_MAX_ENTRIES
     if truncated:
@@ -1528,8 +1568,8 @@ def api_rpa_preview(req: RpaPreviewReq):
         return JSONResponse({"ok": False, "error": "封包路径不是普通文件"})
     try:
         preview = rpa_mod.preview_archive_entry(str(p), req.entry)
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "无法预览该条目，请重新检查封包并选择可预览的文件。"})
     return {"ok": True, "preview": preview}
 
 
@@ -1551,8 +1591,8 @@ def api_rpa_extract(req: RpaExtractReq):
             names=req.entries,
             filter_glob=req.filter_glob,
         )
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "解包失败，请检查封包完整性和目标目录写入权限。"})
     return {"ok": True, "result": res}
 
 
@@ -1570,8 +1610,8 @@ def api_rpa_pack(req: RpaPackReq):
         return JSONResponse({"ok": False, "error": error})
     try:
         res = rpa_mod.pack_directory(str(src_p), str(dest_p), dedup=bool(req.dedup))
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "打包失败，请检查源目录读取权限和目标位置。"})
     return {"ok": True, "result": res}
 
 
@@ -1591,8 +1631,8 @@ def api_rpa_dedup(req: RpaDedupReq):
         return JSONResponse({"ok": False, "error": "目标路径不能与原封包相同，禁止直接覆盖原件"})
     try:
         res = rpa_mod.dedup_repack(str(src_p), str(dest_p))
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "封包去重失败，请检查封包完整性和输出位置。"})
     return {"ok": True, "result": res}
 
 
@@ -1625,10 +1665,10 @@ def api_preview_image(req: ImagePreviewReq):
             max_dim=req.max_image_dim,
             png_quant=req.png_quant,
         )
-    except (rpa_mod.RpaError, ValueError) as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
-    except Exception as exc:
-        return JSONResponse({"ok": False, "error": f"试压预览失败：{exc}"})
+    except (rpa_mod.RpaError, ValueError, OSError):
+        return JSONResponse({"ok": False, "error": "图片读取失败，请检查文件格式和完整性。"})
+    except Exception:
+        return JSONResponse({"ok": False, "error": "试压预览失败，请更换图片或调整试压参数。"})
     return {"ok": True, "preview": preview}
 
 
