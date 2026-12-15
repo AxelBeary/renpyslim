@@ -104,6 +104,21 @@ function apiErr(d, fallback) {
 }
 
 /* ===================== 主题与语言 ===================== */
+// 以文本节点插入文件名、路径、日志和翻译。按钮仍走原有的事件委托。
+function uiNode(tag, className, ...children) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (tag === "button") el.type = "button";
+  el.append(...children);
+  return el;
+}
+
+function showMessage(target, kind, message, hint) {
+  const box = uiNode("div", "box " + kind, message || "");
+  if (hint) box.append(uiNode("br"), hint);
+  target.replaceChildren(box);
+}
+
 function applyThemeBtn() {
   const dark = document.documentElement.getAttribute("data-theme") === "dark";
   const btn = document.getElementById("themebtn");
@@ -412,15 +427,16 @@ function renderEnv() {
   if (pillTxt) pillTxt.textContent = (readyCnt === 4 ? t("env_tools_ok") : t("env_tools_miss")) + ` ${readyCnt}/4`;
 
   const row = (dotCls, label, detail) =>
-    `<div class="envlight"><span class="envlight-left"><i class="dot ${dotCls}"></i>${esc(label)}</span>` +
-    `<span class="envlight-detail">${esc(detail)}</span></div>`;
-  document.getElementById("envlights").innerHTML =
-    row(e.sdk_version ? "ok" : "miss", t("env_sdk"), e.sdk_version || t("env_sdk_miss")) +
-    row(e.ffmpeg ? "ok" : "miss", t("env_ffmpeg"), e.ffmpeg ? t("env_ready") : t("env_ff_miss")) +
-    row(e.java ? "ok" : "miss", t("env_java"), e.java ? t("env_ready") : t("env_java_miss")) +
-    row(e.sevenzip ? "ok" : "miss", t("env_7z"), e.sevenzip ? t("env_ready") : t("env_7z_miss")) +
-    row(e.oxipng ? "ok" : "opt", "oxipng", t(e.oxipng ? "env_opt_accel" : "env_opt_miss")) +
-    row(e.pngquant ? "ok" : "opt", "pngquant", t(e.pngquant ? "env_opt_accel" : "env_opt_miss"));
+    uiNode("div", "envlight",
+      uiNode("span", "envlight-left", uiNode("i", "dot " + dotCls), label),
+      uiNode("span", "envlight-detail", detail));
+  document.getElementById("envlights").replaceChildren(
+    row(e.sdk_version ? "ok" : "miss", t("env_sdk"), e.sdk_version || t("env_sdk_miss")),
+    row(e.ffmpeg ? "ok" : "miss", t("env_ffmpeg"), e.ffmpeg ? t("env_ready") : t("env_ff_miss")),
+    row(e.java ? "ok" : "miss", t("env_java"), e.java ? t("env_ready") : t("env_java_miss")),
+    row(e.sevenzip ? "ok" : "miss", t("env_7z"), e.sevenzip ? t("env_ready") : t("env_7z_miss")),
+    row(e.oxipng ? "ok" : "opt", "oxipng", t(e.oxipng ? "env_opt_accel" : "env_opt_miss")),
+    row(e.pngquant ? "ok" : "opt", "pngquant", t(e.pngquant ? "env_opt_accel" : "env_opt_miss")));
 
   const st = (ok, name, detail) =>
     `<div class="stat"><b style="color:${ok ? "var(--ok-ink)" : "var(--warn-ink)"}">` +
@@ -600,9 +616,12 @@ function renderRecent() {
   if (!row) return;
   if (!RECENT.length) { row.classList.add("hidden"); return; }
   row.classList.remove("hidden");
-  document.getElementById("recentbox").innerHTML = RECENT.map(p =>
-    `<span class="chip" title="${esc(p)}" data-path="${esc(p)}">` +
-    `${esc(middleTruncate(p, 38))}</span>`).join("");
+  document.getElementById("recentbox").replaceChildren(...RECENT.map(p => {
+    const chip = uiNode("span", "chip", middleTruncate(p, 38));
+    chip.title = p;
+    chip.dataset.path = p;
+    return chip;
+  }));
 }
 function useRecent(el) {
   const p = el.getAttribute("data-path");
@@ -638,12 +657,20 @@ async function analyze(forcedMode) {
   const gen = ANALYZE_GEN;
   ANALYZE_BUSY = true;
   document.getElementById("analyzebtn").disabled = true;
-  document.getElementById("analyzewarn").innerHTML =
-    `<div class="box ok"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px">` +
-    `<div id="analystate">${t("analyzing")}</div>` +
-    `<button type="button" class="btn ghost small" onclick="cancelAnalyze()">${esc(t("cancel"))}</button></div>` +
-    `<div class="progress ind" style="margin:8px 0"><i style="width:35%"></i></div>` +
-    `<div class="logbox" id="anlog" style="max-height:110px"></div></div>`;
+  const state = uiNode("div", "", t("analyzing"));
+  state.id = "analystate";
+  const cancel = uiNode("button", "btn ghost small", t("cancel"));
+  cancel.onclick = cancelAnalyze;
+  const header = uiNode("div", "row", state, cancel);
+  header.style.justifyContent = "space-between";
+  const fill = uiNode("i");
+  fill.style.width = "35%";
+  const progress = uiNode("div", "progress ind", fill);
+  progress.style.margin = "8px 0";
+  const log = uiNode("div", "logbox");
+  log.id = "anlog";
+  log.style.maxHeight = "110px";
+  document.getElementById("analyzewarn").replaceChildren(uiNode("div", "box ok", header, progress, log));
 
   // 自动探测路径形态（工程/成品/压缩包）
   try {
@@ -677,8 +704,7 @@ async function analyze(forcedMode) {
   }
   if (!d || d.ok !== true || !d.job) {
     finishAnalyze();
-    document.getElementById("analyzewarn").innerHTML =
-      `<div class="box err">${esc(apiErr(d || {}))}</div>`;
+    showMessage(document.getElementById("analyzewarn"), "err", apiErr(d || {}));
     return;
   }
   ANALYZE_JOB = d.job; ANALYZE_IDX = 0; ANALYZE_START = Date.now();
@@ -691,7 +717,7 @@ async function pollAnalyze(path, gen) {
   if (gen !== ANALYZE_GEN) return;
   if (!d.ok) {
     finishAnalyze();
-    document.getElementById("analyzewarn").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    showMessage(document.getElementById("analyzewarn"), "err", apiErr(d));
     return;
   }
   const logEl = document.getElementById("anlog");
@@ -713,13 +739,11 @@ async function pollAnalyze(path, gen) {
   }
   if (d.status === "canceled" || d.status === "error") finishAnalyze();
   if (d.status === "canceled") {
-    document.getElementById("analyzewarn").innerHTML =
-      `<div class="box warn">${esc(d.error || t("st_cancelled"))}</div>`;
+    showMessage(document.getElementById("analyzewarn"), "warn", d.error || t("st_cancelled"));
     return;
   }
   if (d.status === "error") {
-    document.getElementById("analyzewarn").innerHTML =
-      `<div class="box err">${esc(d.error)}<br>${t("analyze_err_next")}</div>`;
+    showMessage(document.getElementById("analyzewarn"), "err", d.error, t("analyze_err_next"));
     return;
   }
   const stateEl2 = document.getElementById("analystate");
@@ -861,55 +885,63 @@ function renderReportInsights(r, mode) {
     ["other", "bar-seg-oth", t("filter_other")],
   ].map(([k, cls, label]) => ({ cls, label, val: byKind[k] })).filter(x => x.val > 0);
 
-  const topImg = findLargestPreviewableImage(r);
-  const cmpBtnHtml = topImg
-    ? `<button type="button" class="btn soft-primary small" data-preview-path="${esc(topImg.path)}"` +
-      (topImg.rpa ? ` data-preview-rpa="${esc(topImg.rpa)}"` : "") +
-      `>${esc(t("btn_try_cmp_short"))}</button>`
-    : "";
-
-  let barHtml = "";
+  box.replaceChildren();
   if (total > 0) {
-    barHtml = `<div class="bar-stack">` +
-      segDefs.map(s => `<span class="${s.cls}" style="width:${(s.val / total * 100).toFixed(1)}%" title="${esc(s.label)}: ${esc(fmtSize(s.val))}"></span>`).join("") +
-      `</div><div class="insights-toolbar"><div class="bar-legend">` +
-      segDefs.map(s => `<span class="bar-legend-item"><i class="bar-dot ${s.cls}"></i>${esc(s.label)} ${esc(fmtSize(s.val))}</span>`).join("") +
-      `</div>${cmpBtnHtml}</div>`;
+    const stack = uiNode("div", "bar-stack");
+    const legend = uiNode("div", "bar-legend");
+    for (const s of segDefs) {
+      const segment = uiNode("span", s.cls);
+      segment.style.width = (s.val / total * 100).toFixed(1) + "%";
+      segment.title = s.label + ": " + fmtSize(s.val);
+      stack.append(segment);
+      legend.append(uiNode("span", "bar-legend-item", uiNode("i", "bar-dot " + s.cls),
+        s.label + " " + fmtSize(s.val)));
+    }
+    const toolbar = uiNode("div", "insights-toolbar", legend);
+    const topImg = findLargestPreviewableImage(r);
+    if (topImg) {
+      const button = uiNode("button", "btn soft-primary small", t("btn_try_cmp_short"));
+      button.dataset.previewPath = topImg.path;
+      if (topImg.rpa) button.dataset.previewRpa = topImg.rpa;
+      toolbar.append(button);
+    }
+    box.append(stack, toolbar);
   }
-
-  let caseHtml = "";
   if (r.case_mismatches && r.case_mismatches.length) {
-    const samples = r.case_mismatches.slice(0, 4)
-      .map(m => `<code>${esc(m.ref)}</code> ≠ <code>${esc(m.actual)}</code>`).join(" · ");
-    caseHtml = `<div class="box warn" style="margin-top:8px"><b>${esc(tf("insight_case_title", { n: r.case_mismatches.length }))}</b> ` +
-      `${esc(t("insight_case_desc"))}<br>${samples}</div>`;
+    const title = tf("insight_case_title", { n: r.case_mismatches.length });
+    const warning = uiNode("div", "box warn", uiNode("b", "", title), " ", t("insight_case_desc"), uiNode("br"));
+    warning.style.marginTop = "8px";
+    r.case_mismatches.slice(0, 4).forEach((m, i) => {
+      if (i) warning.append(" · ");
+      warning.append(uiNode("code", "", m.ref), " ≠ ", uiNode("code", "", m.actual));
+    });
+    box.append(warning);
   }
 
   // Top 体积大户放进详情卡前部（默认折叠保首屏紧凑，点开立现）
   const hogs = entries.slice().sort((a, b) => ((b.asset && b.asset.size) || 0) - ((a.asset && a.asset.size) || 0)).slice(0, 5);
   const maxHog = Math.max(1, ...hogs.map(e => (e.asset && e.asset.size) || 0));
   const canPrev = r.root && !isArchiveName(r.root);
-  const hogsHtml = hogs.length
-    ? `<div class="insight-card" style="margin-top:10px"><div class="insight-title">${esc(t("insight_hogs"))}</div><div class="hog-list">` +
-      hogs.map(e => {
-        const a = e.asset || {};
-        const w = Math.max(4, Math.round(((a.size || 0) / maxHog) * 100));
-        const isImg = canPrev && a.kind === "image" && /\.(png|jpe?g|webp)$/i.test(a.rel || "");
-        let prevBtn = "";
-        if (isImg) {
-          const fPath = a.in_rpa && a.rpa_name ? joinLocalPath(r.root, "game/" + a.rpa_name) : joinLocalPath(r.root, a.rel);
-          const rpaAttr = a.in_rpa ? ` data-preview-rpa="${esc(a.rel)}"` : "";
-          prevBtn = `<button type="button" class="btn ghost small" style="height:24px;padding:0 8px;font-size:11.5px" data-preview-path="${esc(fPath)}"${rpaAttr}>${esc(t("btn_preview"))}</button>`;
-        } else {
-          prevBtn = `<span class="note">${esc(t("kinds")[a.kind] || a.kind || "")}</span>`;
-        }
-        return `<div class="hog-row"><span class="hog-name" title="${esc(a.rel)}">${esc(a.rel)}</span>` +
-          `<span class="hog-size">${fmtSize(a.size)}</span>${prevBtn}` +
-          `<div class="hog-bar"><i style="width:${w}%"></i></div></div>`;
-      }).join("") + `</div></div>`
-    : "";
+  const rows = hogs.map(e => {
+    const a = e.asset || {};
+    const name = uiNode("span", "hog-name", a.rel || "");
+    name.title = a.rel || "";
+    let action;
+    if (canPrev && a.kind === "image" && /\.(png|jpe?g|webp)$/i.test(a.rel || "")) {
+      action = uiNode("button", "btn ghost small", t("btn_preview"));
+      action.style.cssText = "height:24px;padding:0 8px;font-size:11.5px";
+      const inArchive = a.in_rpa && a.rpa_name;
+      action.dataset.previewPath = joinLocalPath(r.root, inArchive ? "game/" + a.rpa_name : a.rel);
+      if (inArchive) action.dataset.previewRpa = a.rel;
+    } else {
+      action = uiNode("span", "note", t("kinds")[a.kind] || a.kind || "");
+    }
+    const fill = uiNode("i");
+    fill.style.width = Math.max(4, Math.round(((a.size || 0) / maxHog) * 100)) + "%";
+    return uiNode("div", "hog-row", name, uiNode("span", "hog-size", fmtSize(a.size)),
+      action, uiNode("div", "hog-bar", fill));
+  });
 
-  box.innerHTML = barHtml + caseHtml;
   const det = document.getElementById("reportdetails");
   if (det) {
     let slot = document.getElementById("reporthogslot");
@@ -919,7 +951,14 @@ function renderReportInsights(r, mode) {
       const inner = det.querySelector("div");
       if (inner) inner.insertBefore(slot, inner.firstChild);
     }
-    slot.innerHTML = hogsHtml;
+    if (rows.length) {
+      const card = uiNode("div", "insight-card", uiNode("div", "insight-title", t("insight_hogs")),
+        uiNode("div", "hog-list", ...rows));
+      card.style.marginTop = "10px";
+      slot.replaceChildren(card);
+    } else {
+      slot.replaceChildren();
+    }
   }
 }
 
@@ -1000,18 +1039,25 @@ function renderReport(r, mode, targets) {
 }
 
 /* ===================== 路径动作（打开/定位/复制）与导出 ===================== */
-function pathActionButtons(items) {
-  if (!items || !items.length) return "";
-  let html = `<div class="row actions" role="group" aria-label="${esc(t("path_actions"))}">`;
-  let has = false;
-  for (const it of items) {
+function pathActionGroup(items) {
+  const group = uiNode("div", "row actions");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", t("path_actions"));
+  for (const it of items || []) {
     if (!it || !it.path) continue;
     const label = it.label || t(it.kind === "copy" ? "copy_path" : it.kind === "file" ? "locate_file" : "open_dir");
     const attr = it.kind === "copy" ? "data-copy" : it.kind === "file" ? "data-locate" : "data-open-dir";
-    html += `<button type="button" class="btn ghost small" ${attr}="${esc(it.path)}" aria-label="${esc(label)}">${esc(label)}</button>`;
-    has = true;
+    const button = uiNode("button", "btn ghost small", label);
+    button.setAttribute(attr, it.path);
+    button.setAttribute("aria-label", label);
+    group.append(button);
   }
-  return has ? html + `</div>` : "";
+  return group;
+}
+
+function pathActionButtons(items) {
+  const group = pathActionGroup(items);
+  return group.childElementCount ? uiNode("div", "", group).innerHTML : "";
 }
 
 async function revealPath(path, reveal) {
@@ -1134,12 +1180,13 @@ function renderSceneCards() {
   const box = document.getElementById("scenecards");
   if (!box) return;
   const items = SCENE_DEFS[MODE] || SCENE_DEFS.dist;
-  box.innerHTML = items.map(s => {
-    const on = (!CUSTOM_MODIFIED && ACTIVE_SCENE === s.id) ? " on" : "";
-    const tag = s.rec
-      ? `<span class="scene-tag">${esc(t("scene_rec"))}</span>`
-      : (s.exp ? `<span class="scene-tag warn">Exp</span>` : "");
-    let estLine = "";
+  box.replaceChildren(...items.map(s => {
+    const head = uiNode("div", "scene-head", uiNode("b", "", t(s.title)));
+    if (s.rec) head.append(uiNode("span", "scene-tag", t("scene_rec")));
+    else if (s.exp) head.append(uiNode("span", "scene-tag warn", "Exp"));
+    const card = uiNode("button", "scene-card", head);
+    card.classList.toggle("on", !CUSTOM_MODIFIED && ACTIVE_SCENE === s.id);
+    card.dataset.scene = s.id;
     if (REPORT && REPORT.report) {
       const simOpts = {
         do_images: true, do_audio: true, do_fonts: true,
@@ -1157,13 +1204,14 @@ function renderSceneCards() {
       const tot = Number(REPORT.report.total_size || 0);
       if (tot > 0) {
         const pct = Math.min(99, (est / tot) * 100).toFixed(1);
-        estLine = `<div class="scene-est">-${fmtSize(est)} <span style="font-size:12px;font-weight:600">(-${pct}%)</span></div>`;
+        const percent = uiNode("span", "", "(-" + pct + "%)");
+        percent.style.cssText = "font-size:12px;font-weight:600";
+        card.append(uiNode("div", "scene-est", "-" + fmtSize(est) + " ", percent));
       }
     }
-    return `<button type="button" class="scene-card${on}" data-scene="${esc(s.id)}">` +
-      `<div class="scene-head"><b>${esc(t(s.title))}</b>${tag}</div>` +
-      `${estLine}<small>${esc(t(s.desc))}</small></button>`;
-  }).join("");
+    card.append(uiNode("small", "", t(s.desc)));
+    return card;
+  }));
 
   const badge = document.getElementById("customdiffbadge");
   const reset = document.getElementById("resetpresetbtn");
@@ -1652,10 +1700,12 @@ async function refreshQueue() {
   if (!active.length) { panel.classList.add("hidden"); return; }
   panel.classList.remove("hidden");
   const states = t("q_states");
-  document.getElementById("queuelist").innerHTML = active.map(j =>
-    `<div class="qitem"><span>${esc(kindName(j.kind))} · ` +
-    `<span class="qstate">${esc(states[j.status] || j.status)}</span></span>` +
-    `<button class="btn ghost small" data-qid="${esc(j.id)}">${esc(t("cancel"))}</button></div>`).join("");
+  document.getElementById("queuelist").replaceChildren(...active.map(j => {
+    const cancel = uiNode("button", "btn ghost small", t("cancel"));
+    cancel.dataset.qid = j.id;
+    return uiNode("div", "qitem", uiNode("span", "", kindName(j.kind) + " · ",
+      uiNode("span", "qstate", states[j.status] || j.status)), cancel);
+  }));
 }
 
 const RESUMABLE_KINDS = ["optimize", "full", "package", "slimapk"];
@@ -1888,10 +1938,14 @@ function renderFontSrcTags() {
   const box = document.getElementById("fssrc_tags");
   if (!inp || !box) return;
   const parts = inp.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-  box.innerHTML = parts.map((p, idx) =>
-    `<span class="src-tag" title="${esc(p)}">${esc(middleTruncate(p, 42))}` +
-    `<button type="button" data-rm-fsrc="${idx}" aria-label="Remove">×</button></span>`
-  ).join("");
+  box.replaceChildren(...parts.map((p, idx) => {
+    const remove = uiNode("button", "", "×");
+    remove.dataset.rmFsrc = idx;
+    remove.setAttribute("aria-label", "Remove");
+    const tag = uiNode("span", "src-tag", middleTruncate(p, 42), remove);
+    tag.title = p;
+    return tag;
+  }));
 }
 
 async function runFontSlim() {
@@ -1899,8 +1953,10 @@ async function runFontSlim() {
   const srcRaw = document.getElementById("fs_src").value.trim();
   if (!font || !srcRaw) { toast(t("fill_font")); return; }
   const sources = srcRaw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
-  document.getElementById("fsresult").innerHTML =
-    `<div class="box ok">${t("font_running")}<div class="logbox" id="fslog" style="margin-top:8px;max-height:140px"></div></div>`;
+  const log = uiNode("div", "logbox");
+  log.id = "fslog";
+  log.style.cssText = "margin-top:8px;max-height:140px";
+  document.getElementById("fsresult").replaceChildren(uiNode("div", "box ok", t("font_running"), log));
   document.getElementById("fsrun").disabled = true;
   FS_GEN++;
   const gen = FS_GEN;
@@ -2215,7 +2271,7 @@ async function loadHistory() {
   const state = document.getElementById("histstate");
   const list = document.getElementById("histlist");
   if (state && !HISTORY) state.textContent = t("hist_loading");
-  const d = await api("/api/history?limit=20");
+  const d = await api("/api/history?limit=20", undefined, "GET");
   if (!d || d.ok !== true || !Array.isArray(d.jobs)) {
     HISTORY = [];
     const reason = apiErr(d, "");
@@ -2253,7 +2309,7 @@ function renderHistory() {
     return;
   }
   state.textContent = "";
-  list.innerHTML = jobs.map(job => {
+  list.replaceChildren(...jobs.map(job => {
     const status = String(job.status || "unknown");
     const saved = jobSaved(job);
     const artifact = jobArtifact(job);
@@ -2264,29 +2320,30 @@ function renderHistory() {
     if (inputPath) sub.push(middleTruncate(inputPath, 54));
     if (s.lint_ok === true) sub.push("Lint ✓");
     const dotColor = status === "done" ? "var(--ok)" : (status === "running" || status === "queued" ? "var(--warn)" : "var(--err)");
-    let acts = "";
+    const actions = uiNode("div", "hist-actions");
     if (artifact) {
-      acts += pathActionButtons([{ kind: looksLikeFile(artifact) ? "file" : "dir", path: artifact, label: t("hist_locate") }]);
+      actions.append(pathActionGroup([{kind: looksLikeFile(artifact) ? "file" : "dir",
+        path: artifact, label: t("hist_locate")}]));
     }
     if (inputPath) {
-      acts += `<button type="button" class="btn subtle small" data-reload-id="${esc(job.id)}">${esc(t("hist_reload"))}</button>`;
+      const reload = uiNode("button", "btn subtle small", t("hist_reload"));
+      reload.dataset.reloadId = job.id;
+      actions.append(reload);
     }
-    return `<div class="histrow" role="listitem">` +
-      `<span class="dot" style="background:${dotColor}"></span>` +
-      `<div class="hist-main">` +
-      `<div class="hist-head">` +
-      `<span class="hist-title">${esc(historyTitle(job))}</span>` +
-      `<span class="hist-badge st-${esc(status)}">${esc(historyStatus(job))}</span>` +
-      `<span class="pill neutral">${esc(historyKind(job.kind))}</span>` +
-      (saved != null && saved > 0 ? `<span class="pill ok tnum">${esc(tf("hist_saved", { s: fmtSize(saved) }))}</span>` : "") +
-      `</div>` +
-      (sub.length ? `<div class="hist-sub">${sub.map(esc).join(" · ")}</div>` : "") +
-      (err ? `<div class="hist-sub hist-error">${esc(err.length > 160 ? err.slice(0, 157) + "…" : err)}</div>` : "") +
-      `</div>` +
-      `<span class="hist-time">${esc(historyTime(job.finished || job.created))}</span>` +
-      `<div class="hist-actions">${acts}</div>` +
-      `</div>`;
-  }).join("");
+    const dot = uiNode("span", "dot");
+    dot.style.background = dotColor;
+    const head = uiNode("div", "hist-head", uiNode("span", "hist-title", historyTitle(job)),
+      uiNode("span", "hist-badge st-" + status, historyStatus(job)),
+      uiNode("span", "pill neutral", historyKind(job.kind)));
+    if (saved > 0) head.append(uiNode("span", "pill ok tnum", tf("hist_saved", {s: fmtSize(saved)})));
+    const main = uiNode("div", "hist-main", head);
+    if (sub.length) main.append(uiNode("div", "hist-sub", sub.join(" · ")));
+    if (err) main.append(uiNode("div", "hist-sub hist-error", err.length > 160 ? err.slice(0, 157) + "…" : err));
+    const row = uiNode("div", "histrow", dot, main,
+      uiNode("span", "hist-time", historyTime(job.finished || job.created)), actions);
+    row.setAttribute("role", "listitem");
+    return row;
+  }));
 }
 
 async function clearHistory() {
@@ -2438,11 +2495,13 @@ function renderRpaView() {
   const dedupVal = (arc.dedup_potential_bytes || 0) > 0
     ? fmtSize(arc.dedup_potential_bytes)
     : ((arc.already_deduped_bytes || 0) > 0 ? fmtSize(arc.already_deduped_bytes) : "0 KB");
-  document.getElementById("rpastats").innerHTML =
-    `<div class="stat"><b>${arc.total_files}</b><span>${esc(t("rpa_stat_files"))}</span></div>` +
-    `<div class="stat"><b>${fmtSize(arc.archive_size)}</b><span>${esc(t("rpa_stat_arc"))}</span></div>` +
-    `<div class="stat"><b>${fmtSize(arc.total_bytes)}</b><span>${esc(t("rpa_stat_raw"))}</span></div>` +
-    `<div class="stat${arc.dedup_potential_bytes > 0 ? " big" : ""}"><b>${dedupVal}</b><span>${esc(t("rpa_stat_dedup"))}</span></div>`;
+  const stat = (value, key, big = false) => uiNode("div", big ? "stat big" : "stat",
+    uiNode("b", "", value), uiNode("span", "", t(key)));
+  document.getElementById("rpastats").replaceChildren(
+    stat(arc.total_files, "rpa_stat_files"),
+    stat(fmtSize(arc.archive_size), "rpa_stat_arc"),
+    stat(fmtSize(arc.total_bytes), "rpa_stat_raw"),
+    stat(dedupVal, "rpa_stat_dedup", arc.dedup_potential_bytes > 0));
 
   const bk = arc.by_kind || {};
   const segs = [
@@ -2528,8 +2587,8 @@ async function extractSingleRpaEntry(name) {
   }
   const r = d.result;
   if (box) {
-    box.innerHTML = `<div class="box ok">${esc(tf("rpa_extract_done", { n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir }))}</div>` +
-      pathActionButtons([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]);
+    showMessage(box, "ok", tf("rpa_extract_done", { n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir }));
+    box.append(pathActionGroup([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]));
   }
 }
 
@@ -2587,8 +2646,8 @@ async function extractRpa(selectedOnly) {
   }
   const r = d.result;
   if (box) {
-    box.innerHTML = `<div class="box ok">${esc(tf("rpa_extract_done", { n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir }))}</div>` +
-      pathActionButtons([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]);
+    showMessage(box, "ok", tf("rpa_extract_done", { n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir }));
+    box.append(pathActionGroup([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]));
   }
 }
 
@@ -2606,10 +2665,10 @@ async function dedupRpa() {
   }
   const r = d.result;
   if (box) {
-    box.innerHTML = `<div class="box ok">${esc(tf("rpa_dedup_done", {
+    showMessage(box, "ok", tf("rpa_dedup_done", {
       old: fmtSize(r.old_size), neu: fmtSize(r.new_size), s: fmtSize(r.saved_bytes),
-    }))}<br>${esc(r.output)}</div>` +
-      pathActionButtons([{ kind: "file", path: r.output, label: t("locate_output") }, { kind: "copy", path: r.output }]);
+    }), r.output);
+    box.append(pathActionGroup([{ kind: "file", path: r.output, label: t("locate_output") }, { kind: "copy", path: r.output }]));
   }
 }
 
@@ -2629,10 +2688,10 @@ async function packRpa() {
   }
   const r = d.result;
   if (box) {
-    box.innerHTML = `<div class="box ok">${esc(tf("rpa_pack_done", {
+    showMessage(box, "ok", tf("rpa_pack_done", {
       n: r.total_files, raw: fmtSize(r.total_bytes), arc: fmtSize(r.archive_bytes), dedup: fmtSize(r.dedup_saved_bytes),
-    }))}<br>${esc(r.output)}</div>` +
-      pathActionButtons([{ kind: "file", path: r.output, label: t("locate_output") }, { kind: "copy", path: r.output }]);
+    }), r.output);
+    box.append(pathActionGroup([{ kind: "file", path: r.output, label: t("locate_output") }, { kind: "copy", path: r.output }]));
   }
 }
 

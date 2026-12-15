@@ -32,6 +32,51 @@ STATIC = ROOT / "web" / "static"
 BASE_URL = "http://127.0.0.1:52786"
 
 
+@pytest.mark.parametrize("operation,handler", [
+    ("rpa/inspect", "inspect_archive"),
+    ("rpa/preview", "preview_archive_entry"),
+    ("rpa/extract", "extract_archive_entries"),
+    ("rpa/pack", "pack_directory"),
+    ("rpa/dedup", "dedup_repack"),
+    ("preview-image", "preview_image_compression"),
+    ("preview-image", "unexpected"),
+])
+def test_web_errors_use_public_messages(tmp_path, monkeypatch, operation, handler):
+    source = tmp_path / "test.rpa"
+    source.touch()
+    detail = "internal diagnostic"
+
+    def fail(*args, **kwargs):
+        if handler == "unexpected":
+            raise RuntimeError(detail)
+        if operation == "preview-image":
+            raise ValueError(detail)
+        raise app_mod.rpa_mod.RpaError(detail)
+
+    if operation == "preview-image":
+        monkeypatch.setattr(app_mod.image_optimizer, "preview_image_compression", fail)
+    else:
+        monkeypatch.setattr(app_mod.rpa_mod, handler, fail)
+    body = {"src": str(tmp_path)} if operation == "rpa/pack" else {"path": str(source)}
+    if operation == "rpa/preview":
+        body["entry"] = "sample.png"
+    with TestClient(app_mod.app, base_url=BASE_URL) as client:
+        data = client.post("/api/" + operation, json=body).json()
+    assert data["ok"] is False and data["error"]
+    assert detail not in data["error"]
+
+
+def test_history_source_path_is_session_only(monkeypatch):
+    monkeypatch.setenv(app_mod._TOKEN_ENV, "test-session")
+    monkeypatch.setattr(app_mod.jobstore, "list_jobs", lambda limit: [
+        {"summary": {"preset": "balanced", "input_path": "demo"}}])
+    with TestClient(app_mod.app, base_url=BASE_URL) as client:
+        public = client.get("/api/history").json()
+        assert public["jobs"][0]["summary"] == {"preset": "balanced"}
+        private = client.get("/api/history", headers={app_mod._TOKEN_HEADER: "test-session"}).json()
+        assert private["jobs"][0]["summary"]["input_path"] == "demo"
+
+
 def test_options_from_dict_passes_and_clamps_image_quality_override():
     o_default = app_mod._options_from_dict({})
     assert o_default.image_quality_override is None

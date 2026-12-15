@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import shutil
 import sys
 import threading
@@ -100,7 +101,6 @@ async def guard_local_only(request: Request, call_next):
         # 会话令牌：只对写操作生效（见上方设计取舍第 1 条）
         expected = _expected_token()
         if expected:
-            import secrets
             got = request.headers.get(_TOKEN_HEADER, "")
             if not secrets.compare_digest(got, expected):
                 return JSONResponse(
@@ -1030,7 +1030,7 @@ def api_job_cancel(job_id: str):
 
 
 @app.get("/api/history")
-def api_history(limit: int = jobstore.DEFAULT_LIMIT):
+def api_history(request: Request, limit: int = jobstore.DEFAULT_LIMIT):
     """跨重启的任务历史（磁盘）。运行态靠心跳与进程判活识别中断。
 
     防御（2026-11-28 评审阻断 2）：历史是可选功能，读盘/加锁出问题
@@ -1043,6 +1043,14 @@ def api_history(limit: int = jobstore.DEFAULT_LIMIT):
         _LOG.warning("读取任务历史失败：%s", exc, exc_info=True)
         return {"ok": True, "jobs": [],
                 "warning": "任务历史读取失败，本次按空历史显示。"}
+    # 普通 GET 仍可列历史，载入配置所需的源路径仅随当前会话返回。
+    expected = _expected_token()
+    if expected and not secrets.compare_digest(
+            request.headers.get(_TOKEN_HEADER, "").encode(), expected.encode()):
+        for job in jobs:
+            summary = job.get("summary")
+            if isinstance(summary, dict) and "input_path" in summary:
+                job["summary"] = {k: v for k, v in summary.items() if k != "input_path"}
     return {"ok": True, "jobs": jobs}
 
 
@@ -1540,8 +1548,8 @@ def api_rpa_inspect(req: RpaInspectReq):
         return JSONResponse({"ok": False, "error": "请选择有效的文件（.rpa 封包）"})
     try:
         info = rpa_mod.inspect_archive(str(p))
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "无法读取封包，请检查文件是否完整、可读且版本受支持。"})
     entries = info.get("entries") or []
     truncated = len(entries) > _RPA_UI_MAX_ENTRIES
     if truncated:
@@ -1560,8 +1568,8 @@ def api_rpa_preview(req: RpaPreviewReq):
         return JSONResponse({"ok": False, "error": "封包路径不是普通文件"})
     try:
         preview = rpa_mod.preview_archive_entry(str(p), req.entry)
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "无法预览该条目，请重新检查封包并选择可预览的文件。"})
     return {"ok": True, "preview": preview}
 
 
@@ -1583,8 +1591,8 @@ def api_rpa_extract(req: RpaExtractReq):
             names=req.entries,
             filter_glob=req.filter_glob,
         )
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "解包失败，请检查封包完整性和目标目录写入权限。"})
     return {"ok": True, "result": res}
 
 
@@ -1602,8 +1610,8 @@ def api_rpa_pack(req: RpaPackReq):
         return JSONResponse({"ok": False, "error": error})
     try:
         res = rpa_mod.pack_directory(str(src_p), str(dest_p), dedup=bool(req.dedup))
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "打包失败，请检查源目录读取权限和目标位置。"})
     return {"ok": True, "result": res}
 
 
@@ -1623,8 +1631,8 @@ def api_rpa_dedup(req: RpaDedupReq):
         return JSONResponse({"ok": False, "error": "目标路径不能与原封包相同，禁止直接覆盖原件"})
     try:
         res = rpa_mod.dedup_repack(str(src_p), str(dest_p))
-    except rpa_mod.RpaError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
+    except (rpa_mod.RpaError, OSError):
+        return JSONResponse({"ok": False, "error": "封包去重失败，请检查封包完整性和输出位置。"})
     return {"ok": True, "result": res}
 
 
@@ -1657,10 +1665,10 @@ def api_preview_image(req: ImagePreviewReq):
             max_dim=req.max_image_dim,
             png_quant=req.png_quant,
         )
-    except (rpa_mod.RpaError, ValueError) as exc:
-        return JSONResponse({"ok": False, "error": str(exc)})
-    except Exception as exc:
-        return JSONResponse({"ok": False, "error": f"试压预览失败：{exc}"})
+    except (rpa_mod.RpaError, ValueError, OSError):
+        return JSONResponse({"ok": False, "error": "图片读取失败，请检查文件格式和完整性。"})
+    except Exception:
+        return JSONResponse({"ok": False, "error": "试压预览失败，请更换图片或调整试压参数。"})
     return {"ok": True, "preview": preview}
 
 

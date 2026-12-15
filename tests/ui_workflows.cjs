@@ -10,7 +10,11 @@ function element() {
   const classes = new Set();
   return {
     value: "", textContent: "", checked: false, style: { setProperty() {} },
-    setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {},
+    children: [], dataset: {}, attrs: {},
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    setAttribute(key, value) { this.attrs[key] = value; },
+    removeAttribute() {}, focus() {}, scrollIntoView() {},
     querySelectorAll: () => [],
     classList: {
       add: name => classes.add(name), remove: name => classes.delete(name),
@@ -28,7 +32,7 @@ const nodes = new Map(Array.from(read("index.html").matchAll(/\bid="([^"]+)"/g),
   m => [m[1], element()]));
 const el = id => nodes.get(id);
 const ctx = vm.createContext({
-  document: { getElementById: el, querySelectorAll: () => [], body: element() },
+  document: { createElement: element, getElementById: el, querySelectorAll: () => [], body: element() },
   navigator: { language: "zh" }, matchMedia: () => ({ matches: true, addEventListener() {} }),
   setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
 });
@@ -37,6 +41,27 @@ run(read("i18n.js"));
 run(read("app.js").split("(function bootstrap()")[0]);
 
 async function checkWorkflows() {
+  // 路径在最近项目、字体来源、历史中按原文字面显示，保留按钮委托所需的 ID。
+  const path = "demo & draft (1)";
+  run('RECENT = ["demo & draft (1)"]; HISTORY = [{id:"demo", status:"done", kind:"optimize", summary:{input_path: RECENT[0]}}]');
+  ctx.renderRecent();
+  assert.equal(el("recentbox").children[0].dataset.path, path);
+  el("fs_src").value = path;
+  ctx.renderFontSrcTags();
+  assert.equal(el("fssrc_tags").children[0].title, path);
+  ctx.renderHistory();
+  const historyRow = el("histlist").children[0];
+  assert.equal(historyRow.children[1].children[1].children[0], path);
+  assert.equal(historyRow.children[3].children[0].dataset.reloadId, "demo");
+  nodes.set("reporthogslot", element());
+  ctx.renderReportInsights({root: "demo", entries: [{asset: {
+    kind: "image", size: 1024, rel: "A & B.png", in_rpa: true, rpa_name: "art.rpa",
+  }}], case_mismatches: [{ref: "A.png", actual: "a.png"}]}, "project");
+  const preview = el("reportinsights").children[1].children[1];
+  assert.equal(preview.dataset.previewPath, "demo/game/art.rpa");
+  assert.equal(preview.dataset.previewRpa, "A & B.png");
+  assert.equal(el("reporthogslot").children.length, 1);
+
   // 推荐档不缩图，切换方案清理高危操作，关闭所有类别时不能回退到报告的总预估。
   for (const id of ["opt_remap", "opt_quant", "in_place", "q_unused", "opt_decompile"]) {
     el(id).checked = true;

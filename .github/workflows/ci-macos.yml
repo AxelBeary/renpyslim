@@ -13,6 +13,9 @@ on:
       - "screenshots/**"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-macos-${{ github.ref }}
   cancel-in-progress: true
