@@ -1,13 +1,18 @@
 "use strict";
 
 /* ======================================================================
-   界面业务逻辑：主题、导航、分析/优化/APK/字体流程与结果渲染。
-   文案与日志翻译在 i18n.js，样式在 styles.css。
+   RenPySlim UI v2 — 业务逻辑层
+   统一工作台三阶段流、预设/专家单一状态同步、实景画质直拖与回写、
+   RPA 可排序双栏、一级任务历史、安全令牌与断线重连。
+   文案与日志翻译在 i18n.js，设计系统与动效在 styles.css。
    ====================================================================== */
 
 /* ===================== 全局状态 ===================== */
 let MODE = "project";          // 工作流模式：project / dist
-let VIEW = "project";          // 当前视图：project / dist / font / settings
+let VIEW = "project";          // 当前视图：project / rpa / apk / font / history / settings
+let WB_STAGE = 1;              // 智能工作台阶段：1 导入 / 2 体检与方案 / 3 执行与战报
+let HAS_RUN_JOB = false;
+let IS_ARCHIVE_INPUT = false;
 
 let REPORT = null;             // 最近一次分析报告 {report, mode, root}
 let LAST_RESULT = null;        // 最近一次执行结果（切语言时重渲染）
@@ -19,27 +24,36 @@ let ANALYZE_JOB = null, ANALYZE_IDX = 0, ANALYZE_START = 0,
 let APK_ANALYZE_JOB = null, APK_ANALYZE_IDX = 0, APK_ANALYZE_START = 0,
     APK_ANALYZE_GEN = 0, APK_ANALYZE_BUSY = false, APK_LOG_LINES = [];
 let FS_JOB = null, FS_IDX = 0, FS_RESULT = null, FS_GEN = 0;
-let HISTORY = null;            // null = 还没加载过；[] = 加载过且为空
+let HISTORY = null;            // null = 未加载；[] = 空
+let HIST_FILTER = "all";       // all / done / fail
 let MODAL = { resolve: null, lastFocus: null };
 let TOAST_TIMER = null;
+
 let ACTIVE_SCENE = null;
+let CUSTOM_MODIFIED = false;
+let IMAGE_QUALITY_OVERRIDE = null; // 试压回写或专家滑块微调后的显式质量值
 let REPORT_KIND_FILTER = "all";
+
 let RPA_ARCHIVE = null;
 let RPA_KIND_FILTER = "all";
+let RPA_SORT_BY = "size";      // size / name
+let RPA_SORT_DESC = true;
 let RPA_SELECTED = new Set();
 let RPA_ACTIVE_ENTRY = null;
+
 let PREV_CTX = null;
 let PREV_TIMER = null;
 let PREV_REQ_GEN = 0;
+let CMP_SPLIT = 50;
+let CMP_ZOOM = 1;
+let CMP_PAN_X = 0;
+let CMP_PAN_Y = 0;
+let CMP_FMT = "webp";          // webp / quant / lossless
+
 let RUN_TIMER = null;
 let RUN_START_MS = 0;
 
-/* ===================== 会话令牌（只影响写操作） =====================
-   宿主进程启动时生成令牌，通过 URL 的 ?t=... 交给浏览器（见 main.py）。
-   浏览器把它存进 sessionStorage 并在每个写请求上带 X-RenPySlim-Token。
-   为什么不用 Cookie：Cookie 会被同机其它进程从浏览器之外的通道拿到，
-   而这里要防的正是"同机另一个进程冒充本页面调接口"。
-   GET 不需要令牌（只读查询），所以地址栏直连、CI 探活都照旧。 */
+/* ===================== 会话令牌（仅写操作携带） ===================== */
 const TOKEN_KEY = "rps-token";
 function takeTokenFromUrl() {
   try {
@@ -47,7 +61,6 @@ function takeTokenFromUrl() {
     const t = u.searchParams.get("t");
     if (t) {
       sessionStorage.setItem(TOKEN_KEY, t);
-      // 从地址栏抹掉，避免令牌留在历史记录/被截图带走
       u.searchParams.delete("t");
       history.replaceState(null, "", u.pathname + (u.search || "") + u.hash);
       return t;
@@ -58,8 +71,6 @@ function takeTokenFromUrl() {
 const API_TOKEN = takeTokenFromUrl();
 
 async function api(url, body, method) {
-  /* 审核修复（中-29）：网络异常（服务退出/点了退出工具）捕下来
-     返回统一失败结构，不再变成未捕获 rejection 断掉轮询链 */
   try {
     let opts;
     if (body !== undefined || method) {
@@ -68,7 +79,6 @@ async function api(url, body, method) {
         opts.headers = { "Content-Type": "application/json" };
         opts.body = JSON.stringify(body);
       }
-      // 写操作才带令牌；GET 不带（与后端"只校验写"的口径对齐）
       if (API_TOKEN) {
         opts.headers = opts.headers || {};
         opts.headers["X-RenPySlim-Token"] = API_TOKEN;
@@ -81,14 +91,9 @@ async function api(url, body, method) {
   }
 }
 
-/* 后台返回的统一错误文案：旧版本后台缺接口时给"升级"人话，而不是 undefined */
 function apiErr(d, fallback) {
-  /* 写操作被令牌挡下时，后端的原始文案（中文、且不说明怎么修）不该直接
-     丢给用户：换成"从托盘图标重新打开"的可执行指引。第二实例交接、
-     手动开新标签页、收藏夹进入都会走到这里。 */
   if (d && d.need_token) return t("need_token_hint");
   if (d && typeof d.error === "string" && d.error) return d.error;
-  /* 旧后台缺接口时（404/405 落到静态文件路由）没有 ok 字段：统一提示升级 */
   if (d && d.ok === undefined) return t("api_too_old");
   if (d && typeof d.detail === "string" && d.detail) return d.detail;
   return fallback || t("unknown_error");
@@ -98,18 +103,27 @@ function apiErr(d, fallback) {
 function applyThemeBtn() {
   const dark = document.documentElement.getAttribute("data-theme") === "dark";
   const btn = document.getElementById("themebtn");
-  btn.textContent = dark ? "☀️" : "🌙";
-  const label = t(dark ? "theme_to_light" : "theme_to_dark");
-  btn.setAttribute("aria-label", label);
-  btn.title = label;
+  const sun = document.getElementById("iconsun");
+  const moon = document.getElementById("iconmoon");
+  if (sun) sun.classList.toggle("hidden", dark);
+  if (moon) moon.classList.toggle("hidden", !dark);
+  if (btn) {
+    const label = t(dark ? "theme_to_light" : "theme_to_dark");
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+  }
 }
+
 function toggleTheme() {
-  const cur = document.documentElement.getAttribute("data-theme");
-  const next = cur === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", next);
+  const root = document.documentElement;
+  const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  root.classList.add("theme-switching");
+  root.setAttribute("data-theme", next);
   try { localStorage.setItem("rps-theme", next); } catch (e) {}
   applyThemeBtn();
+  setTimeout(() => root.classList.remove("theme-switching"), 280);
 }
+
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", e => {
   if (!localStorage.getItem("rps-theme")) {
     document.documentElement.setAttribute("data-theme", e.matches ? "dark" : "light");
@@ -122,6 +136,7 @@ function setLang(l) {
   try { localStorage.setItem("rps-lang", l); } catch (e) {}
   applyLang();
 }
+
 function applyLang() {
   document.documentElement.setAttribute("lang", ({ zh: "zh-CN", pt: "pt-BR" })[LANG] || LANG);
   document.querySelectorAll("[data-i18n]").forEach(el => {
@@ -132,32 +147,30 @@ function applyLang() {
     const v = I18N[LANG][el.getAttribute("data-i18n-ph")];
     if (v !== undefined) {
       el.placeholder = v;
-      /* 输入框没有显式 label，placeholder 同时充当可访问名（随语言同步） */
       el.setAttribute("aria-label", v);
     }
   });
   const sel = document.getElementById("langsel");
   if (sel && sel.value !== LANG) sel.value = LANG;
-  /* 图标按钮与窄屏导航的可访问名：文案来自已翻译的 span */
   const langLabel = t("lang_switch");
   if (sel) { sel.setAttribute("aria-label", langLabel); sel.title = langLabel; }
   const quitBtn = document.getElementById("quitnarrow");
   if (quitBtn) { quitBtn.setAttribute("aria-label", t("quit")); quitBtn.title = t("quit"); }
   document.querySelectorAll(".nav-item").forEach(n => {
-    const span = n.querySelector("span");
+    const span = n.querySelector(".nav-txt");
     if (!span) return;
     const label = span.textContent.trim();
     n.setAttribute("aria-label", label);
     n.title = label;
   });
   applyThemeBtn();
-  /* 动态内容跟随语言重渲染 */
   applyViewText();
+  syncTargetBadge();
   renderSceneCards();
   syncRemapPresetHint();
+  updateStickyBar();
   renderEnv();
   renderRecent();
-  /* 执行状态文案：已完成的任务切语言后同步重绘（防中文残留） */
   const rs = document.getElementById("runstatus");
   const rsTxt = rs ? rs.textContent : "";
   if (rs && ["完成", "Done"].includes(rsTxt)) rs.textContent = t("st_done");
@@ -165,113 +178,246 @@ function applyLang() {
   if (APK_REPORT) renderApkReport();
   if (RPA_ARCHIVE) renderRpaView();
   if (HISTORY) renderHistory();
-  else if (VIEW === "settings") loadHistory();
   if (LAST_RESULT) renderResult(LAST_RESULT);
   if (FS_RESULT) renderFontResult(FS_RESULT);
 }
 
-/* ===================== 导航 ===================== */
-function applyViewText() {
-  const key = { project: "title_project", dist: "title_dist", apk: "title_apk",
-                font: "title_font", rpa: "title_rpa", settings: "title_settings" }[VIEW];
-  document.getElementById("viewtitle").textContent = t(key);
-  const isP = MODE === "project";
-  document.getElementById("s1title").textContent = isP ? t("s1_title_p") : t("s1_title_d");
-  document.getElementById("s1desc").textContent = isP ? t("s1_desc_p") : t("s1_desc_d");
+/* ===================== 导航与智能工作台三阶段 ===================== */
+function shortNameFromPath(p) {
+  const s = String(p || "").trim().replace(/[\\/]+$/, "");
+  if (!s) return "";
+  const parts = s.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2 && parts[parts.length - 1].toLowerCase() === "game") {
+    return parts[parts.length - 2];
+  }
+  return parts[parts.length - 1] || s;
 }
+
+function middleTruncate(str, maxLen) {
+  const s = String(str || "");
+  if (s.length <= maxLen) return s;
+  const keep = Math.max(8, Math.floor((maxLen - 1) / 2));
+  return s.slice(0, keep) + "…" + s.slice(-(maxLen - keep - 1));
+}
+
+function applyViewText() {
+  const key = {
+    project: "nav_workbench", dist: "nav_workbench",
+    rpa: "nav_rpa", apk: "title_apk", font: "title_font",
+    history: "nav_history", settings: "title_settings",
+  }[VIEW] || "nav_workbench";
+  const vt = document.getElementById("viewtitle");
+  if (vt) vt.textContent = t(key);
+
+  const crumb = document.getElementById("topbarcrumb");
+  if (crumb) {
+    let txt = "";
+    if ((VIEW === "project" || VIEW === "dist") && WB_STAGE >= 2) {
+      txt = shortNameFromPath((document.getElementById("path") || {}).value || (REPORT && REPORT.root));
+    } else if (VIEW === "rpa" && RPA_ARCHIVE) {
+      txt = shortNameFromPath(RPA_ARCHIVE.path) + " · " + RPA_ARCHIVE.total_files;
+    } else if (VIEW === "apk" && APK_REPORT) {
+      txt = shortNameFromPath(APK_REPORT.root);
+    }
+    crumb.textContent = txt;
+    crumb.classList.toggle("hidden", !txt);
+  }
+}
+
+function syncTopbarContext() {
+  const isWf = VIEW === "project" || VIEW === "dist";
+  const showModeSeg = (isWf && WB_STAGE === 2) || VIEW === "apk";
+  const seg = document.getElementById("uimodeseg");
+  if (seg) seg.classList.toggle("hidden", !showModeSeg);
+  const sticky = document.getElementById("stickybar");
+  if (sticky) {
+    const showSticky = isWf && WB_STAGE === 2 && !document.getElementById("optcard").classList.contains("hidden");
+    sticky.classList.toggle("is-hidden", !showSticky);
+  }
+  applyViewText();
+}
+
+function setWbStage(stage) {
+  if (stage === 2 && !REPORT) return;
+  if (stage === 3 && !HAS_RUN_JOB && !JOB_RUNNING) return;
+  WB_STAGE = stage;
+  const pick = document.getElementById("pickcard");
+  const s2 = document.getElementById("stage2wrap");
+  const run = document.getElementById("runcard");
+  const tbar = document.getElementById("stage2targetbar");
+  if (pick) pick.classList.toggle("hidden", stage !== 1);
+  if (s2) s2.classList.toggle("hidden", stage !== 2);
+  if (tbar) tbar.classList.toggle("hidden", stage !== 2);
+  if (run && (VIEW === "project" || VIEW === "dist")) {
+    run.classList.toggle("hidden", stage !== 3);
+  }
+  const b1 = document.getElementById("wbst1");
+  const b2 = document.getElementById("wbst2");
+  const b3 = document.getElementById("wbst3");
+  if (b1) { b1.classList.toggle("active", stage === 1); b1.classList.toggle("done", stage > 1); }
+  if (b2) {
+    b2.disabled = !REPORT;
+    b2.classList.toggle("active", stage === 2);
+    b2.classList.toggle("done", stage > 2);
+  }
+  if (b3) {
+    b3.disabled = !(HAS_RUN_JOB || JOB_RUNNING);
+    b3.classList.toggle("active", stage === 3);
+  }
+  syncTopbarContext();
+}
+
 function go(v) {
-  const prev = VIEW;
-  VIEW = v;
+  const isWf = v === "project" || v === "dist";
+  const prevWf = VIEW === "project" || VIEW === "dist";
+  if (v === "dist") MODE = "dist";
+  else if (v === "project" && !REPORT) MODE = "project";
+  VIEW = isWf ? "project" : v;
+
   document.querySelectorAll(".nav-item").forEach(n => {
-    const on = n.getAttribute("data-view") === v;
+    const dv = n.getAttribute("data-view");
+    const on = dv === VIEW;
     n.classList.toggle("active", on);
     if (on) n.setAttribute("aria-current", "page");
     else n.removeAttribute("aria-current");
   });
-  const wf = v === "project" || v === "dist";
-  document.getElementById("view-workflow").classList.toggle("hidden", !wf);
-  document.getElementById("view-apk").classList.toggle("hidden", v !== "apk");
-  document.getElementById("view-font").classList.toggle("hidden", v !== "font");
+
+  document.getElementById("view-workflow").classList.toggle("hidden", !isWf);
+  document.getElementById("view-apk").classList.toggle("hidden", VIEW !== "apk");
+  document.getElementById("view-font").classList.toggle("hidden", VIEW !== "font");
   const rpaV = document.getElementById("view-rpa");
-  if (rpaV) rpaV.classList.toggle("hidden", v !== "rpa");
-  document.getElementById("view-settings").classList.toggle("hidden", v !== "settings");
-  if (wf && v !== prev) {           // project ↔ dist 切换：重置工作流
-    MODE = v;
-    REPORT = null; LAST_RESULT = null;
-    /* 审核修复（中-26）：任务还在跑时保留执行卡片（轮询链继续），
-       否则进度消失但后台任务还在跑，用户以为死了再起一个 */
-    for (const id of ["reportcard", "optcard"])
-      document.getElementById(id).classList.add("hidden");
-    if (!JOB_RUNNING)
-      document.getElementById("runcard").classList.add("hidden");
-    document.getElementById("analyzewarn").innerHTML = "";
-    applyModeUI();
+  if (rpaV) rpaV.classList.toggle("hidden", VIEW !== "rpa");
+  const histV = document.getElementById("view-history");
+  if (histV) histV.classList.toggle("hidden", VIEW !== "history");
+  document.getElementById("view-settings").classList.toggle("hidden", VIEW !== "settings");
+
+  const runCard = document.getElementById("runcard");
+  if (runCard) {
+    if (isWf) runCard.classList.toggle("hidden", WB_STAGE !== 3);
+    else if (VIEW === "apk") runCard.classList.toggle("hidden", !(JOB_RUNNING || HAS_RUN_JOB && LAST_RESULT && LAST_RESULT.changes !== undefined && !LAST_RESULT.optimize));
+    else runCard.classList.add("hidden");
   }
-  applyViewText();
-  if (v === "settings") loadHistory();   // 进入设置时刷新任务历史
-  if (wf) {
+
+  if (isWf) {
+    applyModeUI();
     renderSceneCards();
     syncRemapPresetHint();
+    updateStickyBar();
+    if (!prevWf) setWbStage(WB_STAGE);
+  }
+  if (VIEW === "history") loadHistory();
+  syncTopbarContext();
+}
+
+function syncTargetBadge() {
+  const p = (REPORT && REPORT.root) || (document.getElementById("path") || {}).value || "";
+  const elPath = document.getElementById("activetargetpath");
+  const badgeWrap = document.getElementById("targetpathbadge");
+  if (elPath) elPath.textContent = middleTruncate(p, 42);
+  if (badgeWrap) badgeWrap.title = p;
+
+  const badge = document.getElementById("detectedbadge");
+  if (badge) {
+    badge.textContent = MODE === "project"
+      ? t("kind_project_badge")
+      : (IS_ARCHIVE_INPUT ? t("kind_archive_badge") : t("kind_dist_badge"));
+  }
+  const ov = document.getElementById("overridemodelink");
+  if (ov) {
+    ov.classList.toggle("hidden", IS_ARCHIVE_INPUT);
+    ov.textContent = t(MODE === "project" ? "switch_to_dist" : "switch_to_project");
   }
 }
-/* ===================== 环境检测 / 更新提醒 ===================== */
+
+function toggleDetectedMode() {
+  if (IS_ARCHIVE_INPUT) return;
+  MODE = MODE === "project" ? "dist" : "project";
+  ACTIVE_SCENE = null;
+  CUSTOM_MODIFIED = false;
+  IMAGE_QUALITY_OVERRIDE = null;
+  applyModeUI();
+  syncTargetBadge();
+  applyScene(MODE === "dist" ? "safe" : "itch", true);
+  if (REPORT) renderReport(REPORT.report, MODE);
+  toast(tf("probe_switched", { mode: t(MODE === "project" ? "kind_project_badge" : "kind_dist_badge") }));
+}
+
+/* ===================== 环境检测 / 顶栏弹窗 / 更新提醒 ===================== */
 let ENV = null;
+
+function toggleEnvPopover(e) {
+  if (e) e.stopPropagation();
+  const pop = document.getElementById("envpopover");
+  if (pop) pop.classList.toggle("hidden");
+}
+function closeEnvPopover() {
+  const pop = document.getElementById("envpopover");
+  if (pop) pop.classList.add("hidden");
+}
+
 async function loadEnv() {
   const d = await api("/api/env");
   ENV = d;
-  /* 令牌口径的真相在服务端：只有服务端要求令牌、而本页又没有时，
-     才提示"这个标签页写不了"。裸 uvicorn / 测试环境 token_required=false，
-     不会误报。 */
   if (d && d.token_required && !API_TOKEN) {
     const w = document.getElementById("tokwarn");
     if (w) w.classList.remove("hidden");
   }
-  document.getElementById("footver").textContent = "v" + (d.version || "?");
-  if (d.environment && d.environment.sdk_path)
+  const fv = document.getElementById("footver");
+  if (fv) fv.textContent = "v" + (d.version || "?");
+  if (d.environment && d.environment.sdk_path) {
     document.getElementById("sdkpath").value = d.environment.sdk_path;
+  }
   renderEnv();
   api("/api/update").then(u => {
     if (u && u.info && u.info.update_available) {
       const info = u.info || {};
-      /* 安全（XSS）：版本号与链接来自远端更新接口，属于不可信数据。
-         只接受 http(s) 链接，且整块提示用 DOM 属性 + textContent 构造，
-         不拼 innerHTML——版本号里带 <img onerror=...> 也只会当纯文本。 */
-      const url = typeof info.url === "string" && /^https?:\/\//i.test(info.url)
-        ? info.url : "";
+      const url = typeof info.url === "string" && /^https?:\/\//i.test(info.url) ? info.url : "";
       const text = tf("upd_found", { v: info.latest });
       const chip = document.getElementById("updchip");
-      if (url) chip.href = url;
-      chip.textContent = text;
-      chip.classList.remove("hidden");
+      if (chip) {
+        if (url) chip.href = url;
+        chip.textContent = text + " ↗";
+        chip.classList.remove("hidden");
+      }
       const box = document.getElementById("updbox");
-      const wrap = document.createElement("div");
-      wrap.className = "box warn";
-      const link = document.createElement("a");
-      if (url) link.href = url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.style.color = "inherit";
-      link.textContent = text;
-      wrap.appendChild(link);
-      box.textContent = "";           // 清掉上一次的提示，再挂新的
-      box.appendChild(wrap);
+      if (box) {
+        const wrap = document.createElement("div");
+        wrap.className = "box warn";
+        const link = document.createElement("a");
+        if (url) link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.style.color = "inherit";
+        link.textContent = text;
+        wrap.appendChild(link);
+        box.textContent = "";
+        box.appendChild(wrap);
+      }
     }
   }).catch(() => {});
 }
+
 function renderEnv() {
-  if (!ENV) return;
+  if (!ENV || !ENV.environment) return;
   const e = ENV.environment;
-  const mk = (ok, label, detail) =>
-    `<span class="envlight"><i class="dot ${ok ? "ok" : "miss"}"></i>` +
-    `${esc(label)}${detail ? ": " + esc(detail) : ""}</span>`;
+  const coreReady = [!!e.sdk_version, !!e.ffmpeg, !!e.java, !!e.sevenzip];
+  const readyCnt = coreReady.filter(Boolean).length;
+  const pillDot = document.getElementById("envpilldot");
+  const pillTxt = document.getElementById("envpilltxt");
+  if (pillDot) pillDot.className = "dot " + (readyCnt === 4 ? "ok" : "miss");
+  if (pillTxt) pillTxt.textContent = (readyCnt === 4 ? t("env_tools_ok") : t("env_tools_miss")) + ` ${readyCnt}/4`;
+
+  const row = (dotCls, label, detail) =>
+    `<div class="envlight"><span class="envlight-left"><i class="dot ${dotCls}"></i>${esc(label)}</span>` +
+    `<span class="envlight-detail">${esc(detail)}</span></div>`;
   document.getElementById("envlights").innerHTML =
-    mk(!!e.sdk_version, t("env_sdk"), e.sdk_version || t("env_sdk_miss")) +
-    mk(!!e.ffmpeg, t("env_ffmpeg"), e.ffmpeg ? "" : t("env_ff_miss")) +
-    mk(!!e.java, t("env_java"), e.java ? "" : t("env_java_miss")) +
-    // 7-Zip 只影响 RAR 解包（zip/tar 系内置支持），缺了不阻断主流程，
-    // 但这个灯不亮正是"RAR 解不开"的唯一可见线索——后端早就在 /api/env
-    // 里返回 sevenzip，前端一直没消费，等于白加。
-    mk(!!e.sevenzip, t("env_7z"), e.sevenzip ? "" : t("env_7z_miss"));
+    row(e.sdk_version ? "ok" : "miss", t("env_sdk"), e.sdk_version || t("env_sdk_miss")) +
+    row(e.ffmpeg ? "ok" : "miss", t("env_ffmpeg"), e.ffmpeg ? t("env_ready") : t("env_ff_miss")) +
+    row(e.java ? "ok" : "miss", t("env_java"), e.java ? t("env_ready") : t("env_java_miss")) +
+    row(e.sevenzip ? "ok" : "miss", t("env_7z"), e.sevenzip ? t("env_ready") : t("env_7z_miss")) +
+    row(e.oxipng ? "ok" : "opt", "oxipng", t(e.oxipng ? "env_opt_accel" : "env_opt_miss")) +
+    row(e.pngquant ? "ok" : "opt", "pngquant", t(e.pngquant ? "env_opt_accel" : "env_opt_miss"));
+
   const st = (ok, name, detail) =>
     `<div class="stat"><b style="color:${ok ? "var(--ok-ink)" : "var(--warn-ink)"}">` +
     `${ok ? "✓" : "✗"}</b><span>${esc(name)}${detail ? " · " + esc(detail) : ""}</span></div>`;
@@ -285,6 +431,7 @@ function renderEnv() {
     st(!!e.sevenzip, "7-Zip", e.sevenzip ? t("env_ready") : t("env_7z_miss")) +
     optStat(!!e.oxipng, "oxipng") +
     optStat(!!e.pngquant, "pngquant");
+
   const inst = document.getElementById("envinstall");
   if (inst) {
     const tips = [];
@@ -302,12 +449,19 @@ function renderEnv() {
   }
 }
 
-/* ===================== 浏览选择框 / 最近路径 ===================== */
-function isArchiveName(s) { return /\.(zip|7z|rar|tar|tar\.bz2|tbz2|tar\.gz|tgz|tar\.xz)$/i.test(s.trim()); }
-function isApkName(s) { return /\.apk$/i.test(s.trim()); }
-function isRpaName(s) { return /\.rpa$/i.test(s.trim()); }
+/* ===================== 路径浏览 / 探测 / 最近路径 ===================== */
+function isArchiveName(s) { return /\.(zip|7z|rar|tar|tar\.bz2|tbz2|tar\.gz|tgz|tar\.xz)$/i.test(String(s || "").trim()); }
+function isApkName(s) { return /\.apk$/i.test(String(s || "").trim()); }
+function isRpaName(s) { return /\.rpa$/i.test(String(s || "").trim()); }
 
-/* 按文件类型把路径送进正确的入口（小白不用自己猜该用哪个页面） */
+function syncArchivePwdVisibility() {
+  const p = (document.getElementById("path") || {}).value || "";
+  const isArc = isArchiveName(p);
+  IS_ARCHIVE_INPUT = isArc;
+  const row = document.getElementById("pwdrow");
+  if (row) row.classList.toggle("hidden", !isArc);
+}
+
 function routePath(p) {
   if (isApkName(p)) { go("apk"); document.getElementById("apk_path").value = p; return true; }
   if (isRpaName(p)) {
@@ -319,8 +473,18 @@ function routePath(p) {
   return false;
 }
 
+const PROBE_KEYS = {
+  project: "probe_dir",
+  dist: "probe_dist",
+  apk: "probe_apk",
+  rpa: "probe_rpa",
+  archive: "probe_archive",
+  file: "probe_file",
+};
+
 async function probeAndRoute(p) {
   const clean = (p || "").trim();
+  syncArchivePwdVisibility();
   if (!clean) return;
   try {
     const probe = await api("/api/probe", { path: clean });
@@ -329,14 +493,6 @@ async function probeAndRoute(p) {
       if (note) note.classList.add("hidden");
       return;
     }
-    const PROBE_KEYS = {
-      project: "probe_dir",
-      dist: "probe_dist",
-      apk: "probe_apk",
-      rpa: "probe_rpa",
-      archive: "probe_archive",
-      file: "probe_file",
-    };
     if (note) {
       note.textContent = tf(PROBE_KEYS[probe.kind] || "probe_dir", { name: probe.name || "" });
       note.classList.remove("hidden");
@@ -354,10 +510,12 @@ async function probeAndRoute(p) {
     }
     const targetMode = probe.kind === "project" ? "project"
       : (probe.kind === "dist" || probe.kind === "archive") ? "dist" : null;
-    if (targetMode && (VIEW === "project" || VIEW === "dist") && MODE !== targetMode) {
-      go(targetMode);
-      document.getElementById("path").value = clean;
-      toast(tf("probe_switched", { mode: t(targetMode === "project" ? "nav_project" : "nav_dist") }));
+    if (probe.kind === "archive") IS_ARCHIVE_INPUT = true;
+    if (targetMode && MODE !== targetMode) {
+      MODE = targetMode;
+      applyModeUI();
+      renderSceneCards();
+      syncTargetBadge();
     }
   } catch (_) {}
 }
@@ -365,12 +523,13 @@ async function probeAndRoute(p) {
 async function browse(kind) {
   const d = await api("/api/browse?kind=" + kind);
   if (!d.ok) { toast(d.error || t("browse_fail")); return; }
-  if (!d.path) return;                 // 用户取消了选择
+  if (!d.path) return;
   if (routePath(d.path)) return;
   document.getElementById("path").value = d.path;
-  if (isArchiveName(d.path) && MODE !== "dist") go("dist");
+  syncArchivePwdVisibility();
   await probeAndRoute(d.path);
 }
+
 async function browseFor(inputId, kind, append = false) {
   const d = await api("/api/browse?kind=" + kind);
   if (!d || !d.ok) { toast((d && d.error) || t("browse_fail")); return; }
@@ -378,6 +537,7 @@ async function browseFor(inputId, kind, append = false) {
   const el = document.getElementById(inputId);
   const shouldAppend = append || inputId === "fs_src";
   el.value = (el.value && shouldAppend) ? el.value + "," + d.path : d.path;
+  if (inputId === "fs_src") renderFontSrcTags();
 }
 
 let RECENT = [];
@@ -388,60 +548,62 @@ async function loadRecent() {
 }
 function renderRecent() {
   const row = document.getElementById("recentrow");
+  if (!row) return;
   if (!RECENT.length) { row.classList.add("hidden"); return; }
   row.classList.remove("hidden");
-  /* 安全（XSS）：路径来自 /api/recent（用户输入落盘后又读回），一律 esc()；
-     点击行为改走下面的事件委托，不再往 HTML 里塞 inline onclick。 */
   document.getElementById("recentbox").innerHTML = RECENT.map(p =>
-    `<span class="chip" title="${esc(p)}" ` +
-    `data-path="${esc(p)}" style="margin-right:6px">` +
-    `${esc(p.length > 34 ? "…" + p.slice(-33) : p)}</span>`).join("");
+    `<span class="chip" title="${esc(p)}" data-path="${esc(p)}">` +
+    `${esc(middleTruncate(p, 38))}</span>`).join("");
 }
 function useRecent(el) {
   const p = el.getAttribute("data-path");
   if (routePath(p)) return;
   document.getElementById("path").value = p;
-  if (isArchiveName(p) && MODE !== "dist") go("dist");
+  syncArchivePwdVisibility();
   probeAndRoute(p);
 }
 
-/* ===================== 分析流程 ===================== */
+/* ===================== 分析流程（含取消与实时进度） ===================== */
+async function cancelAnalyze() {
+  if (!ANALYZE_JOB) return;
+  await api(`/api/job/${ANALYZE_JOB}/cancel`, {});
+}
+
 async function analyze() {
-  /* 审核修复（中-26）：防连击——上一次分析还在跑时不起第二个 */
   if (ANALYZE_BUSY) return;
   const path = document.getElementById("path").value.trim();
   if (!path) { toast(t("fill_path")); return; }
+  if (routePath(path)) return;
+  syncArchivePwdVisibility();
+
   document.getElementById("analyzewarn").innerHTML =
-    `<div class="box ok"><div id="analystate">${t("analyzing")}</div>` +
-    `<div class="logbox" id="anlog" style="margin-top:8px;max-height:110px"></div></div>`;
-  // 先只读探测一下类型：压缩包/APK 误填进"工程分析"时后端会白跑一趟，
-  // 探测能让用户当场看到"这个路径被判成了什么"，不用等分析跑完。
-  // 探测失败不阻断（只读接口，失败就当没检），下一步照常走。
+    `<div class="box ok"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px">` +
+    `<div id="analystate">${t("analyzing")}</div>` +
+    `<button type="button" class="btn ghost small" onclick="cancelAnalyze()">${esc(t("cancel"))}</button></div>` +
+    `<div class="progress ind" style="margin:8px 0"><i style="width:35%"></i></div>` +
+    `<div class="logbox" id="anlog" style="max-height:110px"></div></div>`;
+
+  // 自动探测路径形态（工程/成品/压缩包）
   try {
     const probe = await api("/api/probe", { path });
     const note = document.getElementById("probenote");
-    if (note) {
-      if (probe && probe.ok) {
-        // kind -> 文案键必须逐一对上：backend 会返回 project/dist/apk/
-        // archive/file 五种，漏一个就会显示成别的意思（dist 曾落进
-        // probe_dir，把"成品"说成"工程"，正好是最容易误判的一种）。
-        const PROBE_KEYS = {
-          project: "probe_dir",
-          dist: "probe_dist",
-          apk: "probe_apk",
-          archive: "probe_archive",
-          file: "probe_file",
-        };
-        const key = PROBE_KEYS[probe.kind] || "probe_dir";
-        note.textContent = tf(key, { name: probe.name || "" });
+    if (probe && probe.ok) {
+      if (note) {
+        note.textContent = tf(PROBE_KEYS[probe.kind] || "probe_dir", { name: probe.name || "" });
         note.classList.remove("hidden");
-      } else {
-        note.classList.add("hidden");
       }
+      if (probe.kind === "project") { MODE = "project"; IS_ARCHIVE_INPUT = false; }
+      else if (probe.kind === "dist") { MODE = "dist"; IS_ARCHIVE_INPUT = false; }
+      else if (probe.kind === "archive") { MODE = "dist"; IS_ARCHIVE_INPUT = true; }
+    } else if (note) {
+      note.classList.add("hidden");
     }
-  } catch (_) { /* 探测是锦上添花，绝不影响主流程 */ }
-  const d = await api("/api/analyze", { path, mode: MODE,
-    password: document.getElementById("arc_pwd").value || null });
+  } catch (_) {}
+
+  const d = await api("/api/analyze", {
+    path, mode: MODE,
+    password: (document.getElementById("arc_pwd") || {}).value || null,
+  });
   if (!d || d.ok !== true || !d.job) {
     ANALYZE_BUSY = false;
     document.getElementById("analyzewarn").innerHTML =
@@ -449,22 +611,19 @@ async function analyze() {
     return;
   }
   ANALYZE_BUSY = true;
-  ANALYZE_GEN++;                      // 审核修复（中-26）：作废旧轮询链
+  ANALYZE_GEN++;
   const gen = ANALYZE_GEN;
   ANALYZE_JOB = d.job; ANALYZE_IDX = 0; ANALYZE_START = Date.now();
   pollAnalyze(path, gen);
 }
 
 async function pollAnalyze(path, gen) {
-  if (gen !== ANALYZE_GEN) return;    // 旧轮询链已被作废
+  if (gen !== ANALYZE_GEN) return;
   const d = await api(`/api/job/${ANALYZE_JOB}?since=${ANALYZE_IDX}`);
   if (gen !== ANALYZE_GEN) return;
   if (!d.ok) {
-    /* 审核修复（中-29）：任务被清理/断连时给出明确状态，
-       不再静默卡死在"分析中" */
     ANALYZE_BUSY = false;
-    document.getElementById("analyzewarn").innerHTML =
-      `<div class="box err">${esc(apiErr(d))}</div>`;
+    document.getElementById("analyzewarn").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
     return;
   }
   const logEl = document.getElementById("anlog");
@@ -480,57 +639,117 @@ async function pollAnalyze(path, gen) {
     logEl.textContent = all.slice(-6).join("\n");
     logEl.scrollTop = logEl.scrollHeight;
   }
-  if (d.status === "running") { setTimeout(() => pollAnalyze(path, gen), 300); return; }
+  if (d.status === "running" || d.status === "queued") {
+    setTimeout(() => pollAnalyze(path, gen), 300);
+    return;
+  }
   ANALYZE_BUSY = false;
+  if (d.status === "canceled") {
+    document.getElementById("analyzewarn").innerHTML =
+      `<div class="box warn">${esc(d.error || t("st_cancelled"))}</div>`;
+    return;
+  }
   if (d.status === "error") {
     document.getElementById("analyzewarn").innerHTML =
       `<div class="box err">${esc(d.error)}<br>${t("analyze_err_next")}</div>`;
     return;
   }
-  /* 小项目扫描太快：进度框至少停留 1 秒，让用户看见“分析完成” */
   const stateEl2 = document.getElementById("analystate");
   if (stateEl2) stateEl2.textContent = t("analyze_done");
-  const wait = Math.max(0, 1000 - (Date.now() - ANALYZE_START));
+  const wait = Math.max(0, 650 - (Date.now() - ANALYZE_START));
   setTimeout(() => {
-    if (gen !== ANALYZE_GEN) return;   // 期间起了新分析，旧链不接管界面
-    api("/api/recent", { path }).then(r => { if (r.ok) { RECENT = r.recent; renderRecent(); } });
-    REPORT = { report: d.result.report, mode: d.result.mode,
-               root: d.result.report.root || path };
+    if (gen !== ANALYZE_GEN) return;
+    api("/api/recent", { path }).then(r => { if (r && r.ok) { RECENT = r.recent; renderRecent(); } });
+    MODE = d.result.mode === "dist" ? "dist" : "project";
+    IS_ARCHIVE_INPUT = isArchiveName(path);
+    REPORT = { report: d.result.report, mode: MODE, root: d.result.report.root || path };
     LAST_CHARLIST = d.result.charlist || null;
-    renderReport(d.result.report, d.result.mode);
+    applyModeUI();
+    syncTargetBadge();
+    applyScene(MODE === "dist" ? "safe" : "itch", true);
+    renderReport(d.result.report, MODE);
     document.getElementById("analyzewarn").innerHTML = "";
     document.getElementById("optcard").classList.remove("hidden");
+    setWbStage(2);
   }, wait);
 }
 
+/* ===================== 报告与体检仪表盘 ===================== */
+function estimateReportSaving(r, optsOverride) {
+  if (!r || !Array.isArray(r.entries)) return 0;
+  const baseEst = r.entries.reduce((s, e) => s + (e.est_saving || 0), 0);
+  if (!optsOverride) return baseEst;
+  const o = optsOverride;
+  let est = 0;
+  for (const e of r.entries) {
+    const a = e.asset || {};
+    const sz = Number(a.size || 0);
+    if (!sz) continue;
+    if (a.kind === "image" && o.do_images) {
+      const q = o.image_quality_override || (o.preset === "aggressive" ? 70 : (o.preset === "balanced" ? 85 : 95));
+      const canWebp = MODE === "project" ? o.convert_png_webp : o.experimental_remap;
+      let ratio = canWebp ? (q <= 74 ? 0.72 : (q <= 88 ? 0.58 : 0.34)) : (o.png_quant ? 0.45 : 0.14);
+      if (o.max_image_dim === 1280) ratio = Math.min(0.86, ratio + 0.14);
+      else if (o.max_image_dim === 1920) ratio = Math.min(0.82, ratio + 0.06);
+      est += Math.round(sz * ratio);
+    } else if (a.kind === "audio" && o.do_audio) {
+      let ratio = o.audio_codec === "opus" ? 0.55 : 0.38;
+      if (o.audio_channels === 1) ratio = Math.min(0.76, ratio + 0.18);
+      est += Math.round(sz * ratio);
+    } else if (a.kind === "font" && o.do_fonts) {
+      est += Math.round(sz * 0.85);
+    } else if (a.kind === "video" && o.do_videos) {
+      est += Math.round(sz * 0.35);
+    }
+  }
+  return est || baseEst;
+}
+
 function defaultReportStats(r) {
-  const est = r.entries.reduce((s, e) => s + (e.est_saving || 0), 0);
+  const est = estimateReportSaving(r, collectOptions());
+  const pct = (r.total_size > 0 && est > 0) ? Math.min(99, (est / r.total_size) * 100).toFixed(1) : null;
   let stats =
     `<div class="stat"><b>${r.entries.length}</b><span>${t("stat_assets")}</span></div>` +
-    `<div class="stat"><b>${fmtSize(r.total_size)}</b><span>${t("stat_size")}</span></div>`;
-  if (est) stats += `<div class="stat big"><b>${fmtSize(est)}</b><span>${t("stat_est")}</span></div>`;
-  if (r.charset_size) stats +=
-    `<div class="stat"><b>${r.charset_size}</b><span>${t("stat_chars")}</span></div>`;
+    `<div class="stat"><b>${fmtSize(r.total_size)}</b><span>${t("stat_size")}</span></div>` +
+    `<div class="stat big"><b id="kpiestval">${est ? "-" + fmtSize(est) : "0 KB"}</b>` +
+    `<span id="kpiestsub">${esc(t("stat_est"))}${pct ? ` (-${pct}%)` : ""}</span></div>`;
+  if (r.charset_size) {
+    stats += `<div class="stat"><b>${r.charset_size}</b><span>${t("stat_chars")}</span></div>`;
+  } else {
+    const cm = (r.case_mismatches || []).length;
+    stats += `<div class="stat"><b style="color:${cm ? "var(--warn-ink)" : "var(--ok-ink)"}">${cm ? cm : "✓"}</b>` +
+      `<span>${esc(cm ? tf("insight_case_title", { n: cm }) : t("pledge_engine"))}</span></div>`;
+  }
   return stats;
 }
 
-/* 警告条：只显示前 10 条，超出时注明完整内容在 JSON 导出里 */
 function warnBox(list) {
   if (!list || !list.length) return "";
   const shown = list.slice(0, 10);
   return `<div class="box warn">${warnNote()}${shown.map(esc).join("<br>")}` +
-    (list.length > 10
-      ? `<div class="note" style="margin-top:6px">${t("warn_more")}</div>` : "") +
+    (list.length > 10 ? `<div class="note" style="margin-top:6px">${t("warn_more")}</div>` : "") +
     `</div>`;
 }
 
-/* 报告渲染：工程报告与 APK 预分析共用；targets 可换目标 DOM，
-   statsHtml 可替换统计卡（APK 用体积/可优化数/两档预估）。 */
 function joinLocalPath(base, rel) {
   const sep = String(base || "").includes("\\") ? "\\" : "/";
   const b = String(base || "").replace(/[\\/]+$/, "");
   const r = String(rel || "").replace(/^[\\/]+/, "").replace(/[\\/]+/g, sep);
   return b ? b + sep + r : r;
+}
+
+function findLargestPreviewableImage(r) {
+  if (!r || !r.root || isArchiveName(r.root)) return null;
+  const imgs = (r.entries || []).filter(e =>
+    e.asset && e.asset.kind === "image" && /\.(png|jpe?g|webp)$/i.test(e.asset.rel || "")
+  );
+  if (!imgs.length) return null;
+  imgs.sort((a, b) => ((b.asset && b.asset.size) || 0) - ((a.asset && a.asset.size) || 0));
+  const top = imgs[0].asset;
+  return {
+    path: top.in_rpa && top.rpa_name ? joinLocalPath(r.root, "game/" + top.rpa_name) : joinLocalPath(r.root, top.rel),
+    rpa: top.in_rpa ? top.rel : "",
+  };
 }
 
 function renderReportInsights(r, mode) {
@@ -555,34 +774,67 @@ function renderReportInsights(r, mode) {
     ["font", "bar-seg-fnt", t("kinds").font],
     ["other", "bar-seg-oth", t("filter_other")],
   ].map(([k, cls, label]) => ({ cls, label, val: byKind[k] })).filter(x => x.val > 0);
-  let compHtml = `<div class="insight-card"><div class="insight-title">${esc(t("insight_comp"))}</div>`;
-  if (total > 0) {
-    compHtml += `<div class="bar-stack">` +
-      segDefs.map(s => `<span class="${s.cls}" style="width:${(s.val / total * 100).toFixed(1)}%" title="${esc(s.label)}: ${esc(fmtSize(s.val))}"></span>`).join("") +
-      `</div><div class="bar-legend">` +
-      segDefs.map(s => `<span class="bar-legend-item"><i class="bar-dot ${s.cls}"></i>${esc(s.label)} ${esc(fmtSize(s.val))}</span>`).join("") +
-      `</div>`;
-  }
-  compHtml += `</div>`;
 
-  const hogs = entries.slice().sort((a, b) => ((b.asset && b.asset.size) || 0) - ((a.asset && a.asset.size) || 0)).slice(0, 6);
-  const maxHog = Math.max(1, ...hogs.map(e => (e.asset && e.asset.size) || 0));
-  const hogsHtml = `<div class="insight-card"><div class="insight-title">${esc(t("insight_hogs"))}</div><div class="hog-list">` +
-    hogs.map(e => {
-      const a = e.asset || {};
-      const w = Math.max(3, Math.round(((a.size || 0) / maxHog) * 100));
-      return `<div class="hog-row"><span class="hog-name" title="${esc(a.rel)}">${esc(a.rel)}</span>` +
-        `<span><b>${fmtSize(a.size)}</b></span><div class="hog-bar"><i style="width:${w}%"></i></div></div>`;
-    }).join("") + `</div></div>`;
+  const topImg = findLargestPreviewableImage(r);
+  const cmpBtnHtml = topImg
+    ? `<button type="button" class="btn soft-primary small" data-preview-path="${esc(topImg.path)}"` +
+      (topImg.rpa ? ` data-preview-rpa="${esc(topImg.rpa)}"` : "") +
+      `>${esc(t("btn_try_cmp_short"))}</button>`
+    : "";
+
+  let barHtml = "";
+  if (total > 0) {
+    barHtml = `<div class="bar-stack">` +
+      segDefs.map(s => `<span class="${s.cls}" style="width:${(s.val / total * 100).toFixed(1)}%" title="${esc(s.label)}: ${esc(fmtSize(s.val))}"></span>`).join("") +
+      `</div><div class="insights-toolbar"><div class="bar-legend">` +
+      segDefs.map(s => `<span class="bar-legend-item"><i class="bar-dot ${s.cls}"></i>${esc(s.label)} ${esc(fmtSize(s.val))}</span>`).join("") +
+      `</div>${cmpBtnHtml}</div>`;
+  }
 
   let caseHtml = "";
   if (r.case_mismatches && r.case_mismatches.length) {
-    const samples = r.case_mismatches.slice(0, 5)
-      .map(m => `<code>${esc(m.ref)}</code> ≠ <code>${esc(m.actual)}</code>`).join("<br>");
-    caseHtml = `<div class="box warn" style="margin-bottom:10px"><b>${esc(tf("insight_case_title", { n: r.case_mismatches.length }))}</b><br>` +
+    const samples = r.case_mismatches.slice(0, 4)
+      .map(m => `<code>${esc(m.ref)}</code> ≠ <code>${esc(m.actual)}</code>`).join(" · ");
+    caseHtml = `<div class="box warn" style="margin-top:8px"><b>${esc(tf("insight_case_title", { n: r.case_mismatches.length }))}</b> ` +
       `${esc(t("insight_case_desc"))}<br>${samples}</div>`;
   }
-  box.innerHTML = caseHtml + `<div class="insights-grid">${compHtml}${hogsHtml}</div>`;
+
+  // Top 体积大户放进详情卡前部（默认折叠保首屏紧凑，点开立现）
+  const hogs = entries.slice().sort((a, b) => ((b.asset && b.asset.size) || 0) - ((a.asset && a.asset.size) || 0)).slice(0, 5);
+  const maxHog = Math.max(1, ...hogs.map(e => (e.asset && e.asset.size) || 0));
+  const canPrev = r.root && !isArchiveName(r.root);
+  const hogsHtml = hogs.length
+    ? `<div class="insight-card" style="margin-top:10px"><div class="insight-title">${esc(t("insight_hogs"))}</div><div class="hog-list">` +
+      hogs.map(e => {
+        const a = e.asset || {};
+        const w = Math.max(4, Math.round(((a.size || 0) / maxHog) * 100));
+        const isImg = canPrev && a.kind === "image" && /\.(png|jpe?g|webp)$/i.test(a.rel || "");
+        let prevBtn = "";
+        if (isImg) {
+          const fPath = a.in_rpa && a.rpa_name ? joinLocalPath(r.root, "game/" + a.rpa_name) : joinLocalPath(r.root, a.rel);
+          const rpaAttr = a.in_rpa ? ` data-preview-rpa="${esc(a.rel)}"` : "";
+          prevBtn = `<button type="button" class="btn ghost small" style="height:24px;padding:0 8px;font-size:11.5px" data-preview-path="${esc(fPath)}"${rpaAttr}>${esc(t("btn_preview"))}</button>`;
+        } else {
+          prevBtn = `<span class="note">${esc(t("kinds")[a.kind] || a.kind || "")}</span>`;
+        }
+        return `<div class="hog-row"><span class="hog-name" title="${esc(a.rel)}">${esc(a.rel)}</span>` +
+          `<span class="hog-size">${fmtSize(a.size)}</span>${prevBtn}` +
+          `<div class="hog-bar"><i style="width:${w}%"></i></div></div>`;
+      }).join("") + `</div></div>`
+    : "";
+
+  box.innerHTML = barHtml + caseHtml;
+  const det = document.getElementById("reportdetails");
+  if (det) {
+    let slot = document.getElementById("reporthogslot");
+    if (!slot) {
+      slot = document.createElement("div");
+      slot.id = "reporthogslot";
+      const inner = det.querySelector("div");
+      if (inner) inner.insertBefore(slot, inner.firstChild);
+    }
+    slot.innerHTML = hogsHtml;
+  }
 }
 
 function renderReport(r, mode, targets) {
@@ -609,12 +861,10 @@ function renderReport(r, mode, targets) {
   const canPreview = isMainReport && r.root && !isArchiveName(r.root);
 
   let html = `<tr><th>${t("th_pri")}</th><th>${t("th_kind")}</th><th>${t("th_file")}</th>` +
-    `<th>${t("th_size")}</th><th>${t("th_issue")}</th></tr>`;
+    `<th class="num">${t("th_size")}</th><th>${t("th_issue")}</th></tr>`;
   for (const e of rows) {
     const a = e.asset;
     const issues = e.issues.map(i => tf("issue_tpl", { m: esc(i.message), s: esc(i.suggestion) })).join("<br>");
-    /* 安全（XSS）：priority / kind 目前是后端枚举，但仍按不可信数据处理——
-       进 HTML 之前一律 esc()，不假设下游永远只给那三种/四种值。 */
     const pri = String(e.priority);
     const kind = String(a.kind);
     let prevBtn = "";
@@ -623,28 +873,27 @@ function renderReport(r, mode, targets) {
         ? joinLocalPath(r.root, "game/" + a.rpa_name)
         : joinLocalPath(r.root, a.rel);
       const rpaAttr = a.in_rpa ? ` data-preview-rpa="${esc(a.rel)}"` : "";
-      prevBtn = ` <button type="button" class="btn ghost small" style="padding:2px 8px;font-size:11.5px;margin-top:4px" ` +
+      prevBtn = ` <button type="button" class="btn ghost small" style="height:22px;padding:0 7px;font-size:11px;margin-left:4px" ` +
         `data-preview-path="${esc(fPath)}"${rpaAttr}>${esc(t("btn_preview"))}</button>`;
     }
     html += `<tr><td class="pri-${esc(pri)}">${esc(t("pri")[pri] || pri)}</td>` +
-      `<td><span class="badge">${esc(t("kinds")[kind] || kind)}` +
-      `${a.in_rpa ? t("kind_rpa") : ""}</span></td>` +
-      `<td style="word-break:break-all">${esc(a.rel)}${prevBtn}</td><td>${fmtSize(a.size)}</td>` +
+      `<td><span class="badge">${esc(t("kinds")[kind] || kind)}${a.in_rpa ? t("kind_rpa") : ""}</span></td>` +
+      `<td class="mono" style="word-break:break-all">${esc(a.rel)}${prevBtn}</td><td class="num">${fmtSize(a.size)}</td>` +
       `<td>${issues || "—"}</td></tr>`;
   }
   document.getElementById(tg.table).innerHTML = html;
 
   const countEl = document.getElementById(tg.count);
   if (countEl) {
-    countEl.textContent = r.entries.length > 300
-      ? tf("report_truncated", { n: r.entries.length }) : "";
+    countEl.textContent = r.entries.length > 300 ? tf("report_truncated", { n: r.entries.length }) : "";
   }
 
   let warnHtml = tg.extraWarn || "";
   warnHtml += warnBox(r.warnings);
-  if (mode === "project" && r.charset_size && LAST_CHARLIST)
-    warnHtml += `<div class="row" style="margin-top:10px">` +
+  if (mode === "project" && r.charset_size && LAST_CHARLIST) {
+    warnHtml += `<div class="row" style="margin-top:8px">` +
       `<button type="button" class="btn ghost small" onclick="downloadCharlist()">${t("r_charlist")}</button></div>`;
+  }
   document.getElementById(tg.warn).innerHTML = warnHtml;
 
   if (tg.actions) {
@@ -664,19 +913,16 @@ function renderReport(r, mode, targets) {
   }
 }
 
-/* ===================== 路径动作（打开/定位/复制） ===================== */
+/* ===================== 路径动作（打开/定位/复制）与导出 ===================== */
 function pathActionButtons(items) {
   if (!items || !items.length) return "";
   let html = `<div class="row actions" role="group" aria-label="${esc(t("path_actions"))}">`;
   let has = false;
   for (const it of items) {
     if (!it || !it.path) continue;
-    const label = it.label ||
-      t(it.kind === "copy" ? "copy_path" : it.kind === "file" ? "locate_file" : "open_dir");
-    const attr = it.kind === "copy" ? "data-copy"
-      : it.kind === "file" ? "data-locate" : "data-open-dir";
-    html += `<button type="button" class="btn ghost small" ${attr}="${esc(it.path)}" ` +
-      `aria-label="${esc(label)}">${esc(label)}</button>`;
+    const label = it.label || t(it.kind === "copy" ? "copy_path" : it.kind === "file" ? "locate_file" : "open_dir");
+    const attr = it.kind === "copy" ? "data-copy" : it.kind === "file" ? "data-locate" : "data-open-dir";
+    html += `<button type="button" class="btn ghost small" ${attr}="${esc(it.path)}" aria-label="${esc(label)}">${esc(label)}</button>`;
     has = true;
   }
   return has ? html + `</div>` : "";
@@ -698,7 +944,6 @@ async function copyPath(text) {
     }
   } catch (e) { ok = false; }
   if (!ok) {
-    /* 剪贴板 API 在非安全上下文/旧浏览器不可用：退回隐藏 textarea + execCommand */
     try {
       const ta = document.createElement("textarea");
       ta.value = text;
@@ -723,21 +968,6 @@ function toast(msg) {
   TOAST_TIMER = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
-/* 结果/报告统一挂在 document 上：动态按钮只带 data-*，不拼 onclick */
-document.addEventListener("click", e => {
-  const btn = e.target.closest("button[data-copy],button[data-open-dir],button[data-locate]");
-  if (!btn) return;
-  if (btn.hasAttribute("data-copy")) copyPath(btn.getAttribute("data-copy"));
-  else if (btn.hasAttribute("data-open-dir")) revealPath(btn.getAttribute("data-open-dir"), false);
-  else revealPath(btn.getAttribute("data-locate"), true);
-});
-/* 最近路径标签同样是动态生成的：行为走委托，HTML 里不放内联事件处理器 */
-document.addEventListener("click", e => {
-  const chip = e.target.closest("span[data-path]");
-  if (chip) useRecent(chip);
-});
-
-/* ===================== 报告导出（全量，不受表格 300 行截断影响） ===================== */
 function csvCell(v) {
   const s = v == null ? "" : String(v);
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -779,43 +1009,38 @@ function exportReport(scope, format) {
   if (!r || !Array.isArray(r.entries)) { toast(t("export_fail")); return; }
   const d = new Date();
   const pad = n => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}` +
-    `-${pad(d.getHours())}${pad(d.getMinutes())}`;
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
   const base = t(scope === "apk" ? "export_name_apk" : "export_name_report") + "-" + stamp;
   if (format === "json") {
     downloadText(JSON.stringify(r, null, 2), base + ".json", "application/json");
   } else {
-    /* UTF-8 BOM：Excel 直接双击打开不乱码 */
     downloadText("\ufeff" + reportToCSV(r), base + ".csv", "text/csv");
   }
 }
 
 function downloadCharlist() {
   if (!LAST_CHARLIST) return;
-  const a = document.createElement("a");
-  const blob = new Blob([LAST_CHARLIST], { type: "text/plain;charset=utf-8" });
-  a.href = URL.createObjectURL(blob);
-  a.download = LANG === "zh" ? "使用字符清单.txt" : "charset-used.txt";
-  a.click();
-  URL.revokeObjectURL(a.href);
+  downloadText(LAST_CHARLIST, LANG === "zh" ? "使用字符清单.txt" : "charset-used.txt", "text/plain");
 }
-/* ===================== 场景一键预设与联动 ===================== */
+
+/* ===================== 场景预设与单一事实源同步 ===================== */
 const SCENE_DEFS = {
   dist: [
-    { id: "safe", title: "scene_safe_t", desc: "scene_safe_d",
-      cfg: { preset: "conservative", max_dim: 0, remap: false, videos: false, opus: false, mono: false, quant: false } },
-    { id: "pc_slim", title: "scene_pc_t", desc: "scene_pc_d", rec: true,
-      cfg: { preset: "balanced", max_dim: 1920, remap: true, videos: false, opus: false, mono: false, quant: false } },
-    { id: "extreme", title: "scene_ext_t", desc: "scene_ext_d",
-      cfg: { preset: "aggressive", max_dim: 1280, remap: true, videos: true, opus: true, mono: true, quant: false } },
+    // 成品模式默认推荐零风险安全原味压缩（避免默认暗开实验项 Remap）
+    { id: "safe", title: "scene_safe_t", desc: "scene_safe_d", rec: true,
+      cfg: { preset: "conservative", q: 95, max_dim: 0, remap: false, videos: false, opus: false, mono: false, quant: false } },
+    { id: "pc_slim", title: "scene_pc_t", desc: "scene_pc_d", exp: true,
+      cfg: { preset: "balanced", q: 85, max_dim: 1920, remap: true, videos: false, opus: false, mono: false, quant: false } },
+    { id: "extreme", title: "scene_ext_t", desc: "scene_ext_d", exp: true,
+      cfg: { preset: "aggressive", q: 70, max_dim: 1280, remap: true, videos: true, opus: true, mono: true, quant: false } },
   ],
   project: [
     { id: "steam", title: "scene_steam_t", desc: "scene_steam_d",
-      cfg: { preset: "conservative", max_dim: 0, videos: false, opus: false, mono: false, rpa: true, strat: "by-type" } },
+      cfg: { preset: "conservative", q: 95, max_dim: 0, videos: false, opus: false, mono: false, rpa: true, strat: "by-type" } },
     { id: "itch", title: "scene_itch_t", desc: "scene_itch_d", rec: true,
-      cfg: { preset: "balanced", max_dim: 1920, videos: false, opus: false, mono: false, rpa: true, strat: "single" } },
+      cfg: { preset: "balanced", q: 85, max_dim: 1920, videos: false, opus: false, mono: false, rpa: true, strat: "single" } },
     { id: "mobile", title: "scene_mob_t", desc: "scene_mob_d",
-      cfg: { preset: "aggressive", max_dim: 1280, videos: true, opus: true, mono: true, rpa: false, strat: "none" } },
+      cfg: { preset: "aggressive", q: 70, max_dim: 1280, videos: true, opus: true, mono: true, rpa: false, strat: "none" } },
   ],
 };
 
@@ -824,24 +1049,57 @@ function renderSceneCards() {
   if (!box) return;
   const items = SCENE_DEFS[MODE] || SCENE_DEFS.dist;
   box.innerHTML = items.map(s => {
-    const on = ACTIVE_SCENE === s.id ? " on" : "";
-    const tag = s.rec ? `<span class="scene-tag">${esc(t("scene_rec"))}</span>` : "";
+    const on = (!CUSTOM_MODIFIED && ACTIVE_SCENE === s.id) ? " on" : "";
+    const tag = s.rec
+      ? `<span class="scene-tag">${esc(t("scene_rec"))}</span>`
+      : (s.exp ? `<span class="scene-tag warn">Exp</span>` : "");
+    let estLine = "";
+    if (REPORT && REPORT.report) {
+      const simOpts = Object.assign(collectOptions(), {
+        preset: s.cfg.preset,
+        image_quality_override: s.cfg.q,
+        max_image_dim: s.cfg.max_dim || 0,
+        do_videos: !!s.cfg.videos,
+        audio_codec: s.cfg.opus ? "opus" : "vorbis",
+        audio_channels: s.cfg.mono ? 1 : 0,
+        experimental_remap: !!s.cfg.remap,
+        png_quant: !!s.cfg.quant,
+      });
+      const est = estimateReportSaving(REPORT.report, simOpts);
+      const tot = Number(REPORT.report.total_size || 0);
+      if (est > 0 && tot > 0) {
+        const pct = Math.min(99, (est / tot) * 100).toFixed(1);
+        estLine = `<div class="scene-est">-${fmtSize(est)} <span style="font-size:12px;font-weight:600">(-${pct}%)</span></div>`;
+      }
+    }
     return `<button type="button" class="scene-card${on}" data-scene="${esc(s.id)}">` +
       `<div class="scene-head"><b>${esc(t(s.title))}</b>${tag}</div>` +
-      `<small>${esc(t(s.desc))}</small></button>`;
+      `${estLine}<small>${esc(t(s.desc))}</small></button>`;
   }).join("");
+
+  const badge = document.getElementById("customdiffbadge");
+  const reset = document.getElementById("resetpresetbtn");
+  if (badge) badge.classList.toggle("hidden", !CUSTOM_MODIFIED);
+  if (reset) reset.classList.toggle("hidden", !CUSTOM_MODIFIED);
 }
 
-function applyScene(id) {
+function applyScene(id, silent) {
   const items = SCENE_DEFS[MODE] || [];
   const item = items.find(x => x.id === id);
   if (!item) return;
   ACTIVE_SCENE = id;
+  CUSTOM_MODIFIED = false;
+  IMAGE_QUALITY_OVERRIDE = null;
   const c = item.cfg;
   document.getElementById("preset").value = c.preset;
-  document.getElementById("opt_max_dim").value = c.max_dim || 0;
+  const qSlider = document.getElementById("opt_quality");
+  if (qSlider) { qSlider.value = c.q; document.getElementById("opt_q_val").textContent = c.q; }
+  document.getElementById("do_images").checked = true;
+  document.getElementById("do_audio").checked = true;
+  document.getElementById("do_fonts").checked = true;
+  document.getElementById("convert_webp").checked = (MODE === "project");
+  setMaxDimQuick(c.max_dim || 0, true);
   document.getElementById("opt_videos").checked = !!c.videos;
-  document.getElementById("opt_videos").dispatchEvent(new Event("change"));
   document.getElementById("opt_opus").checked = !!c.opus;
   document.getElementById("opt_mono").checked = !!c.mono;
   if (MODE === "dist") {
@@ -853,28 +1111,156 @@ function applyScene(id) {
     if (strat && c.strat && c.strat !== "none") strat.value = c.strat;
     syncRpaStrategyWrap();
   }
+  syncOptionDependencies();
   syncRemapPresetHint();
   renderSceneCards();
+  updateStickyBar();
+  if (!silent && REPORT) updateReportLiveKpi();
+}
+
+function resetToDefaultScene() {
+  applyScene(MODE === "dist" ? "safe" : "itch");
+}
+
+function markCustomModified() {
+  CUSTOM_MODIFIED = true;
+  ACTIVE_SCENE = null;
+  syncOptionDependencies();
+  syncRemapPresetHint();
+  renderSceneCards();
+  updateReportLiveKpi();
+  updateStickyBar();
+}
+
+function setQualityQuick(q, presetName) {
+  const slider = document.getElementById("opt_quality");
+  if (slider) slider.value = q;
+  document.getElementById("opt_q_val").textContent = q;
+  document.getElementById("preset").value = presetName;
+  IMAGE_QUALITY_OVERRIDE = q;
+  markCustomModified();
+}
+
+function setMaxDimQuick(val, fromScene) {
+  const v = Math.max(0, Number(val) || 0);
+  const inp = document.getElementById("opt_max_dim");
+  if (inp) inp.value = v;
+  document.querySelectorAll("#dimseg button").forEach(b =>
+    b.classList.toggle("on", Number(b.getAttribute("data-dim")) === v));
+  if (!fromScene) markCustomModified();
+}
+
+function setDeliveryOnly(only) {
+  const cb = document.getElementById("opt_only");
+  if (cb) cb.checked = !!only;
+  document.getElementById("deliv_full").classList.toggle("on", !only);
+  document.getElementById("deliv_opt").classList.toggle("on", !!only);
+  updatePlatWarn();
+  updateStickyBar();
+}
+
+function switchExpertTab(tab) {
+  document.querySelectorAll(".exp-tab").forEach(b => b.classList.toggle("on", b.getAttribute("data-etab") === tab));
+  document.querySelectorAll(".exp-pane").forEach(p => p.classList.toggle("hidden", p.id !== "etab-" + tab));
 }
 
 function switchPresetBalanced() {
-  document.getElementById("preset").value = "balanced";
-  ACTIVE_SCENE = null;
-  syncRemapPresetHint();
-  renderSceneCards();
+  setQualityQuick(85, "balanced");
 }
 
 function syncRemapPresetHint() {
   const box = document.getElementById("remapwarn");
   if (!box) return;
   const presetVal = (document.getElementById("preset") || {}).value;
+  const qVal = Number((document.getElementById("opt_quality") || {}).value || 95);
   const remapOn = !!(document.getElementById("opt_remap") || {}).checked;
-  box.classList.toggle("hidden", !(MODE === "dist" && remapOn && presetVal === "conservative"));
+  box.classList.toggle("hidden", !(MODE === "dist" && remapOn && (presetVal === "conservative" || qVal >= 92)));
+}
+
+function syncOptionDependencies() {
+  const doAud = document.getElementById("do_audio").checked;
+  const doVid = document.getElementById("opt_videos").checked;
+  document.getElementById("opt_opus").disabled = !doAud;
+  document.getElementById("opt_mono").disabled = !doAud;
+  const ow = document.getElementById("opuswrap");
+  const mw = document.getElementById("monowrap");
+  if (ow) ow.classList.toggle("disabled-card", !doAud);
+  if (mw) mw.classList.toggle("disabled-card", !doAud);
+
+  const av1 = document.getElementById("opt_av1");
+  if (av1) {
+    av1.disabled = !doVid;
+    if (!doVid) av1.checked = false;
+  }
+  const aw = document.getElementById("av1wrap");
+  if (aw) aw.classList.toggle("disabled-card", !doVid);
+
+  syncRpaStrategyWrap();
+}
+
+function updateReportLiveKpi() {
+  if (!REPORT || !REPORT.report) return;
+  const est = estimateReportSaving(REPORT.report, collectOptions());
+  const tot = Number(REPORT.report.total_size || 0);
+  const pct = (tot > 0 && est > 0) ? Math.min(99, (est / tot) * 100).toFixed(1) : null;
+  const kv = document.getElementById("kpiestval");
+  const ks = document.getElementById("kpiestsub");
+  if (kv) kv.textContent = est ? "-" + fmtSize(est) : "0 KB";
+  if (ks) ks.textContent = t("stat_est") + (pct ? ` (-${pct}%)` : "");
+}
+
+function updateStickyBar() {
+  const planEl = document.getElementById("stickyplan");
+  const saveEl = document.getElementById("stickysave");
+  const safeEl = document.getElementById("stickysafety");
+  const runBtn = document.getElementById("runbtn");
+  if (!planEl) return;
+
+  const items = SCENE_DEFS[MODE] || [];
+  const cur = items.find(x => x.id === ACTIVE_SCENE);
+  const sceneName = CUSTOM_MODIFIED ? t("custom_modified") : (cur ? t(cur.title) : t("s3_title"));
+  const onlyOpt = MODE === "project" && document.getElementById("opt_only").checked;
+  const plats = [];
+  if (document.getElementById("pl_pc").checked) plats.push("PC");
+  if (document.getElementById("pl_mac").checked) plats.push("Mac");
+  if (document.getElementById("pl_android").checked) plats.push("Android");
+
+  const needPlat = MODE === "project" && !onlyOpt;
+  planEl.textContent = needPlat
+    ? `${sceneName} · ${t("deliv_full")}${plats.length ? " (" + plats.join("+") + ")" : ""}`
+    : `${sceneName} · ${MODE === "project" ? t("deliv_opt") : t("kind_dist_badge")}`;
+
+  if (saveEl && REPORT && REPORT.report) {
+    const est = estimateReportSaving(REPORT.report, collectOptions());
+    const tot = Number(REPORT.report.total_size || 0);
+    const pct = (tot > 0 && est > 0) ? Math.min(99, (est / tot) * 100).toFixed(1) : null;
+    saveEl.textContent = est ? `-${fmtSize(est)}${pct ? " (-" + pct + "%)" : ""}` : "—";
+  }
+
+  const inPlace = document.getElementById("in_place").checked;
+  if (safeEl) {
+    safeEl.className = "pill " + (inPlace ? "err" : "neutral");
+    safeEl.textContent = inPlace ? "⚠ " + t("sticky_inplace") : "✓ " + t("sticky_safe");
+  }
+  if (runBtn && !JOB_RUNNING) {
+    runBtn.disabled = needPlat && plats.length === 0;
+  }
+}
+
+function revertInPlace() {
+  document.getElementById("in_place").checked = false;
+  document.getElementById("inplacewarn").classList.add("hidden");
+  updateStickyBar();
 }
 
 /* ===================== 选项收集 ===================== */
 function collectOptions() {
-  return {
+  const qSlider = document.getElementById("opt_quality");
+  const qVal = qSlider ? Number(qSlider.value) : null;
+  const useCacheEl = document.getElementById("opt_usecache");
+  const noCacheEl = document.getElementById("opt_nocache");
+  const useCache = useCacheEl ? useCacheEl.checked : !(noCacheEl && noCacheEl.checked);
+  const opts = {
     preset: document.getElementById("preset").value,
     do_images: document.getElementById("do_images").checked,
     do_audio: document.getElementById("do_audio").checked,
@@ -891,7 +1277,7 @@ function collectOptions() {
     experimental_av1: document.getElementById("opt_av1").checked,
     experimental_remap: document.getElementById("opt_remap").checked,
     experimental_decompile: document.getElementById("opt_decompile").checked,
-    use_cache: !document.getElementById("opt_nocache").checked,
+    use_cache: useCache,
     charset: {
       base_latin: document.getElementById("cs_latin").checked,
       cjk_punct: document.getElementById("cs_cjk").checked,
@@ -900,43 +1286,46 @@ function collectOptions() {
       extra_chars: document.getElementById("cs_extra").value,
     },
   };
+  if (IMAGE_QUALITY_OVERRIDE != null && qVal) {
+    opts.image_quality_override = qVal;
+  }
+  return opts;
 }
-document.getElementById("in_place").addEventListener("change", e =>
-  document.getElementById("inplacewarn").classList.toggle("hidden", !e.target.checked));
-document.getElementById("preset").addEventListener("change", () => { ACTIVE_SCENE = null; syncRemapPresetHint(); renderSceneCards(); });
-document.getElementById("opt_remap").addEventListener("change", () => { ACTIVE_SCENE = null; syncRemapPresetHint(); renderSceneCards(); });
 
-/* ===================== 执行流程 ===================== */
+/* ===================== 执行流程与结果渲染 ===================== */
 function scrollToRunCard() {
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  document.getElementById("runcard").scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
+  const el = document.getElementById("runcard");
+  if (el) el.scrollIntoView({ behavior: reduce ? "auto" : "smooth" });
 }
+
+function toggleRunLog(forceOpen) {
+  const log = document.getElementById("log");
+  const btn = document.getElementById("runlogtoggle");
+  if (!log || !btn) return;
+  const shouldShow = forceOpen !== undefined ? !!forceOpen : log.classList.contains("hidden");
+  log.classList.toggle("hidden", !shouldShow);
+  btn.textContent = t(shouldShow ? "toggle_log_hide" : "toggle_log_show");
+}
+
 async function runJob() {
   const path = document.getElementById("path").value.trim();
   if (!path) { toast(t("fill_path")); return; }
   const opts = collectOptions();
   const onlyOpt = MODE === "project" && document.getElementById("opt_only").checked;
 
-  /* 工程模式：要打包就必须选平台；只优化则不需要（也不要求 SDK） */
   const platforms = [];
   if (MODE === "project" && !onlyOpt) {
     if (document.getElementById("pl_pc").checked) platforms.push("pc");
     if (document.getElementById("pl_mac").checked) platforms.push("mac");
     if (document.getElementById("pl_android").checked) platforms.push("android");
     if (!platforms.length) {
-      document.getElementById("runcard").classList.remove("hidden");
-      document.getElementById("log").textContent = "";
-      document.getElementById("runstatus").textContent = t("st_failed");
-      document.getElementById("progressbar").classList.remove("ind");
-      document.getElementById("resultarea").innerHTML =
-        `<div class="box err">${t("plat_none")}</div>`;
-      document.getElementById("runbtn").disabled = false;
-      scrollToRunCard();
+      updatePlatWarn();
+      toast(t("plat_none"));
       return;
     }
   }
 
-  /* 直接改原件是高危操作：提交前必须走自定义确认框（默认焦点在取消） */
   if (opts.in_place) {
     const okay = await confirmDanger({
       title: t("inplace_confirm_title"),
@@ -946,42 +1335,84 @@ async function runJob() {
     if (!okay) return;
   }
 
-  /* 审核修复（中-26）：起新任务先作废旧轮询链，防新旧链共写
-     全局游标导致日志重复/丢条、"停止"打到新任务上 */
   JOB_GEN++;
   const gen = JOB_GEN;
+  HAS_RUN_JOB = true;
+  setWbStage(3);
   document.getElementById("runcard").classList.remove("hidden");
   document.getElementById("log").textContent = "";
+  toggleRunLog(!document.body.classList.contains("ui-simple"));
   document.getElementById("resultarea").innerHTML = "";
   document.getElementById("runstatus").textContent = t("st_preparing");
+  document.getElementById("backplanbtn").classList.add("hidden");
   resetProgress();
   startRunTimer();
   updateRunStepper("copy");
   document.getElementById("runbtn").disabled = true;
   LAST_RESULT = null;
   LOGIDX = 0;
-  scrollToRunCard();
 
   let d;
-  const pwd = document.getElementById("arc_pwd").value || null;
+  const pwd = (document.getElementById("arc_pwd") || {}).value || null;
   if (MODE === "project") {
     if (onlyOpt) {
-      /* 只优化不打包：工程模式也走 /api/optimize，不需要 SDK */
       d = await api("/api/optimize", { path, mode: "project", options: opts });
     } else {
-      d = await api("/api/full", { path, platforms, options: opts,
+      d = await api("/api/full", {
+        path, platforms, options: opts,
         archive_rpa: document.getElementById("rpa_pack").checked,
-        archive_strategy: (document.getElementById("archive_strategy") || {}).value || "single" });
+        archive_strategy: (document.getElementById("archive_strategy") || {}).value || "single",
+      });
     }
   } else {
     d = await api("/api/optimize", { path, mode: "dist", options: opts, password: pwd });
   }
-  if (gen !== JOB_GEN) return;        // 等待期间又起了新任务
+  if (gen !== JOB_GEN) return;
   if (!d.ok) {
-    document.getElementById("resultarea").innerHTML =
-      `<div class="box err">${esc(apiErr(d))}</div>`;
+    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
     document.getElementById("runbtn").disabled = false;
+    document.getElementById("backplanbtn").classList.remove("hidden");
     setProgress(100); document.getElementById("progressbar").classList.remove("ind");
+    return;
+  }
+  JOB = d.job;
+  saveJob(d.job);
+  JOB_RUNNING = true;
+  const cb = document.getElementById("cancelbtn");
+  cb.style.display = ""; cb.disabled = false;
+  pollJob(gen);
+}
+
+/* 仅优化完成后一键继续用官方 SDK 打包该优化副本 */
+async function continuePackageFromWorkdir(workDir) {
+  if (!workDir) return;
+  const platforms = [];
+  if (document.getElementById("pl_pc").checked) platforms.push("pc");
+  if (document.getElementById("pl_mac").checked) platforms.push("mac");
+  if (document.getElementById("pl_android").checked) platforms.push("android");
+  if (!platforms.length) platforms.push("pc");
+
+  JOB_GEN++;
+  const gen = JOB_GEN;
+  document.getElementById("log").textContent = "";
+  document.getElementById("resultarea").innerHTML = "";
+  document.getElementById("runstatus").textContent = t("st_preparing");
+  document.getElementById("backplanbtn").classList.add("hidden");
+  resetProgress();
+  startRunTimer();
+  updateRunStepper("package");
+  LOGIDX = 0;
+
+  const d = await api("/api/package", {
+    path: workDir,
+    platforms,
+    archive_rpa: document.getElementById("rpa_pack").checked,
+    archive_strategy: (document.getElementById("archive_strategy") || {}).value || "single",
+  });
+  if (gen !== JOB_GEN) return;
+  if (!d || !d.ok) {
+    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    document.getElementById("backplanbtn").classList.remove("hidden");
     return;
   }
   JOB = d.job;
@@ -1002,16 +1433,13 @@ function startRunTimer() {
   el.classList.remove("hidden");
   const fmtClock = () => {
     const sec = Math.max(0, Math.floor((Date.now() - RUN_START_MS) / 1000));
-    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-    const ss = String(sec % 60).padStart(2, "0");
-    el.textContent = `${mm}:${ss}`;
+    el.textContent = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
   };
   fmtClock();
   RUN_TIMER = setInterval(fmtClock, 1000);
 }
-function stopRunTimer() {
-  if (RUN_TIMER) { clearInterval(RUN_TIMER); RUN_TIMER = null; }
-}
+function stopRunTimer() { if (RUN_TIMER) { clearInterval(RUN_TIMER); RUN_TIMER = null; } }
+
 function stageStepIdx(stage) {
   if (stage === "done") return 4;
   if (stage === "rpa" || stage === "repack" || stage === "verify" || stage === "package") return 3;
@@ -1031,19 +1459,17 @@ function updateRunStepper(stage) {
   });
 }
 
-/* 进度条：日志里出现 i/total 就按真实百分比走，否则滑动动画 */
 function resetProgress() {
   const bar = document.getElementById("progressbar");
+  bar.classList.remove("done");
   bar.classList.add("ind");
   document.getElementById("progressfill").style.width = "0";
 }
-function setProgress(pct) {
-  document.getElementById("progressfill").style.width = pct + "%";
-}
+function setProgress(pct) { document.getElementById("progressfill").style.width = pct + "%"; }
 function tickProgress(msg) {
   const m = msg.match(/(\d+)\s*\/\s*(\d+)/);
   if (m) {
-    const cur = parseInt(m[1]), tot = parseInt(m[2]);
+    const cur = parseInt(m[1], 10), tot = parseInt(m[2], 10);
     if (tot > 0 && cur <= tot) {
       document.getElementById("progressbar").classList.remove("ind");
       setProgress(Math.round(cur / tot * 100));
@@ -1052,41 +1478,38 @@ function tickProgress(msg) {
 }
 
 async function pollJob(gen) {
-  if (gen !== JOB_GEN) return;        // 审核修复（中-26）：旧链作废
+  if (gen !== JOB_GEN) return;
   const d = await api(`/api/job/${JOB}?since=${LOGIDX}`);
   if (gen !== JOB_GEN) return;
   if (!d.ok) {
-    /* 审核修复（中-29）：任务被清理/断连时恢复按钮并给出状态，
-       不再永久卡在“执行中”（高-2 的前端放大器） */
     JOB_RUNNING = false;
     stopRunTimer();
     clearSavedJob();
     loadHistory();
     document.getElementById("cancelbtn").style.display = "none";
+    document.getElementById("backplanbtn").classList.remove("hidden");
     document.getElementById("progressbar").classList.remove("ind");
-    document.getElementById("runstatus").textContent =
-      d._conn_lost ? d.error : t("st_failed");
-    document.getElementById("resultarea").innerHTML =
-      `<div class="box err">${esc(d.error || "")}</div>`;
+    document.getElementById("runstatus").textContent = d._conn_lost ? d.error : t("st_failed");
+    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(d.error || "")}</div>`;
     document.getElementById("runbtn").disabled = false;
     document.getElementById("apkrunbtn").disabled = false;
     return;
   }
   const log = document.getElementById("log");
+  const nearBottom = (log.scrollHeight - log.scrollTop - log.clientHeight) < 36;
   for (const l of d.logs) {
-    log.textContent += `[${t("stages")[l.stage] || l.stage}] ${trLog(l)}\n`;
+    const translated = trLog(l);
+    log.textContent += `[${t("stages")[l.stage] || l.stage}] ${translated}\n`;
     LOGIDX++;
     tickProgress(l.message);
     updateRunStepper(l.stage);
   }
-  log.scrollTop = log.scrollHeight;
+  if (nearBottom) log.scrollTop = log.scrollHeight;
   if (d.status === "running") {
-    document.getElementById("runstatus").textContent =
-      d.cancel_requested ? t("st_stopping") : t("st_running");
+    document.getElementById("runstatus").textContent = d.cancel_requested ? t("st_stopping") : t("st_running");
     setTimeout(() => pollJob(gen), 800);
     return;
   }
-  /* 任务队列（用户要求 2026-08-17）：排队中不是终态，继续等位 */
   if (d.status === "queued") {
     JOB_RUNNING = true;
     document.getElementById("runstatus").textContent = t("st_queued");
@@ -1098,25 +1521,25 @@ async function pollJob(gen) {
   JOB_RUNNING = false;
   stopRunTimer();
   clearSavedJob();
-  loadHistory();                       // 任务结束：刷新设置页的历史卡
+  loadHistory();
   document.getElementById("cancelbtn").style.display = "none";
-  document.getElementById("progressbar").classList.remove("ind");
-  if (d.status === "canceled") {
-    document.getElementById("runstatus").textContent = t("st_cancelled");
-    document.getElementById("resultarea").innerHTML =
-      `<div class="box warn">${esc(d.error || "")}</div>`;
-    document.getElementById("runbtn").disabled = false;
-    document.getElementById("apkrunbtn").disabled = false;
-    return;
-  }
+  document.getElementById("backplanbtn").classList.remove("hidden");
+  const bar = document.getElementById("progressbar");
+  bar.classList.remove("ind");
   document.getElementById("runbtn").disabled = false;
   document.getElementById("apkrunbtn").disabled = false;
-  if (d.status === "error") {
-    document.getElementById("runstatus").textContent = t("st_failed");
-    document.getElementById("resultarea").innerHTML =
-      `<div class="box err">${esc(d.error)}<br>${t("err_next")}</div>`;
+  if (d.status === "canceled") {
+    document.getElementById("runstatus").textContent = t("st_cancelled");
+    document.getElementById("resultarea").innerHTML = `<div class="box warn">${esc(d.error || "")}</div>`;
     return;
   }
+  if (d.status === "error") {
+    document.getElementById("runstatus").textContent = t("st_failed");
+    toggleRunLog(true);
+    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(d.error)}<br>${t("err_next")}</div>`;
+    return;
+  }
+  bar.classList.add("done");
   updateRunStepper("done");
   document.getElementById("runstatus").textContent = t("st_done");
   setProgress(100);
@@ -1130,14 +1553,11 @@ async function cancelJob() {
   await api(`/api/job/${JOB}/cancel`, {});
 }
 
-/* ===================== 任务队列与断线重连（用户要求 2026-08-17） ===================== */
-/* 任务编号存本地：关掉网页再打开，能接回还在跑/排队的任务 */
+/* ===================== 任务队列与断线重连 ===================== */
 function saveJob(id) { try { localStorage.setItem("rps-job", id); } catch (e) {} }
 function clearSavedJob() { try { localStorage.removeItem("rps-job"); } catch (e) {} }
-
 function kindName(k) { const d = t("q_kinds"); return (d && d[k]) || k; }
 
-/* 右下角队列面板：有执行中/排队中任务就自动出现，兼顾“提醒” */
 async function refreshQueue() {
   const panel = document.getElementById("queuepanel");
   const d = await api("/api/jobs");
@@ -1149,17 +1569,14 @@ async function refreshQueue() {
   document.getElementById("queuelist").innerHTML = active.map(j =>
     `<div class="qitem"><span>${esc(kindName(j.kind))} · ` +
     `<span class="qstate">${esc(states[j.status] || j.status)}</span></span>` +
-    `<button class="btn ghost small" data-qid="${j.id}">${esc(t("cancel"))}</button></div>`).join("");
+    `<button class="btn ghost small" data-qid="${esc(j.id)}">${esc(t("cancel"))}</button></div>`).join("");
 }
 
-/* 断线重连：打开页面时后台还有执行中/排队中的任务，自动接回进度卡
-   （优先接本页上次提交的那个；接回后轮询链自行跟进直到出结果） */
 const RESUMABLE_KINDS = ["optimize", "full", "package", "slimapk"];
 async function tryResumeJob() {
   const d = await api("/api/jobs");
   if (!d.ok) return;
-  const alive = j => RESUMABLE_KINDS.includes(j.kind) &&
-    (j.status === "running" || j.status === "queued");
+  const alive = j => RESUMABLE_KINDS.includes(j.kind) && (j.status === "running" || j.status === "queued");
   const jobs = d.jobs || [];
   let saved = null;
   try { saved = localStorage.getItem("rps-job"); } catch (e) {}
@@ -1170,26 +1587,24 @@ async function tryResumeJob() {
   saveJob(job.id);
   JOB = job.id; LOGIDX = 0; JOB_GEN++;
   const gen = JOB_GEN;
+  HAS_RUN_JOB = true;
+  if (job.kind === "slimapk") go("apk");
+  else setWbStage(3);
   document.getElementById("runcard").classList.remove("hidden");
   document.getElementById("log").textContent = "";
   document.getElementById("resultarea").innerHTML = "";
   resetProgress();
+  startRunTimer();
   document.getElementById("runbtn").disabled = true;
   document.getElementById("apkrunbtn").disabled = true;
-  document.getElementById("runstatus").textContent =
-    job.status === "queued" ? t("st_queued") : t("st_resumed");
+  document.getElementById("runstatus").textContent = job.status === "queued" ? t("st_queued") : t("st_resumed");
   JOB_RUNNING = true;
-  /* APK 瘦身跑起来后引擎层停不下来，不显示无效停止键；排队中都能退队 */
-  document.getElementById("cancelbtn").style.display =
-    (job.kind === "slimapk" && job.status === "running") ? "none" : "";
+  document.getElementById("cancelbtn").style.display = (job.kind === "slimapk" && job.status === "running") ? "none" : "";
   document.getElementById("cancelbtn").disabled = false;
   pollJob(gen);
 }
 
-/* ===================== 结果渲染 =====================
-   安全约定（XSS）：拼进 innerHTML 的字符串里，动态值一律先过 esc()；
-   结构性标签只用代码里的字面量。纯文本提示优先用 textContent / DOM API
-   构造（见 loadEnv 的更新提醒），不把远端/用户数据拼进 HTML。 */
+/* ===================== 战报结果渲染 ===================== */
 function renderSavingsOverview(res) {
   if (!res) return "";
   const before = Number(res.total_before_bytes || 0);
@@ -1199,9 +1614,9 @@ function renderSavingsOverview(res) {
   if (before > 0 && saved > 0) {
     const after = Math.max(0, before - saved);
     const pct = Math.min(100, (saved / before) * 100).toFixed(1);
-    html += `<div class="size-compare"><div class="size-compare-txt">` +
-      `${esc(tf("r_compare", { before: fmtSize(before), after: fmtSize(after), pct }))}` +
-      `</div>`;
+    html += `<div class="victory-hero"><div class="victory-pct">-${pct}%</div>` +
+      `<div class="size-compare-txt" style="margin:6px 0">${esc(tf("r_compare", { before: fmtSize(before), after: fmtSize(after), pct }))}</div>` +
+      `<div class="note" style="color:var(--ok-ink);font-weight:600">${esc(t("victory_playtest_tip"))}</div>`;
   } else if (Object.values(byKind).some(v => v > 0)) {
     html += `<div class="size-compare">`;
   } else {
@@ -1226,7 +1641,7 @@ function renderSavingsOverview(res) {
   return html + `</div>`;
 }
 
-function optimizeActions(o) {
+function optimizeActions(o, only) {
   const acts = [];
   if (!o) return "";
   if (o.working_dir) {
@@ -1236,33 +1651,34 @@ function optimizeActions(o) {
   if (o.changelog) acts.push({ kind: "file", path: o.changelog, label: t("locate_changelog") });
   if (o.report) acts.push({ kind: "file", path: o.report, label: t("locate_report") });
   if (o.html_report) acts.push({ kind: "file", path: o.html_report, label: t("locate_html_report") });
-  return pathActionButtons(acts);
+  let html = pathActionButtons(acts);
+  if (only && o.working_dir) {
+    html += `<div class="row" style="margin-top:10px"><button type="button" class="btn soft-primary small" data-continue-pkg="${esc(o.working_dir)}">${esc(t("continue_pack_btn"))}</button></div>`;
+  }
+  return html;
 }
 
 function renderOptimizeBody(o, only) {
   const label = t("r_opt_done").split("：")[0].split(": ")[0];
-  let html = `<div class="stats" style="grid-template-columns:repeat(3,1fr)">` +
+  let html = renderSavingsOverview(o);
+  html += `<div class="stats" style="grid-template-columns:repeat(3,1fr);margin-top:12px">` +
     `<div class="stat big"><b>${fmtSize(o.saved_bytes)}</b><span>${esc(label)}</span></div>` +
-    `<div class="stat"><b style="font-size:13px">${esc(o.working_dir)}</b><span>${t("r_workdir")}</span></div>` +
-    `<div class="stat"><b style="font-size:13px">${esc(String(o.changelog))}</b><span>${t("r_changelog")}</span></div></div>`;
-  html += renderSavingsOverview(o);
+    `<div class="stat"><b class="mono" style="font-size:12.5px">${esc(o.working_dir)}</b><span>${t("r_workdir")}</span></div>` +
+    `<div class="stat"><b class="mono" style="font-size:12.5px">${esc(String(o.changelog))}</b><span>${t("r_changelog")}</span></div></div>`;
   if (o.validation && o.validation.ran) {
     html += o.validation.ok
       ? `<div class="box ok">${t("r_lint_ok")}</div>`
       : `<div class="box warn">${t("r_lint_head")}${esc(o.validation.summary)}` +
         (o.validation.suspects && o.validation.suspects.length
-          ? "<br>" + o.validation.suspects.slice(0, 5).map(s => "· " + esc(s)).join("<br>") : "") +
-        `</div>`;
+          ? "<br>" + o.validation.suspects.slice(0, 5).map(s => "· " + esc(s)).join("<br>") : "") + `</div>`;
   }
   const extra = [];
   if (o.junk && o.junk.removed.length)
     extra.push(tf("r_junk", { n: o.junk.removed.length, s: fmtSize(o.junk.freed_bytes) }));
   if (o.unused && o.unused.length)
     extra.push(tf("r_unused", { n: o.unused.length }) +
-      (o.quarantined && o.quarantined.length
-        ? tf("r_unused_q", { n: o.quarantined.length }) : t("r_unused_rep")));
-  if (o.duplicates && o.duplicates.length)
-    extra.push(tf("r_dup", { n: o.duplicates.length }));
+      (o.quarantined && o.quarantined.length ? tf("r_unused_q", { n: o.quarantined.length }) : t("r_unused_rep")));
+  if (o.duplicates && o.duplicates.length) extra.push(tf("r_dup", { n: o.duplicates.length }));
   if (o.missing_glyphs && Object.keys(o.missing_glyphs).length)
     extra.push(tf("r_glyph", { n: Object.keys(o.missing_glyphs).length }));
   if (extra.length) html += `<div class="box ok">${t("r_extra_head")}${extra.map(esc).join("<br>")}</div>`;
@@ -1290,26 +1706,20 @@ function renderPackageBody(p) {
 function renderResult(res) {
   let html = "";
   if (res.saved_bytes !== undefined && res.changes !== undefined && !res.optimize) {
-    /* APK 瘦身结果（APK 页与压缩包自动转发共用此渲染） */
-    html += `<div class="stats" style="grid-template-columns:repeat(3,1fr)">` +
+    html += renderSavingsOverview(res);
+    html += `<div class="stats" style="grid-template-columns:repeat(3,1fr);margin-top:12px">` +
       `<div class="stat big"><b>${fmtSize(res.saved_bytes)}</b><span>${t("r_apk_saved")}</span></div>` +
       `<div class="stat"><b>${res.changes}</b><span>${t("r_apk_changes")}</span></div>` +
       `<div class="stat"><b style="font-size:13px;color:${res.signed ? "var(--ok-ink)" : "var(--warn-ink)"}">` +
       `${res.signed ? t("r_apk_signed_yes") : t("r_apk_signed_no")}</b><span>${t("r_apk_signed")}</span></div></div>`;
-    html += renderSavingsOverview(res);
     html += `<div class="box ok">${t("r_apk_out")}：${esc(res.output)}` +
       (res.keystore
-        ? `<br>${t("r_apk_ks")}：${esc(res.keystore.keystore)}` +
-          `<br>${t("r_apk_ks_memo")}：${esc(res.keystore.memo)}`
+        ? `<br>${t("r_apk_ks")}：${esc(res.keystore.keystore)}<br>${t("r_apk_ks_memo")}：${esc(res.keystore.memo)}`
         : "") + `</div>`;
     const acts = [];
-    if (res.output) {
-      acts.push({ kind: "file", path: res.output, label: t("locate_output") });
-      acts.push({ kind: "copy", path: res.output });
-    }
+    if (res.output) { acts.push({ kind: "file", path: res.output, label: t("locate_output") }); acts.push({ kind: "copy", path: res.output }); }
     if (res.keystore) {
-      if (res.keystore.keystore)
-        acts.push({ kind: "file", path: res.keystore.keystore, label: t("locate_keystore") });
+      if (res.keystore.keystore) acts.push({ kind: "file", path: res.keystore.keystore, label: t("locate_keystore") });
       if (res.keystore.memo) acts.push({ kind: "copy", path: res.keystore.memo });
     }
     html += pathActionButtons(acts);
@@ -1319,36 +1729,31 @@ function renderResult(res) {
   }
   if (res.optimize) {
     html += renderOptimizeBody(res.optimize, false);
-    html += optimizeActions(res.optimize);
+    html += optimizeActions(res.optimize, false);
   } else if (res.mode === "project" && res.saved_bytes !== undefined) {
-    /* 工程「只优化不打包」：结果结构与 /api/full 的 optimize 段一致 */
     html += renderOptimizeBody(res, true);
-    html += optimizeActions(res);
+    html += optimizeActions(res, true);
   } else if (res.saved_bytes !== undefined) {
     const label = t("r_dist_done").split("：")[0].split(": ")[0];
-    html += `<div class="stats" style="grid-template-columns:repeat(3,1fr)">` +
-      `<div class="stat big"><b>${fmtSize(res.saved_bytes)}</b><span>${esc(label)}</span></div>` +
-      `<div class="stat"><b style="font-size:13px">${esc(res.working_dir)}</b><span>${t("r_outdir")}</span></div>` +
-      (res.archive_output
-        ? `<div class="stat"><b style="font-size:13px">${esc(res.archive_output)}</b><span>${t("r_deliver")}</span></div>`
-        : `<div class="stat"><b style="font-size:13px">${esc(String(res.changelog))}</b><span>${t("r_changelog")}</span></div>`)
-      + `</div>`;
     html += renderSavingsOverview(res);
+    html += `<div class="stats" style="grid-template-columns:repeat(3,1fr);margin-top:12px">` +
+      `<div class="stat big"><b>${fmtSize(res.saved_bytes)}</b><span>${esc(label)}</span></div>` +
+      `<div class="stat"><b class="mono" style="font-size:12.5px">${esc(res.working_dir)}</b><span>${t("r_outdir")}</span></div>` +
+      (res.archive_output
+        ? `<div class="stat"><b class="mono" style="font-size:12.5px">${esc(res.archive_output)}</b><span>${t("r_deliver")}</span></div>`
+        : `<div class="stat"><b class="mono" style="font-size:12.5px">${esc(String(res.changelog))}</b><span>${t("r_changelog")}</span></div>`) +
+      `</div>`;
     if (res.validation && res.validation.ran) {
       html += res.validation.ok
         ? `<div class="box ok">${t("r_lint_ok")}</div>`
         : `<div class="box warn">${t("r_lint_head")}${esc(res.validation.summary)}` +
           (res.validation.suspects && res.validation.suspects.length
-            ? "<br>" + res.validation.suspects.slice(0, 5).map(s => "· " + esc(s)).join("<br>") : "") +
-          `</div>`;
+            ? "<br>" + res.validation.suspects.slice(0, 5).map(s => "· " + esc(s)).join("<br>") : "") + `</div>`;
     }
     if (res.has_rpy) html += `<div class="box ok">${t("r_has_rpy")}</div>`;
     html += warnBox(res.warnings);
     const acts = [];
-    if (res.working_dir) {
-      acts.push({ kind: "dir", path: res.working_dir });
-      acts.push({ kind: "copy", path: res.working_dir });
-    }
+    if (res.working_dir) { acts.push({ kind: "dir", path: res.working_dir }); acts.push({ kind: "copy", path: res.working_dir }); }
     if (res.archive_output) acts.push({ kind: "file", path: res.archive_output, label: t("locate_deliver") });
     if (res.changelog) acts.push({ kind: "file", path: res.changelog, label: t("locate_changelog") });
     if (res.report) acts.push({ kind: "file", path: res.report, label: t("locate_report") });
@@ -1357,57 +1762,82 @@ function renderResult(res) {
   }
   const pkg = res.package || (res.built && res.destination ? res : null);
   if (pkg) html += renderPackageBody(pkg);
-  document.getElementById("resultarea").innerHTML = html ||
-    `<div class="box ok">${t("st_done")}</div>`;
+  document.getElementById("resultarea").innerHTML = html || `<div class="box ok">${t("st_done")}</div>`;
 }
-/* ===================== 模式相关的显隐 ===================== */
+
+/* ===================== 模式显隐与平台检查 ===================== */
 function applyModeUI() {
   const isP = MODE === "project";
   document.getElementById("platarea").classList.toggle("hidden", !isP);
   document.getElementById("delwrap").classList.toggle("hidden", isP);
   document.getElementById("qwrap").classList.toggle("hidden", !isP);
-  document.getElementById("pwdrow").classList.toggle("hidden", isP);
-  /* “只优化不打包”只对工程有意义（成品/APK 本来就是本地处理） */
   document.getElementById("onlywrap").classList.toggle("hidden", !isP);
+  const ww = document.getElementById("webpwrap");
+  if (ww) ww.classList.toggle("hidden", !isP);
+  const rw = document.getElementById("remapwrap");
+  const dw = document.getElementById("decompwrap");
+  if (rw) rw.classList.toggle("hidden", isP);
+  if (dw) dw.classList.toggle("hidden", isP);
+  syncArchivePwdVisibility();
+  syncOptionDependencies();
   updatePlatWarn();
 }
 
-/* 工程模式没选平台且没勾“只优化”：常驻提示，runJob 里也会拦下 */
 function updatePlatWarn() {
   const isP = MODE === "project";
   const only = document.getElementById("opt_only").checked;
-  const any = ["pl_pc", "pl_mac", "pl_android"]
-    .some(id => document.getElementById(id).checked);
+  const any = ["pl_pc", "pl_mac", "pl_android"].some(id => document.getElementById(id).checked);
   document.getElementById("platwarn").classList.toggle("hidden", !(isP && !only && !any));
   document.getElementById("platarea").classList.toggle("is-off", isP && only);
+  document.querySelectorAll(".plat-chip[data-plchip]").forEach(lbl => {
+    const id = lbl.getAttribute("data-plchip");
+    const cb = document.getElementById(id);
+    if (cb) lbl.classList.toggle("on", cb.checked);
+  });
+  updateStickyBar();
 }
-["pl_pc", "pl_mac", "pl_android"].forEach(id =>
-  document.getElementById(id).addEventListener("change", updatePlatWarn));
-document.getElementById("opt_only").addEventListener("change", updatePlatWarn);
 
-/* ===================== 字体瘦身（独立工具） ===================== */
+function syncRpaStrategyWrap() {
+  const wrap = document.getElementById("rpastratwrap");
+  const cb = document.getElementById("rpa_pack");
+  if (wrap && cb) wrap.classList.toggle("hidden", !(MODE === "project" && cb.checked));
+}
+
+/* ===================== 独立字体瘦身（多源标签列表） ===================== */
+function renderFontSrcTags() {
+  const inp = document.getElementById("fs_src");
+  const box = document.getElementById("fssrc_tags");
+  if (!inp || !box) return;
+  const parts = inp.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  box.innerHTML = parts.map((p, idx) =>
+    `<span class="src-tag" title="${esc(p)}">${esc(middleTruncate(p, 42))}` +
+    `<button type="button" data-rm-fsrc="${idx}" aria-label="Remove">×</button></span>`
+  ).join("");
+}
+
 async function runFontSlim() {
   const font = document.getElementById("fs_font").value.trim();
   const srcRaw = document.getElementById("fs_src").value.trim();
   if (!font || !srcRaw) { toast(t("fill_font")); return; }
   const sources = srcRaw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
   document.getElementById("fsresult").innerHTML =
-    `<div class="box ok">${t("font_running")}<div class="logbox" id="fslog" ` +
-    `style="margin-top:8px;max-height:140px"></div></div>`;
+    `<div class="box ok">${t("font_running")}<div class="logbox" id="fslog" style="margin-top:8px;max-height:140px"></div></div>`;
   document.getElementById("fsrun").disabled = true;
-  /* 审核修复（中-26）：起新任务作废旧轮询链 */
   FS_GEN++;
   const gen = FS_GEN;
-  const d = await api("/api/slimfont", { font, sources, charset: {
-    base_latin: document.getElementById("fs_latin").checked,
-    cjk_punct: document.getElementById("fs_cjk").checked,
-    fullwidth: document.getElementById("fs_full").checked,
-    kana: document.getElementById("fs_kana").checked,
-    extra_chars: document.getElementById("fs_extra").value } });
+  const d = await api("/api/slimfont", {
+    font, sources,
+    charset: {
+      base_latin: document.getElementById("fs_latin").checked,
+      cjk_punct: document.getElementById("fs_cjk").checked,
+      fullwidth: document.getElementById("fs_full").checked,
+      kana: document.getElementById("fs_kana").checked,
+      extra_chars: document.getElementById("fs_extra").value,
+    },
+  });
   if (gen !== FS_GEN) return;
   if (!d.ok) {
-    document.getElementById("fsresult").innerHTML =
-      `<div class="box err">${esc(d.error)}</div>`;
+    document.getElementById("fsresult").innerHTML = `<div class="box err">${esc(d.error)}</div>`;
     document.getElementById("fsrun").disabled = false;
     return;
   }
@@ -1420,17 +1850,14 @@ async function pollFontSlim(gen) {
   const d = await api(`/api/job/${FS_JOB}?since=${FS_IDX}`);
   if (gen !== FS_GEN) return;
   if (!d.ok) {
-    /* 审核修复（中-29）：任务丢失/断连时恢复按钮并给状态 */
     document.getElementById("fsrun").disabled = false;
-    document.getElementById("fsresult").innerHTML =
-      `<div class="box err">${esc(d.error || "")}</div>`;
+    document.getElementById("fsresult").innerHTML = `<div class="box err">${esc(d.error || "")}</div>`;
     return;
   }
   const logEl = document.getElementById("fslog");
   for (const l of d.logs) {
     FS_IDX++;
-    if (logEl) logEl.textContent +=
-      `[${t("stages")[l.stage] || l.stage}] ${trLog(l)}\n`;
+    if (logEl) logEl.textContent += `[${t("stages")[l.stage] || l.stage}] ${trLog(l)}\n`;
   }
   if (d.status === "running" || d.status === "queued") {
     setTimeout(() => pollFontSlim(gen), 500);
@@ -1439,18 +1866,13 @@ async function pollFontSlim(gen) {
   document.getElementById("fsrun").disabled = false;
   loadHistory();
   if (d.status === "canceled") {
-    // 复用已有的顶层键 st_cancelled（八本字典齐全）。别去取裸的 canceled：
-    // 那个键只存在于 q_states / hist_states 这些子对象里，顶层取不到，
-    // t() 会原样返回键名，界面就显示成英文单词。
-    FS_RESULT = null;   // 失败/取消要清空，否则"打开目录"会拿上一次的结果路径
-    document.getElementById("fsresult").innerHTML =
-      `<div class="box warn">${esc(d.error || t("st_cancelled"))}</div>`;
+    FS_RESULT = null;
+    document.getElementById("fsresult").innerHTML = `<div class="box warn">${esc(d.error || t("st_cancelled"))}</div>`;
     return;
   }
   if (d.status === "error" || !d.result) {
     FS_RESULT = null;
-    document.getElementById("fsresult").innerHTML =
-      `<div class="box err">${esc(d.error || "执行失败")}</div>`;
+    document.getElementById("fsresult").innerHTML = `<div class="box err">${esc(d.error || "执行失败")}</div>`;
     return;
   }
   FS_RESULT = d.result;
@@ -1460,40 +1882,38 @@ async function pollFontSlim(gen) {
 function renderFontResult(r) {
   let html = `<div class="box ok">${tf("font_done", { n: r.charset_size })}<br>`;
   for (const o of r.outputs) {
-    const sizeTxt = o.old_size
-      ? `${fmtSize(o.old_size)} → ${fmtSize(o.new_size)}` : fmtSize(o.new_size);
-    const glyphTxt = o.glyphs_before != null
-      ? tf("font_glyphs", { a: o.glyphs_before, b: o.glyphs_after }) : "";
-    html += `· ${esc(o.src)}：${glyphTxt}${sizeTxt}` +
-      `<br>&nbsp;&nbsp;${t("font_out")}：${esc(o.out)}<br>`;
+    const sizeTxt = o.old_size ? `${fmtSize(o.old_size)} → ${fmtSize(o.new_size)}` : fmtSize(o.new_size);
+    const glyphTxt = o.glyphs_before != null ? tf("font_glyphs", { a: o.glyphs_before, b: o.glyphs_after }) : "";
+    html += `· ${esc(o.src)}：${glyphTxt}${sizeTxt}<br>&nbsp;&nbsp;${t("font_out")}：${esc(o.out)}<br>`;
   }
   html += `${t("font_charlist")}：${esc(r.charlist)}</div>`;
   const acts = [];
-  for (const o of (r.outputs || []))
-    if (o.out) acts.push({ kind: "file", path: o.out, label: t("locate_font") });
+  for (const o of (r.outputs || [])) if (o.out) acts.push({ kind: "file", path: o.out, label: t("locate_font") });
   if (r.charlist) acts.push({ kind: "file", path: r.charlist, label: t("locate_charlist") });
   html += pathActionButtons(acts);
-  if (r.warnings && r.warnings.length)
-    html += warnBox(r.warnings);
+  if (r.warnings && r.warnings.length) html += warnBox(r.warnings);
   document.getElementById("fsresult").innerHTML = html;
 }
 
-/* ===================== APK 瘦身（图形界面） ===================== */
-function sigMode() {
-  return document.querySelector('input[name=sigmode]:checked').value;
+/* ===================== APK 瘦身与只读预分析 ===================== */
+function sigMode() { return document.querySelector("input[name=sigmode]:checked").value; }
+function syncApkSigUI() {
+  const m = sigMode();
+  document.querySelectorAll(".sig-card[data-sigcard]").forEach(c =>
+    c.classList.toggle("on", c.getAttribute("data-sigcard") === m));
+  const own = m === "own";
+  document.getElementById("ownkeyrow").classList.toggle("hidden", !own);
+  document.getElementById("ownkeyrow2").classList.toggle("hidden", !own);
+  const warn = document.getElementById("apknewkeywarn");
+  if (warn) warn.classList.toggle("hidden", m !== "gen");
 }
-document.querySelectorAll('input[name=sigmode]').forEach(r =>
-  r.addEventListener("change", () => {
-    const own = sigMode() === "own";
-    document.getElementById("ownkeyrow").classList.toggle("hidden", !own);
-    document.getElementById("ownkeyrow2").classList.toggle("hidden", !own);
-  }));
 
 function prepareRunCard() {
   document.getElementById("runcard").classList.remove("hidden");
   document.getElementById("log").textContent = "";
   document.getElementById("resultarea").innerHTML = "";
   document.getElementById("runstatus").textContent = t("st_preparing");
+  document.getElementById("backplanbtn").classList.add("hidden");
   resetProgress();
   startRunTimer();
   updateRunStepper("apk");
@@ -1517,35 +1937,28 @@ async function runApkSlim() {
     gen_key: sig === "gen",
     keystore: sig === "own" ? document.getElementById("apk_ks").value.trim() : null,
     ks_pass: sig === "own" ? document.getElementById("apk_kspass").value : null,
-    key_alias: sig === "own"
-      ? (document.getElementById("apk_ksalias").value.trim() || null) : null,
+    key_alias: sig === "own" ? (document.getElementById("apk_ksalias").value.trim() || null) : null,
   };
-  if (sig === "own" && (!body.keystore || !body.ks_pass)) {
-    toast(t("sig_own_need")); return;
-  }
+  if (sig === "own" && (!body.keystore || !body.ks_pass)) { toast(t("sig_own_need")); return; }
+  HAS_RUN_JOB = true;
   prepareRunCard();
-  /* 审核修复（中-26）：起新任务作废旧轮询链 */
   JOB_GEN++;
   const gen = JOB_GEN;
   document.getElementById("apkrunbtn").disabled = true;
   const d = await api("/api/slimapk", body);
   if (gen !== JOB_GEN) return;
   if (!d.ok) {
-    document.getElementById("resultarea").innerHTML =
-      `<div class="box err">${esc(d.error)}</div>`;
+    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(d.error)}</div>`;
     document.getElementById("apkrunbtn").disabled = false;
     return;
   }
   JOB = d.job;
   saveJob(d.job);
   JOB_RUNNING = true;
-  /* 审核修复（中-27）：APK 瘦身引擎层无取消通道，不显示无效的
-     "停止任务"按钮（不再让用户看到"正在停止…"却停不下来） */
   document.getElementById("cancelbtn").style.display = "none";
   pollJob(gen);
 }
 
-/* ===================== APK 预分析（只读扫描，不动原包） ===================== */
 async function analyzeApk() {
   if (APK_ANALYZE_BUSY) return;
   const path = document.getElementById("apk_path").value.trim();
@@ -1565,8 +1978,7 @@ async function analyzeApk() {
   if (!d || d.ok !== true) {
     APK_ANALYZE_BUSY = false;
     btn.disabled = false;
-    info.innerHTML = `<div class="box err">${esc(apiErr(d))}` +
-      `<br>${t("apk_analyze_err")}</div>`;
+    info.innerHTML = `<div class="box err">${esc(apiErr(d))}<br>${t("apk_analyze_err")}</div>`;
     return;
   }
   APK_ANALYZE_JOB = d.job;
@@ -1593,11 +2005,7 @@ async function pollApkAnalyze(path, gen) {
   for (const l of d.logs) {
     APK_ANALYZE_IDX++;
     const line = `[${t("stages")[l.stage] || l.stage}] ${trLog(l)}`;
-    /* 后端阶段消息可能在相邻轮询里重复；去重后用数组整体重绘，
-       避免 textContent 拼接把两条日志粘成同一行 */
-    if (APK_LOG_LINES[APK_LOG_LINES.length - 1] !== line) {
-      APK_LOG_LINES.push(line);
-    }
+    if (APK_LOG_LINES[APK_LOG_LINES.length - 1] !== line) APK_LOG_LINES.push(line);
     if (stateEl) stateEl.textContent = trLog(l);
   }
   if (logEl && d.logs.length) {
@@ -1619,20 +2027,18 @@ async function pollApkAnalyze(path, gen) {
   }
   const res = d.result || {};
   if (!res.apk || !res.report) {
-    /* 旧后台把 mode=apk 当成品分析，或接口尚未落地 */
     info.innerHTML = `<div class="box err">${t("api_too_old")}<br>${t("apk_analyze_err")}</div>`;
     return;
   }
   if (stateEl) stateEl.textContent = t("analyze_done");
-  const wait = Math.max(0, 1000 - (Date.now() - APK_ANALYZE_START));
+  const wait = Math.max(0, 650 - (Date.now() - APK_ANALYZE_START));
   setTimeout(() => {
     if (gen !== APK_ANALYZE_GEN) return;
-    APK_REPORT = { report: res.report, apk: res.apk,
-                   root: res.report.root || path };
+    APK_REPORT = { report: res.report, apk: res.apk, root: res.report.root || path };
+    info.classList.add("hidden");
     renderApkReport();
-    api("/api/recent", { path }).then(r => {
-      if (r && r.ok) { RECENT = r.recent; renderRecent(); }
-    });
+    applyViewText();
+    api("/api/recent", { path }).then(r => { if (r && r.ok) { RECENT = r.recent; renderRecent(); } });
   }, wait);
 }
 
@@ -1641,15 +2047,13 @@ function renderApkReport() {
   const a = APK_REPORT.apk || {};
   const r = APK_REPORT.report || { entries: [], warnings: [] };
   const statsHtml =
-    `<div class="stat big"><b>${fmtSize(a.apk_size)}</b><span>${t("apk_stat_size")}</span></div>` +
-    `<div class="stat"><b>${a.optimizable != null ? a.optimizable : (r.entries || []).length}</b>` +
-    `<span>${t("apk_stat_optimizable")}</span></div>` +
-    `<div class="stat"><b>${fmtSize(a.est_saving)}</b><span>${t("apk_stat_est")}</span></div>` +
-    `<div class="stat big"><b>${fmtSize(a.est_saving_remap)}</b><span>${t("apk_stat_est_remap")}</span></div>`;
+    `<div class="stat"><b>${fmtSize(a.apk_size)}</b><span>${t("apk_stat_size")}</span></div>` +
+    `<div class="stat"><b>${a.optimizable != null ? a.optimizable : (r.entries || []).length}</b><span>${t("apk_stat_optimizable")}</span></div>` +
+    `<div class="stat big"><b>-${fmtSize(a.est_saving)}</b><span>${t("apk_stat_est")}</span></div>` +
+    `<div class="stat"><b style="color:var(--accent-ink)">-${fmtSize(a.est_saving_remap)}</b><span>${t("apk_stat_est_remap")}</span></div>`;
   let extraWarn = "";
   if (a.signed === false) extraWarn += `<div class="box warn">${t("apk_signed_warn")}</div>`;
   if (a.has_renpy_layout === false) extraWarn += `<div class="box err">${t("apk_not_renpy")}</div>`;
-  /* 后台报告的同类中文警告已用上面两段本地化文案替代，避免重复 */
   let warns = (r.warnings || []).slice();
   if (a.signed === false) warns = warns.filter(w => !w.includes("未签名"));
   if (a.has_renpy_layout === false) warns = warns.filter(w => !w.includes("x-game"));
@@ -1660,21 +2064,20 @@ function renderApkReport() {
     statsHtml, extraWarn,
   });
   const meta = document.getElementById("apkreportmeta");
-  if (meta) meta.textContent = tf("apk_stat_meta", {
-    entries: a.total_entries != null ? a.total_entries : "—",
-    scripts: a.script_count != null ? a.script_count : "—",
-  });
+  if (meta) {
+    meta.textContent = tf("apk_stat_meta", {
+      entries: a.total_entries != null ? a.total_entries : "—",
+      scripts: a.script_count != null ? a.script_count : "—",
+    });
+  }
 }
 
-/* ===================== 任务历史（设置页卡片） ===================== */
+/* ===================== 一级任务历史视图 ===================== */
 function historyStatus(job) {
   const states = t("hist_states") || {};
   return states[job.status] || job.status || states.unknown || "—";
 }
-function historyKind(k) {
-  const d = t("q_kinds");
-  return (d && d[k]) || k || "—";
-}
+function historyKind(k) { const d = t("q_kinds"); return (d && d[k]) || k || "—"; }
 function historyTime(ts) {
   if (!ts) return "";
   const dt = new Date(ts * 1000);
@@ -1682,60 +2085,93 @@ function historyTime(ts) {
   const locale = ({ zh: "zh-CN", pt: "pt-BR" })[LANG] || LANG;
   try { return dt.toLocaleString(locale); } catch (e) { return dt.toLocaleString(); }
 }
-function jobSummary(job) {
-  return (job && typeof job.summary === "object" && job.summary) || {};
-}
+function jobSummary(job) { return (job && typeof job.summary === "object" && job.summary) || {}; }
 function jobSaved(job) {
   const s = jobSummary(job);
-  const cands = [s.saved_bytes, s.optimize && s.optimize.saved_bytes,
-                 s.apk && s.apk.saved_bytes];
-  for (const v of cands)
+  for (const v of [s.saved_bytes, s.optimize && s.optimize.saved_bytes, s.apk && s.apk.saved_bytes]) {
     if (typeof v === "number" && isFinite(v)) return v;
+  }
   return null;
 }
-/* 产物路径：后台摘要字段可能来自不同任务类型，挨个找第一个像路径的 */
 function jobArtifact(job) {
   const s = jobSummary(job);
-  const cands = [
-    s.output, s.archive_output, s.artifact, s.working_dir, s.output_dir, s.keystore,
-    s.package && s.package.destination,
-    s.optimize && s.optimize.working_dir,
-  ];
-  for (const c of cands) if (typeof c === "string" && c.trim()) return c.trim();
+  for (const c of [s.output, s.archive_output, s.artifact, s.working_dir, s.output_dir, s.keystore,
+                   s.package && s.package.destination, s.optimize && s.optimize.working_dir]) {
+    if (typeof c === "string" && c.trim()) return c.trim();
+  }
   return "";
 }
-function looksLikeFile(p) {
-  return isApkName(p) || isArchiveName(p) || /\.[A-Za-z0-9]{1,8}$/.test(p);
-}
+function looksLikeFile(p) { return isApkName(p) || isArchiveName(p) || /\.[A-Za-z0-9]{1,8}$/.test(p); }
 function historyTitle(job) {
   const s = jobSummary(job);
   return job.title || s.title || s.path || s.input || t("hist_untitled");
 }
 
+function setHistFilter(f) {
+  HIST_FILTER = f;
+  document.querySelectorAll("#histfilterchips .chip-btn").forEach(b =>
+    b.classList.toggle("on", b.getAttribute("data-hfilt") === f));
+  renderHistory();
+}
+
+function reloadHistoryJob(inputPath, kind, mode) {
+  if (!inputPath) return;
+  if (kind === "slimapk" || mode === "apk" || isApkName(inputPath)) {
+    go("apk");
+    document.getElementById("apk_path").value = inputPath;
+    toast(t("hist_reloaded"));
+    return;
+  }
+  if (kind === "slimfont") {
+    go("font");
+    document.getElementById("fs_font").value = inputPath;
+    toast(t("hist_reloaded"));
+    return;
+  }
+  go("project");
+  setWbStage(1);
+  document.getElementById("path").value = inputPath;
+  syncArchivePwdVisibility();
+  probeAndRoute(inputPath);
+  toast(t("hist_reloaded"));
+}
+
 async function loadHistory() {
   const state = document.getElementById("histstate");
   const list = document.getElementById("histlist");
-  if (!state || !list) return;
-  if (!HISTORY) state.textContent = t("hist_loading");
+  if (state && !HISTORY) state.textContent = t("hist_loading");
   const d = await api("/api/history?limit=20");
   if (!d || d.ok !== true || !Array.isArray(d.jobs)) {
     HISTORY = [];
     const reason = apiErr(d, "");
-    /* 旧后台缺接口：直接给“版本不支持”的升级提示，不再叠加“加载失败” */
-    state.textContent = (!d || d.ok === undefined) ? reason
-      : (reason ? t("hist_fail") + " " + reason : t("hist_fail"));
-    list.innerHTML = "";
+    if (state) state.textContent = (!d || d.ok === undefined) ? reason : (reason ? t("hist_fail") + " " + reason : t("hist_fail"));
+    if (list) list.innerHTML = "";
     return;
   }
   HISTORY = d.jobs;
+  const navCnt = document.getElementById("histnavcount");
+  if (navCnt) {
+    navCnt.textContent = String(HISTORY.length);
+    navCnt.classList.toggle("hidden", !HISTORY.length);
+  }
   renderHistory();
 }
 
 function renderHistory() {
   const state = document.getElementById("histstate");
   const list = document.getElementById("histlist");
+  const totEl = document.getElementById("histtotalsaved");
   if (!state || !list) return;
-  const jobs = HISTORY || [];
+  const allJobs = HISTORY || [];
+  const totalSaved = allJobs.reduce((acc, j) => acc + Math.max(0, jobSaved(j) || 0), 0);
+  if (totEl) totEl.textContent = totalSaved > 0 ? fmtSize(totalSaved) : "0 KB";
+
+  const jobs = allJobs.filter(j => {
+    const st = String(j.status || "");
+    if (HIST_FILTER === "done") return st === "done";
+    if (HIST_FILTER === "fail") return st === "error" || st === "interrupted" || st === "canceled";
+    return true;
+  });
   if (!jobs.length) {
     state.textContent = t("hist_empty");
     list.innerHTML = "";
@@ -1746,28 +2182,34 @@ function renderHistory() {
     const status = String(job.status || "unknown");
     const saved = jobSaved(job);
     const artifact = jobArtifact(job);
+    const s = jobSummary(job);
+    const inputPath = typeof s.input_path === "string" ? s.input_path : "";
     const err = job.error ? String(job.error).split("\n")[0] : "";
     const sub = [];
-    if (saved != null) sub.push(tf("hist_saved", { s: fmtSize(saved) }));
+    if (inputPath) sub.push(middleTruncate(inputPath, 54));
+    if (s.lint_ok === true) sub.push("Lint ✓");
+    const dotColor = status === "done" ? "var(--ok)" : (status === "running" || status === "queued" ? "var(--warn)" : "var(--err)");
     let acts = "";
     if (artifact) {
-      acts = pathActionButtons([{
-        kind: looksLikeFile(artifact) ? "file" : "dir",
-        path: artifact,
-        label: t("hist_locate"),
-      }]);
+      acts += pathActionButtons([{ kind: looksLikeFile(artifact) ? "file" : "dir", path: artifact, label: t("hist_locate") }]);
+    }
+    if (inputPath) {
+      acts += `<button type="button" class="btn subtle small" data-reload-path="${esc(inputPath)}" ` +
+        `data-reload-kind="${esc(job.kind || "")}" data-reload-mode="${esc(s.mode || "")}">${esc(t("hist_reload"))}</button>`;
     }
     return `<div class="histrow" role="listitem">` +
+      `<span class="dot" style="background:${dotColor}"></span>` +
       `<div class="hist-main">` +
       `<div class="hist-head">` +
+      `<span class="hist-title">${esc(historyTitle(job))}</span>` +
       `<span class="hist-badge st-${esc(status)}">${esc(historyStatus(job))}</span>` +
-      `<span class="hist-kind">${esc(historyKind(job.kind))}</span>` +
-      `<span class="hist-time">${esc(historyTime(job.finished || job.created))}</span>` +
+      `<span class="pill neutral">${esc(historyKind(job.kind))}</span>` +
+      (saved != null && saved > 0 ? `<span class="pill ok tnum">${esc(tf("hist_saved", { s: fmtSize(saved) }))}</span>` : "") +
       `</div>` +
-      `<div class="hist-title">${esc(historyTitle(job))}</div>` +
       (sub.length ? `<div class="hist-sub">${sub.map(esc).join(" · ")}</div>` : "") +
       (err ? `<div class="hist-sub hist-error">${esc(err.length > 160 ? err.slice(0, 157) + "…" : err)}</div>` : "") +
       `</div>` +
+      `<span class="hist-time">${esc(historyTime(job.finished || job.created))}</span>` +
       `<div class="hist-actions">${acts}</div>` +
       `</div>`;
   }).join("");
@@ -1783,12 +2225,14 @@ async function clearHistory() {
   const d = await api("/api/history", undefined, "DELETE");
   if (!d || d.ok !== true) { toast(apiErr(d, t("hist_fail"))); return; }
   HISTORY = [];
+  const navCnt = document.getElementById("histnavcount");
+  if (navCnt) navCnt.classList.add("hidden");
   renderHistory();
   const state = document.getElementById("histstate");
   if (state) state.textContent = tf("hist_cleared", { n: d.cleared != null ? d.cleared : 0 });
 }
 
-/* ===================== SDK 设置 ===================== */
+/* ===================== SDK 设置 / 危险确认弹窗 / 退出 ===================== */
 async function saveSdk() {
   const d = await api("/api/sdk", { sdk_path: document.getElementById("sdkpath").value.trim() });
   const msg = document.getElementById("sdkmsg");
@@ -1797,7 +2241,6 @@ async function saveSdk() {
   if (d.ok) loadEnv();
 }
 
-/* ===================== 危险操作确认框（可复用，Promise<boolean>） ===================== */
 function confirmDanger(opts) {
   return new Promise(resolve => {
     const root = document.getElementById("modalroot");
@@ -1806,12 +2249,10 @@ function confirmDanger(opts) {
     MODAL.resolve = resolve;
     document.getElementById("modaltitle").textContent = (opts && opts.title) || "";
     document.getElementById("modalmsg").textContent = (opts && opts.message) || "";
-    document.getElementById("modalconfirm").textContent =
-      (opts && opts.confirmText) || t("confirm");
+    document.getElementById("modalconfirm").textContent = (opts && opts.confirmText) || t("confirm");
     document.getElementById("modalcancel").textContent = t("btn_cancel");
     root.classList.remove("hidden");
     root.setAttribute("aria-hidden", "false");
-    /* 默认焦点放在“取消”上：危险操作不默认确认 */
     document.getElementById("modalcancel").focus();
   });
 }
@@ -1826,34 +2267,9 @@ function closeModal(result) {
   const last = MODAL.lastFocus;
   MODAL.lastFocus = null;
   if (resolve) resolve(!!result);
-  /* 关闭后把焦点还给触发者（键盘用户不迷路） */
-  if (last && typeof last.focus === "function") {
-    try { last.focus(); } catch (e) {}
-  }
+  if (last && typeof last.focus === "function") { try { last.focus(); } catch (e) {} }
 }
 
-document.getElementById("modalcancel").addEventListener("click", () => closeModal(false));
-document.getElementById("modalconfirm").addEventListener("click", () => closeModal(true));
-document.querySelector("#modalroot .modal-backdrop")
-  .addEventListener("click", () => closeModal(false));
-document.addEventListener("keydown", e => {
-  const root = document.getElementById("modalroot");
-  if (!root || root.classList.contains("hidden")) return;
-  if (e.key === "Escape") { e.preventDefault(); closeModal(false); return; }
-  if (e.key === "Tab") {
-    /* 只有两个可聚焦按钮：把 Tab 圈在弹窗内 */
-    const nodes = [document.getElementById("modalcancel"),
-                   document.getElementById("modalconfirm")];
-    const idx = nodes.indexOf(document.activeElement);
-    if (e.shiftKey) {
-      if (idx <= 0) { e.preventDefault(); nodes[1].focus(); }
-    } else if (idx === -1 || idx === nodes.length - 1) {
-      e.preventDefault(); nodes[0].focus();
-    }
-  }
-});
-
-/* ===================== 退出工具 ===================== */
 async function shutdownTool() {
   const okay = await confirmDanger({
     title: t("quit"),
@@ -1870,175 +2286,38 @@ async function shutdownTool() {
   }
 }
 
-/* ===================== 拖拽到图标自动填充 ===================== */
-async function handleOpenParam() {
-  const open = new URLSearchParams(location.search).get("open");
-  if (!open) return;
-  if (isApkName(open)) { go("apk"); document.getElementById("apk_path").value = open; }
-  else if (isRpaName(open)) { go("rpa"); document.getElementById("rpa_path").value = open; inspectRpa(); }
-  else { document.getElementById("path").value = open; if (isArchiveName(open)) go("dist"); }
-  history.replaceState(null, "", location.pathname);
-  if (!isApkName(open) && !isRpaName(open)) await analyze();   // APK/RPA 不走整工程自动扫描
+/* ===================== RPA 封包箱（可排序 + 仅选可见 + 独立打包弹窗） ===================== */
+function openPackRpaModal() {
+  const m = document.getElementById("packrpamodal");
+  if (m) { m.classList.remove("hidden"); m.setAttribute("aria-hidden", "false"); }
+}
+function closePackRpaModal() {
+  const m = document.getElementById("packrpamodal");
+  if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
 }
 
-/* ===================== 启动 ===================== */
-/* 语言选择器选项：按 LANGS 注册表动态生成（多语言免改 HTML） */
-(function initLangSel() {
-  const sel = document.getElementById("langsel");
-  for (const [code, name] of Object.entries(LANGS)) {
-    const o = document.createElement("option");
-    o.value = code; o.textContent = name;
-    sel.appendChild(o);
-  }
-  sel.value = LANG;
-})();
-applyModeUI();
-applyLang();
-applyThemeBtn();
-loadEnv();
-loadRecent();
-handleOpenParam();
-/* 任务队列：右下角面板每 2 秒看一眼后台；打开页面先接回未完成任务 */
-document.getElementById("queuelist").addEventListener("click", async e => {
-  const btn = e.target.closest("[data-qid]");
-  if (!btn) return;
-  btn.disabled = true;
-  await api(`/api/job/${btn.dataset.qid}/cancel`, {});
-  refreshQueue();
-});
-refreshQueue();
-setInterval(refreshQueue, 2000);
-tryResumeJob();
-
-/* ===================== PR-09 渐进式披露（极简/专家切换）与控件联动 ===================== */
-function applyUiMode(mode) {
-  const m = mode === "expert" ? "expert" : "simple";
-  try { localStorage.setItem("rps-ui-mode", m); } catch (_) {}
-  document.body.classList.toggle("ui-simple", m === "simple");
-  const btn = document.getElementById("uimodetog");
-  if (btn) {
-    // 文案走八语字典（ui_mode_simple / ui_mode_expert 已在 i18n.js 全覆盖）；
-    // 硬编码中文会在其余七种界面里露馅。
-    btn.textContent = t(m === "expert" ? "ui_mode_expert" : "ui_mode_simple");
-    btn.title = t("ui_mode_tip");
-  }
-  // 极简模式：收起所有"高级/明细"折叠面板（报告明细、优化选项高级抽屉、
-  // APK 高级项都要收，不能只收 #optcard 那一个），并隐藏标了 expert-only 的块。
-  //
-  // 说明：styles.css 里 body.ui-simple .expert-only{display:none} 这条规则
-  // 目前没有任何元素挂 expert-only，等于空转；这里把三处 advgroup 都收到
-  // "折叠"状态，让按钮名字与真实行为对得上（用户可以再手动展开）。
-  document.querySelectorAll("details.advgroup").forEach(el => {
-    el.open = (m === "expert");
-  });
-}
-function toggleUiMode() {
-  const cur = document.body.classList.contains("ui-simple") ? "simple" : "expert";
-  applyUiMode(cur === "simple" ? "expert" : "simple");
-}
-(function initProgressiveUI() {
-  let saved = "simple";
-  try { saved = localStorage.getItem("rps-ui-mode") || "simple"; } catch (_) {}
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => applyUiMode(saved));
-  } else {
-    applyUiMode(saved);
-  }
-  const vcb = document.getElementById("opt_videos");
-  const av1 = document.getElementById("opt_av1");
-  if (vcb && av1) {
-    const sync = () => { av1.disabled = !vcb.checked; if (!vcb.checked) av1.checked = false; };
-    vcb.addEventListener("change", sync);
-    sync();
-  }
-  const avcb = document.getElementById("apk_videos");
-  const aav1 = document.getElementById("apk_av1");
-  if (avcb && aav1) {
-    const asyncFn = () => { aav1.disabled = !avcb.checked; if (!avcb.checked) aav1.checked = false; };
-    avcb.addEventListener("change", asyncFn);
-    asyncFn();
-  }
-  const scBox = document.getElementById("scenecards");
-  if (scBox) {
-    scBox.addEventListener("click", e => {
-      const btn = e.target.closest("button[data-scene]");
-      if (btn) applyScene(btn.getAttribute("data-scene"));
-    });
-  }
-  const pathInput = document.getElementById("path");
-  if (pathInput) {
-    pathInput.addEventListener("change", () => probeAndRoute(pathInput.value));
-  }
-  const rSearch = document.getElementById("reportsearch");
-  if (rSearch) {
-    rSearch.addEventListener("input", () => { if (REPORT) renderReport(REPORT.report, REPORT.mode); });
-  }
-  const rChips = document.getElementById("reportkindchips");
-  if (rChips) {
-    rChips.addEventListener("click", e => {
-      const btn = e.target.closest("button[data-rkind]");
-      if (!btn) return;
-      REPORT_KIND_FILTER = btn.getAttribute("data-rkind") || "all";
-      rChips.querySelectorAll(".chip-btn").forEach(b => b.classList.toggle("on", b === btn));
-      if (REPORT) renderReport(REPORT.report, REPORT.mode);
-    });
-  }
-  initRpaAndPreviewBindings();
-  const rpaCb = document.getElementById("rpa_pack");
-  if (rpaCb) {
-    rpaCb.addEventListener("change", syncRpaStrategyWrap);
-    syncRpaStrategyWrap();
-  }
-  window.addEventListener("dragover", e => {
-    e.preventDefault();
-    const card = e.target.closest && e.target.closest("#pickcard, #view-apk .card:first-child, #rpaidcard");
-    if (card) card.classList.add("drag-over");
-  });
-  window.addEventListener("dragleave", e => {
-    const card = e.target.closest && e.target.closest("#pickcard, #view-apk .card:first-child, #rpaidcard");
-    if (card) card.classList.remove("drag-over");
-  });
-  window.addEventListener("drop", async e => {
-    e.preventDefault();
-    document.querySelectorAll(".card.drag-over").forEach(el => el.classList.remove("drag-over"));
-    const txt = (e.dataTransfer && e.dataTransfer.getData("text/plain") || "").trim();
-    if (txt && (/^[A-Za-z]:[\\/]/.test(txt) || txt.startsWith("/"))) {
-      if (isApkName(txt)) {
-        go("apk");
-        document.getElementById("apk_path").value = txt;
-      } else if (isRpaName(txt)) {
-        go("rpa");
-        const rEl = document.getElementById("rpa_path");
-        if (rEl) { rEl.value = txt; inspectRpa(); }
-      } else {
-        document.getElementById("path").value = txt;
-        await probeAndRoute(txt);
-      }
-      return;
-    }
-    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-      toast(t("drop_browser_hint"));
-    }
-  });
-  renderSceneCards();
-  syncRemapPresetHint();
-})();
-
-function syncRpaStrategyWrap() {
-  const wrap = document.getElementById("rpastratwrap");
-  const cb = document.getElementById("rpa_pack");
-  if (wrap && cb) wrap.classList.toggle("hidden", !cb.checked);
-}
-
-/* ===================== RPA 封包箱（Ren'Py 专属 7-Zip 工作台） ===================== */
 function rpaVisibleEntries() {
   if (!RPA_ARCHIVE || !Array.isArray(RPA_ARCHIVE.entries)) return [];
   const q = ((document.getElementById("rpasearch") || {}).value || "").trim().toLowerCase();
-  return RPA_ARCHIVE.entries.filter(e => {
-    if (RPA_KIND_FILTER !== "all" && e.kind !== RPA_KIND_FILTER) return false;
+  const list = RPA_ARCHIVE.entries.filter(e => {
+    if (RPA_KIND_FILTER === "dup") { if (!e.duplicate) return false; }
+    else if (RPA_KIND_FILTER !== "all" && e.kind !== RPA_KIND_FILTER) return false;
     if (q && !String(e.name || "").toLowerCase().includes(q)) return false;
     return true;
   });
+  list.sort((a, b) => {
+    const diff = RPA_SORT_BY === "size"
+      ? (Number(a.size || 0) - Number(b.size || 0))
+      : String(a.name || "").localeCompare(String(b.name || ""));
+    return RPA_SORT_DESC ? -diff : diff;
+  });
+  return list;
+}
+
+function toggleRpaSort(col) {
+  if (RPA_SORT_BY === col) RPA_SORT_DESC = !RPA_SORT_DESC;
+  else { RPA_SORT_BY = col; RPA_SORT_DESC = (col === "size"); }
+  renderRpaTable();
 }
 
 async function inspectRpa() {
@@ -2062,6 +2341,7 @@ async function inspectRpa() {
   const pv = document.getElementById("rpapreview");
   if (pv) pv.innerHTML = `<div class="note">${esc(t("rpa_preview_hint"))}</div>`;
   renderRpaView();
+  applyViewText();
 }
 
 function renderRpaView() {
@@ -2074,7 +2354,7 @@ function renderRpaView() {
     `<div class="stat"><b>${arc.total_files}</b><span>${esc(t("rpa_stat_files"))}</span></div>` +
     `<div class="stat"><b>${fmtSize(arc.archive_size)}</b><span>${esc(t("rpa_stat_arc"))}</span></div>` +
     `<div class="stat"><b>${fmtSize(arc.total_bytes)}</b><span>${esc(t("rpa_stat_raw"))}</span></div>` +
-    `<div class="stat big"><b>${dedupVal}</b><span>${esc(t("rpa_stat_dedup"))}</span></div>`;
+    `<div class="stat${arc.dedup_potential_bytes > 0 ? " big" : ""}"><b>${dedupVal}</b><span>${esc(t("rpa_stat_dedup"))}</span></div>`;
 
   const bk = arc.by_kind || {};
   const segs = [
@@ -2110,34 +2390,59 @@ function renderRpaTable() {
       ? tf("rpa_truncated_hint", { n: RPA_ARCHIVE.total_files })
       : `${rows.length} / ${RPA_ARCHIVE.total_files}`;
   }
+  const allVisChecked = rows.length > 0 && rows.slice(0, 800).every(e => RPA_SELECTED.has(e.name));
+  const sizeArrow = RPA_SORT_BY === "size" ? (RPA_SORT_DESC ? " ▾" : " ▴") : "";
+  const nameArrow = RPA_SORT_BY === "name" ? (RPA_SORT_DESC ? " ▾" : " ▴") : "";
   const kindLabel = k => t({
     image: "filter_img", audio: "filter_aud", video: "filter_vid",
     font: "filter_fnt", script: "filter_script", other: "filter_other",
   }[k] || "filter_other");
-  let html = `<tr><th style="width:32px"></th><th>${esc(t("th_kind"))}</th>` +
-    `<th>${esc(t("th_file"))}</th><th>${esc(t("th_size"))}</th></tr>`;
+
+  let html = `<tr><th style="width:32px"><input type="checkbox" class="warm-check" id="rpachkall"${allVisChecked ? " checked" : ""}></th>` +
+    `<th style="width:66px">${esc(t("th_kind"))}</th>` +
+    `<th class="sortable" data-rpasort="name">${esc(t("th_file"))}${nameArrow}</th>` +
+    `<th class="num sortable" style="width:94px" data-rpasort="size">${esc(t("th_size"))}${sizeArrow}</th></tr>`;
   for (const e of rows.slice(0, 800)) {
     const chk = RPA_SELECTED.has(e.name) ? " checked" : "";
     const selCls = RPA_ACTIVE_ENTRY === e.name ? ' class="sel"' : "";
     const badge = e.duplicate
       ? `<span class="dup-pill">${esc(t("rpa_dup_badge"))}</span>`
-      : (e.shared ? `<span class="dup-pill">${esc(t("rpa_shared_badge"))}</span>` : "");
+      : (e.shared ? `<span class="dup-pill shared">${esc(t("rpa_shared_badge"))}</span>` : "");
     html += `<tr${selCls} data-rpa-entry="${esc(e.name)}">` +
       `<td><input type="checkbox" class="rpachk" data-rpa-chk="${esc(e.name)}"${chk}></td>` +
-      `<td><span class="badge">${esc(kindLabel(e.kind))}</span></td>` +
-      `<td style="word-break:break-all">${esc(e.name)}${badge}</td>` +
-      `<td style="white-space:nowrap">${fmtSize(e.size)}</td></tr>`;
+      `<td><span class="badge${e.kind === "audio" ? " plain" : ""}">${esc(kindLabel(e.kind))}</span></td>` +
+      `<td class="mono" style="word-break:break-all">${esc(e.name)}${badge}</td>` +
+      `<td class="num">${fmtSize(e.size)}</td></tr>`;
   }
   document.getElementById("rpatable").innerHTML = html;
+  const selInfo = document.getElementById("rpaselinfo");
+  const selBtn = document.getElementById("rpaextselbtn");
+  if (selInfo) selInfo.textContent = `${RPA_SELECTED.size} / ${rows.length}`;
+  if (selBtn) selBtn.disabled = RPA_SELECTED.size === 0;
 }
 
 function rpaSelectVisible(selectAll) {
-  const rows = rpaVisibleEntries();
-  for (const e of rows) {
+  for (const e of rpaVisibleEntries()) {
     if (selectAll) RPA_SELECTED.add(e.name);
     else RPA_SELECTED.delete(e.name);
   }
   renderRpaTable();
+}
+
+async function extractSingleRpaEntry(name) {
+  if (!RPA_ARCHIVE || !name) return;
+  const dest = (document.getElementById("rpa_dest") || {}).value.trim() || null;
+  const d = await api("/api/rpa/extract", { path: RPA_ARCHIVE.path, dest, entries: [name] });
+  const box = document.getElementById("rpaactionres");
+  if (!d || !d.ok || !d.result) {
+    if (box) box.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    return;
+  }
+  const r = d.result;
+  if (box) {
+    box.innerHTML = `<div class="box ok">${esc(tf("rpa_extract_done", { n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir }))}</div>` +
+      pathActionButtons([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]);
+  }
 }
 
 async function previewRpaEntry(name) {
@@ -2152,25 +2457,28 @@ async function previewRpaEntry(name) {
     return;
   }
   const p = d.preview;
-  let html = `<div class="note"><b>${esc(p.name)}</b> · ${fmtSize(p.size)}` +
-    (p.width && p.height ? ` · ${p.width}×${p.height}` : "") + `</div>`;
+  let html = `<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">` +
+    `<b class="mono" style="font-size:12.5px;word-break:break-all">${esc(p.name)}</b>` +
+    `<span class="note tnum" style="white-space:nowrap">${fmtSize(p.size)}${p.width && p.height ? ` · ${p.width}×${p.height}` : ""}</span></div>`;
   if (p.kind === "image" && p.data_uri) {
     html += `<img class="rpa-preview-img" src="${p.data_uri}" alt="${esc(p.name)}">`;
     if (/\.(png|jpe?g|webp)$/i.test(p.name)) {
-      html += `<div class="row"><button type="button" class="btn primary small" ` +
-        `data-preview-path="${esc(RPA_ARCHIVE.path)}" data-preview-rpa="${esc(p.name)}">` +
-        `${esc(t("btn_preview"))}</button></div>`;
+      html += `<div class="row" style="margin-top:auto"><button type="button" class="btn soft-primary small" style="flex:1" ` +
+        `data-preview-path="${esc(RPA_ARCHIVE.path)}" data-preview-rpa="${esc(p.name)}">${esc(t("btn_try_cmp_short"))}</button>` +
+        `<button type="button" class="btn ghost small" data-rpa-extract-one="${esc(p.name)}">${esc(t("rpa_extract_one"))}</button></div>`;
     }
   } else if (p.kind === "text") {
     html += `<pre class="rpa-preview-text">${esc(p.text || "")}</pre>` +
-      (p.truncated ? `<div class="note">${esc(t("rpa_preview_trunc"))}</div>` : "");
+      (p.truncated ? `<div class="note">${esc(t("rpa_preview_trunc"))}</div>` : "") +
+      `<div class="row" style="margin-top:auto"><button type="button" class="btn ghost small" data-rpa-extract-one="${esc(p.name)}">${esc(t("rpa_extract_one"))}</button></div>`;
   } else if (p.kind === "too_large") {
     html += `<div class="box warn">${esc(tf("rpa_preview_large", { size: fmtSize(p.size) }))}</div>` +
-      `<div class="row"><button type="button" class="btn primary small" ` +
-      `data-preview-path="${esc(RPA_ARCHIVE.path)}" data-preview-rpa="${esc(p.name)}">` +
-      `${esc(t("btn_preview"))}</button></div>`;
+      `<div class="row" style="margin-top:auto"><button type="button" class="btn soft-primary small" ` +
+      `data-preview-path="${esc(RPA_ARCHIVE.path)}" data-preview-rpa="${esc(p.name)}">${esc(t("btn_try_cmp_short"))}</button>` +
+      `<button type="button" class="btn ghost small" data-rpa-extract-one="${esc(p.name)}">${esc(t("rpa_extract_one"))}</button></div>`;
   } else {
-    html += `<div class="note">${esc(tf("rpa_preview_bin", { ext: p.ext || "?", size: fmtSize(p.size) }))}</div>`;
+    html += `<div class="note">${esc(tf("rpa_preview_bin", { ext: p.ext || "?", size: fmtSize(p.size) }))}</div>` +
+      `<div class="row" style="margin-top:auto"><button type="button" class="btn ghost small" data-rpa-extract-one="${esc(p.name)}">${esc(t("rpa_extract_one"))}</button></div>`;
   }
   if (pv) pv.innerHTML = html;
 }
@@ -2180,10 +2488,7 @@ async function extractRpa(selectedOnly) {
   if (!path) { toast(t("rpa_need_path")); return; }
   const dest = (document.getElementById("rpa_dest") || {}).value.trim() || null;
   const entries = selectedOnly ? Array.from(RPA_SELECTED) : null;
-  if (selectedOnly && (!entries || !entries.length)) {
-    toast(t("rpa_sel_all"));
-    return;
-  }
+  if (selectedOnly && (!entries || !entries.length)) { toast(t("rpa_sel_all")); return; }
   const d = await api("/api/rpa/extract", { path, dest, entries });
   const box = document.getElementById("rpaactionres");
   if (!d || !d.ok || !d.result) {
@@ -2192,9 +2497,8 @@ async function extractRpa(selectedOnly) {
   }
   const r = d.result;
   if (box) {
-    box.innerHTML = `<div class="box ok">${esc(tf("rpa_extract_done", {
-      n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir,
-    }))}</div>` + pathActionButtons([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]);
+    box.innerHTML = `<div class="box ok">${esc(tf("rpa_extract_done", { n: r.extracted, s: fmtSize(r.total_bytes), dir: r.output_dir }))}</div>` +
+      pathActionButtons([{ kind: "dir", path: r.output_dir }, { kind: "copy", path: r.output_dir }]);
   }
 }
 
@@ -2215,10 +2519,7 @@ async function dedupRpa() {
     box.innerHTML = `<div class="box ok">${esc(tf("rpa_dedup_done", {
       old: fmtSize(r.old_size), neu: fmtSize(r.new_size), s: fmtSize(r.saved_bytes),
     }))}<br>${esc(r.output)}</div>` +
-      pathActionButtons([
-        { kind: "file", path: r.output, label: t("locate_output") },
-        { kind: "copy", path: r.output },
-      ]);
+      pathActionButtons([{ kind: "file", path: r.output, label: t("locate_output") }, { kind: "copy", path: r.output }]);
   }
 }
 
@@ -2239,37 +2540,104 @@ async function packRpa() {
   const r = d.result;
   if (box) {
     box.innerHTML = `<div class="box ok">${esc(tf("rpa_pack_done", {
-      n: r.total_files, raw: fmtSize(r.total_bytes),
-      arc: fmtSize(r.archive_bytes), dedup: fmtSize(r.dedup_saved_bytes),
+      n: r.total_files, raw: fmtSize(r.total_bytes), arc: fmtSize(r.archive_bytes), dedup: fmtSize(r.dedup_saved_bytes),
     }))}<br>${esc(r.output)}</div>` +
-      pathActionButtons([
-        { kind: "file", path: r.output, label: t("locate_output") },
-        { kind: "copy", path: r.output },
-      ]);
+      pathActionButtons([{ kind: "file", path: r.output, label: t("locate_output") }, { kind: "copy", path: r.output }]);
   }
 }
 
-/* ===================== 实景图片画质对比弹窗 ===================== */
+/* ===================== 旗舰画质试压对比弹窗（200% 零错位平移 + 一键回写策略） ===================== */
+function applyCmpTransform() {
+  const tr = `translate(${CMP_PAN_X}px, ${CMP_PAN_Y}px) scale(${CMP_ZOOM})`;
+  const b = document.getElementById("prevbeforeimg");
+  const a = document.getElementById("prevafterimg");
+  if (b) b.style.transform = tr;
+  if (a) a.style.transform = tr;
+}
+
+function setCmpSplit(pct) {
+  CMP_SPLIT = Math.max(2, Math.min(98, pct));
+  const st = document.getElementById("cmpstage");
+  if (st) st.style.setProperty("--split", CMP_SPLIT + "%");
+  const sl = document.getElementById("prevslider");
+  if (sl) sl.value = Math.round(CMP_SPLIT);
+}
+
+function toggleCmpZoom() {
+  CMP_ZOOM = CMP_ZOOM > 1 ? 1 : 2;
+  if (CMP_ZOOM === 1) { CMP_PAN_X = 0; CMP_PAN_Y = 0; }
+  const st = document.getElementById("cmpstage");
+  if (st) st.classList.toggle("zoomed", CMP_ZOOM > 1);
+  const txt = document.getElementById("cmpzoomtxt");
+  if (txt) txt.textContent = t(CMP_ZOOM > 1 ? "cmp_zoom_out" : "cmp_zoom_in");
+  applyCmpTransform();
+}
+
+function setCmpFormat(fmt) {
+  CMP_FMT = fmt;
+  document.querySelectorAll("#cmpfmtseg button").forEach(b =>
+    b.classList.toggle("on", b.getAttribute("data-cfmt") === fmt));
+  const wEl = document.getElementById("prev_webp");
+  const pEl = document.getElementById("prev_quant");
+  if (wEl) wEl.checked = (fmt === "webp");
+  if (pEl) pEl.checked = (fmt === "quant");
+  const qEl = document.getElementById("prev_q");
+  const qWrap = document.getElementById("prevqwrap");
+  if (qEl) qEl.disabled = (fmt !== "webp");
+  if (qWrap) qWrap.style.opacity = fmt === "webp" ? "1" : ".48";
+  refreshImagePreview(true);
+}
+
+function setCmpQQuick(val) {
+  const qEl = document.getElementById("prev_q");
+  if (!qEl || qEl.disabled) return;
+  qEl.value = val;
+  document.getElementById("prevqval").textContent = val;
+  refreshImagePreview(true);
+}
+
+function setCmpDimQuick(dim) {
+  const dEl = document.getElementById("prev_dim");
+  if (dEl) dEl.value = String(dim);
+  document.querySelectorAll("#cmpdimseg button").forEach(b =>
+    b.classList.toggle("on", Number(b.getAttribute("data-cdim")) === Number(dim)));
+  refreshImagePreview(true);
+}
+
 function openImagePreview(path, rpaEntry) {
   const modal = document.getElementById("previewmodal");
   if (!modal || !path) return;
   PREV_CTX = { path, rpaEntry: rpaEntry || null };
-  document.getElementById("prevtitle").textContent =
-    (rpaEntry || path.split(/[\\/]/).pop() || t("prev_title"));
+  document.getElementById("prevtitle").textContent = rpaEntry || path.split(/[\\/]/).pop() || t("prev_title");
   const qEl = document.getElementById("prev_q");
-  const wEl = document.getElementById("prev_webp");
-  const dEl = document.getElementById("prev_dim");
-  const pEl = document.getElementById("prev_quant");
-  if (qEl && document.getElementById("preset")) {
-    const pr = document.getElementById("preset").value;
-    qEl.value = pr === "aggressive" ? 75 : (pr === "balanced" ? 85 : 95);
-    document.getElementById("prevqval").textContent = qEl.value;
-  }
-  if (wEl) wEl.checked = true;
-  if (dEl) dEl.value = "0";
-  if (pEl) pEl.checked = false;
+  const curQ = Number((document.getElementById("opt_quality") || {}).value || 85);
+  if (qEl) { qEl.value = curQ; document.getElementById("prevqval").textContent = curQ; }
+  CMP_ZOOM = 1; CMP_PAN_X = 0; CMP_PAN_Y = 0;
+  const st = document.getElementById("cmpstage");
+  if (st) st.classList.remove("zoomed", "panning", "splitting");
+  const zt = document.getElementById("cmpzoomtxt");
+  if (zt) zt.textContent = t("cmp_zoom_in");
+  const hint = document.getElementById("cmphintbar");
+  if (hint) hint.classList.remove("faded");
+  setCmpSplit(50);
+  applyCmpTransform();
+  const curDim = Number((document.getElementById("opt_max_dim") || {}).value || 0);
+  const stdDim = [0, 1920, 1280].includes(curDim) ? curDim : 0;
+  document.getElementById("prev_dim").value = String(stdDim);
+  document.querySelectorAll("#cmpdimseg button").forEach(b =>
+    b.classList.toggle("on", Number(b.getAttribute("data-cdim")) === stdDim));
+  CMP_FMT = document.getElementById("opt_quant").checked ? "quant" : "webp";
+  document.querySelectorAll("#cmpfmtseg button").forEach(b =>
+    b.classList.toggle("on", b.getAttribute("data-cfmt") === CMP_FMT));
+  document.getElementById("prev_webp").checked = (CMP_FMT === "webp");
+  document.getElementById("prev_quant").checked = (CMP_FMT === "quant");
+  if (qEl) qEl.disabled = (CMP_FMT !== "webp");
+  const qw = document.getElementById("prevqwrap");
+  if (qw) qw.style.opacity = CMP_FMT === "webp" ? "1" : ".48";
+
   modal.classList.remove("hidden");
   modal.setAttribute("aria-hidden", "false");
+  if (st) st.focus();
   refreshImagePreview(true);
 }
 
@@ -2308,58 +2676,303 @@ async function refreshImagePreview(immediate) {
   const p = d.preview;
   document.getElementById("prevbeforeimg").src = p.before_b64;
   document.getElementById("prevafterimg").src = p.after_b64;
-  const cls = p.psnr >= 40 ? "good" : (p.psnr >= 33 ? "mid" : "low");
+  const lb = document.getElementById("prevleftbadge");
+  const rb = document.getElementById("prevrightbadge");
+  if (lb) lb.textContent = `${t("prev_before")} · ${fmtSize(p.before_size)}`;
+  if (rb) rb.textContent = `${p.out_format} · ${fmtSize(p.after_size)} (-${p.saved_pct}%)`;
+
+  const cls = p.psnr >= 38 ? "good" : (p.psnr >= 34 ? "mid" : "low");
+  const verdict = t(cls === "good" ? "cmp_verdict_good" : (cls === "mid" ? "cmp_verdict_mid" : "cmp_verdict_low"));
   const dims = `${p.before_dim[0]}×${p.before_dim[1]}` +
     ((p.before_dim[0] !== p.after_dim[0] || p.before_dim[1] !== p.after_dim[1])
       ? ` → ${p.after_dim[0]}×${p.after_dim[1]}` : "");
-  let html = `<b>${fmtSize(p.before_size)} → ${fmtSize(p.after_size)} (-${p.saved_pct}%)</b>` +
+  let html = `<b>${fmtSize(p.before_size)} → ${fmtSize(p.after_size)}</b>` +
+    `<span class="pill ok">-${p.saved_pct}%</span>` +
     `<span class="badge">${esc(p.out_format)} · ${esc(dims)}</span>` +
-    `<span class="psnr-badge ${cls}">${esc(tf("prev_psnr", { db: p.psnr }))}</span>`;
-  if (p.kept_original) html += `<span class="note">${esc(t("prev_kept"))}</span>`;
+    `<span class="psnr-badge ${cls}" title="${esc(tf("prev_psnr", { db: p.psnr }))}">${esc(verdict)}</span>` +
+    `<span class="note">${esc(tf("prev_psnr", { db: p.psnr }))}</span>`;
+  if (p.kept_original) html += `<span class="pill warn">${esc(t("prev_kept"))}</span>`;
   if (meta) meta.innerHTML = html;
 }
 
-function initRpaAndPreviewBindings() {
-  const rSearch = document.getElementById("rpasearch");
-  if (rSearch) rSearch.addEventListener("input", renderRpaTable);
+function applyPreviewToStrategy() {
+  const q = Number((document.getElementById("prev_q") || {}).value || 85);
+  const dim = Number((document.getElementById("prev_dim") || {}).value || 0);
+  const qSlider = document.getElementById("opt_quality");
+  if (qSlider) { qSlider.value = q; document.getElementById("opt_q_val").textContent = q; }
+  document.getElementById("preset").value = q <= 74 ? "aggressive" : (q <= 89 ? "balanced" : "conservative");
+  IMAGE_QUALITY_OVERRIDE = q;
+  setMaxDimQuick(dim, true);
+  document.getElementById("opt_quant").checked = (CMP_FMT === "quant");
+  if (MODE === "project") document.getElementById("convert_webp").checked = (CMP_FMT === "webp");
+  else document.getElementById("opt_remap").checked = (CMP_FMT === "webp");
+  markCustomModified();
+  closePreviewModal();
+  if (REPORT && VIEW !== "project") { go("project"); setWbStage(2); }
+  toast(tf("cmp_applied", { q }));
+}
 
-  const rChips = document.getElementById("rpakindchips");
-  if (rChips) {
-    rChips.addEventListener("click", e => {
-      const btn = e.target.closest("button[data-rpakind]");
-      if (!btn) return;
-      RPA_KIND_FILTER = btn.getAttribute("data-rpakind") || "all";
-      rChips.querySelectorAll(".chip-btn").forEach(b => b.classList.toggle("on", b === btn));
-      renderRpaTable();
+/* ===================== 渐进式披露（标准 / 专家） ===================== */
+function applyUiMode(mode) {
+  const m = mode === "expert" ? "expert" : "simple";
+  try { localStorage.setItem("rps-ui-mode", m); } catch (_) {}
+  document.body.classList.toggle("ui-simple", m === "simple");
+  const bs = document.getElementById("uimode_simple");
+  const be = document.getElementById("uimode_expert");
+  if (bs) bs.classList.toggle("on", m === "simple");
+  if (be) be.classList.toggle("on", m === "expert");
+  const expCol = document.getElementById("expertcollapse");
+  if (expCol) expCol.classList.toggle("open", m === "expert");
+  const stdHint = document.getElementById("stdexperthint");
+  if (stdHint) stdHint.classList.toggle("hidden", m === "expert");
+  const apkAdv = document.getElementById("apkadvgroup");
+  if (apkAdv) apkAdv.open = (m === "expert");
+}
+function toggleUiMode() {
+  const cur = document.body.classList.contains("ui-simple") ? "simple" : "expert";
+  applyUiMode(cur === "simple" ? "expert" : "simple");
+}
+
+/* ===================== 事件绑定与启动 ===================== */
+function initBindings() {
+  // 全局委托：路径动作 / 最近项目 / 试压对比 / 单文件提取 / 历史重载 / 一键续接打包
+  document.addEventListener("click", e => {
+    closeEnvPopover();
+    const btn = e.target.closest("button[data-copy],button[data-open-dir],button[data-locate]");
+    if (btn) {
+      if (btn.hasAttribute("data-copy")) copyPath(btn.getAttribute("data-copy"));
+      else if (btn.hasAttribute("data-open-dir")) revealPath(btn.getAttribute("data-open-dir"), false);
+      else revealPath(btn.getAttribute("data-locate"), true);
+      return;
+    }
+    const chip = e.target.closest("span[data-path]");
+    if (chip) { useRecent(chip); return; }
+    const pbtn = e.target.closest("button[data-preview-path]");
+    if (pbtn) { openImagePreview(pbtn.getAttribute("data-preview-path"), pbtn.getAttribute("data-preview-rpa") || ""); return; }
+    const extOne = e.target.closest("button[data-rpa-extract-one]");
+    if (extOne) { extractSingleRpaEntry(extOne.getAttribute("data-rpa-extract-one")); return; }
+    const relBtn = e.target.closest("button[data-reload-path]");
+    if (relBtn) {
+      reloadHistoryJob(relBtn.getAttribute("data-reload-path"), relBtn.getAttribute("data-reload-kind"), relBtn.getAttribute("data-reload-mode"));
+      return;
+    }
+    const contPkg = e.target.closest("button[data-continue-pkg]");
+    if (contPkg) { continuePackageFromWorkdir(contPkg.getAttribute("data-continue-pkg")); return; }
+    const rmFsrc = e.target.closest("button[data-rm-fsrc]");
+    if (rmFsrc) {
+      const idx = Number(rmFsrc.getAttribute("data-rm-fsrc"));
+      const inp = document.getElementById("fs_src");
+      const parts = inp.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      parts.splice(idx, 1);
+      inp.value = parts.join(",");
+      renderFontSrcTags();
+    }
+  });
+
+  // 危险弹窗绑定
+  document.getElementById("modalcancel").addEventListener("click", () => closeModal(false));
+  document.getElementById("modalconfirm").addEventListener("click", () => closeModal(true));
+  document.querySelector("#modalroot .modal-backdrop").addEventListener("click", () => closeModal(false));
+  document.addEventListener("keydown", e => {
+    const root = document.getElementById("modalroot");
+    if (root && !root.classList.contains("hidden")) {
+      if (e.key === "Escape") { e.preventDefault(); closeModal(false); return; }
+      if (e.key === "Tab") {
+        const nodes = [document.getElementById("modalcancel"), document.getElementById("modalconfirm")];
+        const idx = nodes.indexOf(document.activeElement);
+        if (e.shiftKey) { if (idx <= 0) { e.preventDefault(); nodes[1].focus(); } }
+        else if (idx === -1 || idx === nodes.length - 1) { e.preventDefault(); nodes[0].focus(); }
+      }
+      return;
+    }
+    const pm = document.getElementById("previewmodal");
+    if (e.key === "Escape" && pm && !pm.classList.contains("hidden")) { e.preventDefault(); closePreviewModal(); return; }
+    const pr = document.getElementById("packrpamodal");
+    if (e.key === "Escape" && pr && !pr.classList.contains("hidden")) { e.preventDefault(); closePackRpaModal(); }
+  });
+
+  // 详情折叠文案切换
+  const rDet = document.getElementById("reportdetails");
+  const rSum = document.getElementById("reportdetailsum");
+  if (rDet && rSum) {
+    rDet.addEventListener("toggle", () => {
+      rSum.textContent = t(rDet.open ? "diag_details_hide" : "diag_details_show");
     });
   }
 
-  const rTable = document.getElementById("rpatable");
-  if (rTable) {
-    rTable.addEventListener("change", e => {
+  // 工作台输入框回车与探测
+  const pathInput = document.getElementById("path");
+  if (pathInput) {
+    pathInput.addEventListener("input", syncArchivePwdVisibility);
+    pathInput.addEventListener("change", () => probeAndRoute(pathInput.value));
+    pathInput.addEventListener("keydown", e => { if (e.key === "Enter") analyze(); });
+  }
+  const rpaPath = document.getElementById("rpa_path");
+  if (rpaPath) rpaPath.addEventListener("keydown", e => { if (e.key === "Enter") inspectRpa(); });
+  const apkPath = document.getElementById("apk_path");
+  if (apkPath) apkPath.addEventListener("keydown", e => { if (e.key === "Enter") analyzeApk(); });
+  const fsSrc = document.getElementById("fs_src");
+  if (fsSrc) fsSrc.addEventListener("input", renderFontSrcTags);
+
+  // 场景卡与所有专家开关联动
+  const scBox = document.getElementById("scenecards");
+  if (scBox) {
+    scBox.addEventListener("click", e => {
+      const btn = e.target.closest("button[data-scene]");
+      if (btn) applyScene(btn.getAttribute("data-scene"));
+    });
+  }
+  const qSlider = document.getElementById("opt_quality");
+  if (qSlider) {
+    qSlider.addEventListener("input", () => {
+      const v = Number(qSlider.value);
+      document.getElementById("opt_q_val").textContent = v;
+      document.getElementById("preset").value = v <= 74 ? "aggressive" : (v <= 89 ? "balanced" : "conservative");
+      IMAGE_QUALITY_OVERRIDE = v;
+      markCustomModified();
+    });
+  }
+  const dimInp = document.getElementById("opt_max_dim");
+  if (dimInp) dimInp.addEventListener("change", () => setMaxDimQuick(dimInp.value));
+
+  const useCacheCb = document.getElementById("opt_usecache");
+  if (useCacheCb) {
+    useCacheCb.addEventListener("change", () => {
+      document.getElementById("opt_nocache").checked = !useCacheCb.checked;
+      markCustomModified();
+    });
+  }
+  for (const id of ["do_images", "convert_webp", "opt_quant", "do_audio", "opt_opus", "opt_mono",
+                    "opt_videos", "opt_av1", "do_fonts", "rpa_pack", "archive_strategy",
+                    "q_unused", "del_unref", "opt_remap", "opt_decompile"]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", markCustomModified);
+  }
+  document.getElementById("in_place").addEventListener("change", e => {
+    document.getElementById("inplacewarn").classList.toggle("hidden", !e.target.checked);
+    updateStickyBar();
+  });
+  for (const id of ["pl_pc", "pl_mac", "pl_android", "cs_latin", "cs_cjk", "cs_full", "cs_kana",
+                    "fs_latin", "fs_cjk", "fs_full", "fs_kana"]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", updatePlatWarn);
+  }
+  document.getElementById("opt_only").addEventListener("change", updatePlatWarn);
+
+  // APK 签名与视频联动
+  document.querySelectorAll("input[name=sigmode]").forEach(r => r.addEventListener("change", syncApkSigUI));
+  syncApkSigUI();
+  const avcb = document.getElementById("apk_videos");
+  const aav1 = document.getElementById("apk_av1");
+  if (avcb && aav1) {
+    const syncApkAv1 = () => { aav1.disabled = !avcb.checked; if (!avcb.checked) aav1.checked = false; };
+    avcb.addEventListener("change", syncApkAv1);
+    syncApkAv1();
+  }
+
+  // 报告筛选
+  const rSearch = document.getElementById("reportsearch");
+  if (rSearch) rSearch.addEventListener("input", () => { if (REPORT) renderReport(REPORT.report, REPORT.mode); });
+  const rChips = document.getElementById("reportkindchips");
+  if (rChips) {
+    rChips.addEventListener("click", e => {
+      const btn = e.target.closest("button[data-rkind]");
+      if (!btn) return;
+      REPORT_KIND_FILTER = btn.getAttribute("data-rkind") || "all";
+      rChips.querySelectorAll(".chip-btn").forEach(b => b.classList.toggle("on", b === btn));
+      if (REPORT) renderReport(REPORT.report, REPORT.mode);
+    });
+  }
+
+  // RPA 筛选、排序、全选可见与行预览
+  const rpaSearch = document.getElementById("rpasearch");
+  if (rpaSearch) rpaSearch.addEventListener("input", renderRpaTable);
+  const rpaChips = document.getElementById("rpakindchips");
+  if (rpaChips) {
+    rpaChips.addEventListener("click", e => {
+      const btn = e.target.closest("button[data-rpakind]");
+      if (!btn) return;
+      RPA_KIND_FILTER = btn.getAttribute("data-rpakind") || "all";
+      rpaChips.querySelectorAll(".chip-btn").forEach(b => b.classList.toggle("on", b === btn));
+      renderRpaTable();
+    });
+  }
+  const rpaTable = document.getElementById("rpatable");
+  if (rpaTable) {
+    rpaTable.addEventListener("change", e => {
+      if (e.target.id === "rpachkall") { rpaSelectVisible(e.target.checked); return; }
       const chk = e.target.closest("input[data-rpa-chk]");
       if (!chk) return;
       const name = chk.getAttribute("data-rpa-chk");
-      if (chk.checked) RPA_SELECTED.add(name);
-      else RPA_SELECTED.delete(name);
+      if (chk.checked) RPA_SELECTED.add(name); else RPA_SELECTED.delete(name);
+      renderRpaTable();
     });
-    rTable.addEventListener("click", e => {
-      if (e.target.closest("input[data-rpa-chk]")) return;
+    rpaTable.addEventListener("click", e => {
+      const th = e.target.closest("th[data-rpasort]");
+      if (th) { toggleRpaSort(th.getAttribute("data-rpasort")); return; }
+      if (e.target.closest("input[type=checkbox]")) return;
       const tr = e.target.closest("tr[data-rpa-entry]");
       if (tr) previewRpaEntry(tr.getAttribute("data-rpa-entry"));
     });
   }
 
-  document.addEventListener("click", e => {
-    const pbtn = e.target.closest("button[data-preview-path]");
-    if (!pbtn) return;
-    openImagePreview(pbtn.getAttribute("data-preview-path"), pbtn.getAttribute("data-preview-rpa") || "");
-  });
-
-  const slider = document.getElementById("prevslider");
+  // 试压弹窗画布直拖分割 + 200% 平移 + 键盘左右微调
   const stage = document.getElementById("cmpstage");
-  if (slider && stage) {
-    slider.addEventListener("input", () => stage.style.setProperty("--split", slider.value + "%"));
+  const hit = document.getElementById("cmpdividerhit");
+  let dragKind = null, sx = 0, sy = 0, bpx = 0, bpy = 0;
+  if (hit && stage) {
+    hit.addEventListener("pointerdown", e => {
+      e.stopPropagation();
+      dragKind = "split";
+      stage.classList.add("splitting");
+      hit.setPointerCapture(e.pointerId);
+      const hint = document.getElementById("cmphintbar");
+      if (hint) hint.classList.add("faded");
+    });
+    hit.addEventListener("pointermove", e => {
+      if (dragKind !== "split") return;
+      const r = stage.getBoundingClientRect();
+      setCmpSplit(((e.clientX - r.left) / r.width) * 100);
+    });
+    hit.addEventListener("pointerup", () => { dragKind = null; stage.classList.remove("splitting"); });
+
+    stage.addEventListener("pointerdown", e => {
+      const hint = document.getElementById("cmphintbar");
+      if (hint) hint.classList.add("faded");
+      if (CMP_ZOOM > 1) {
+        dragKind = "pan";
+        sx = e.clientX; sy = e.clientY; bpx = CMP_PAN_X; bpy = CMP_PAN_Y;
+        stage.classList.add("panning");
+        stage.setPointerCapture(e.pointerId);
+      } else {
+        dragKind = "split";
+        stage.classList.add("splitting");
+        stage.setPointerCapture(e.pointerId);
+        const r = stage.getBoundingClientRect();
+        setCmpSplit(((e.clientX - r.left) / r.width) * 100);
+      }
+    });
+    stage.addEventListener("pointermove", e => {
+      if (dragKind === "pan") {
+        CMP_PAN_X = Math.max(-320, Math.min(320, bpx + (e.clientX - sx)));
+        CMP_PAN_Y = Math.max(-220, Math.min(220, bpy + (e.clientY - sy)));
+        applyCmpTransform();
+      } else if (dragKind === "split") {
+        const r = stage.getBoundingClientRect();
+        setCmpSplit(((e.clientX - r.left) / r.width) * 100);
+      }
+    });
+    stage.addEventListener("pointerup", () => { dragKind = null; stage.classList.remove("panning", "splitting"); });
+    stage.addEventListener("dblclick", () => {
+      CMP_ZOOM = 1; CMP_PAN_X = 0; CMP_PAN_Y = 0;
+      stage.classList.remove("zoomed");
+      document.getElementById("cmpzoomtxt").textContent = t("cmp_zoom_in");
+      applyCmpTransform();
+    });
+    stage.addEventListener("keydown", e => {
+      if (e.key === "ArrowLeft") setCmpSplit(CMP_SPLIT - 3);
+      if (e.key === "ArrowRight") setCmpSplit(CMP_SPLIT + 3);
+    });
   }
   const pq = document.getElementById("prev_q");
   if (pq) {
@@ -2368,15 +2981,77 @@ function initRpaAndPreviewBindings() {
       scheduleImagePreview();
     });
   }
-  for (const id of ["prev_webp", "prev_dim", "prev_quant"]) {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener("change", () => refreshImagePreview(true));
-  }
-  document.addEventListener("keydown", e => {
-    const pm = document.getElementById("previewmodal");
-    if (e.key === "Escape" && pm && !pm.classList.contains("hidden")) {
-      e.preventDefault();
-      closePreviewModal();
+
+  // 文本路径拖放支持（浏览器不支持本地文件拖放时给诚实提示）
+  window.addEventListener("dragover", e => {
+    e.preventDefault();
+    const card = e.target.closest && e.target.closest("#pickcard, #view-apk .card:first-child, #rpaidcard");
+    if (card) card.classList.add("drag-over");
+  });
+  window.addEventListener("dragleave", e => {
+    const card = e.target.closest && e.target.closest("#pickcard, #view-apk .card:first-child, #rpaidcard");
+    if (card) card.classList.remove("drag-over");
+  });
+  window.addEventListener("drop", async e => {
+    e.preventDefault();
+    document.querySelectorAll(".card.drag-over").forEach(el => el.classList.remove("drag-over"));
+    const txt = (e.dataTransfer && e.dataTransfer.getData("text/plain") || "").trim();
+    if (txt && (/^[A-Za-z]:[\\/]/.test(txt) || txt.startsWith("/"))) {
+      if (routePath(txt)) return;
+      document.getElementById("path").value = txt;
+      syncArchivePwdVisibility();
+      await probeAndRoute(txt);
+      return;
+    }
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+      toast(t("drop_browser_hint"));
     }
   });
+
+  // 任务队列取消点击
+  document.getElementById("queuelist").addEventListener("click", async e => {
+    const btn = e.target.closest("[data-qid]");
+    if (!btn) return;
+    btn.disabled = true;
+    await api(`/api/job/${btn.dataset.qid}/cancel`, {});
+    refreshQueue();
+  });
 }
+
+/* ===================== 启动 ===================== */
+async function handleOpenParam() {
+  const open = new URLSearchParams(location.search).get("open");
+  if (!open) return;
+  if (isApkName(open)) { go("apk"); document.getElementById("apk_path").value = open; }
+  else if (isRpaName(open)) { go("rpa"); document.getElementById("rpa_path").value = open; inspectRpa(); }
+  else { document.getElementById("path").value = open; syncArchivePwdVisibility(); }
+  history.replaceState(null, "", location.pathname);
+  if (!isApkName(open) && !isRpaName(open)) await analyze();
+}
+
+(function bootstrap() {
+  const sel = document.getElementById("langsel");
+  for (const [code, name] of Object.entries(LANGS)) {
+    const o = document.createElement("option");
+    o.value = code; o.textContent = name;
+    sel.appendChild(o);
+  }
+  sel.value = LANG;
+
+  let savedMode = "simple";
+  try { savedMode = localStorage.getItem("rps-ui-mode") || "simple"; } catch (_) {}
+
+  initBindings();
+  applyModeUI();
+  applyUiMode(savedMode);
+  applyLang();
+  applyThemeBtn();
+  setWbStage(1);
+  loadEnv();
+  loadRecent();
+  loadHistory();
+  handleOpenParam();
+  refreshQueue();
+  setInterval(refreshQueue, 2000);
+  tryResumeJob();
+})();
