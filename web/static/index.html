@@ -102,7 +102,7 @@
       <div class="top-actions">
         <!-- 紧凑环境健康胶囊 + 弹出详情 -->
         <div class="env-wrap">
-          <button type="button" class="env-pill-btn" id="envpillbtn" onclick="toggleEnvPopover(event)">
+          <button type="button" class="env-pill-btn" id="envpillbtn" aria-expanded="false" aria-controls="envpopover" onclick="toggleEnvPopover(event)">
             <span class="dot ok" id="envpilldot"></span>
             <span id="envpilltxt" data-i18n="env_tools_ok">组件就绪</span>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
@@ -839,7 +839,7 @@
         <div class="seg" id="cmpfmtseg" style="width:100%">
           <button type="button" class="on" style="flex:1" data-cfmt="webp" onclick="setCmpFormat('webp')" data-i18n="cmp_fmt_webp">转 WebP</button>
           <button type="button" style="flex:1" data-cfmt="quant" onclick="setCmpFormat('quant')" data-i18n="cmp_fmt_quant">PNG 压缩</button>
-          <button type="button" style="flex:1" data-cfmt="lossless" onclick="setCmpFormat('lossless')" data-i18n="cmp_fmt_lossless">无损 PNG</button>
+          <button type="button" style="flex:1" data-cfmt="original" onclick="setCmpFormat('original')" data-i18n="cmp_fmt_original">原格式</button>
         </div>
         <input type="checkbox" id="prev_webp" class="hidden" checked>
         <input type="checkbox" id="prev_quant" class="hidden">
@@ -862,15 +862,18 @@
           <button type="button" class="on" style="flex:1" data-cdim="0" onclick="setCmpDimQuick(0)" data-i18n="dim_orig">不缩放</button>
           <button type="button" style="flex:1" data-cdim="1920" onclick="setCmpDimQuick(1920)">1920</button>
           <button type="button" style="flex:1" data-cdim="1280" onclick="setCmpDimQuick(1280)">1280</button>
+          <button type="button" id="cmpcustomdim" class="hidden" onclick="setCmpDimQuick(this.value)"></button>
         </div>
         <select id="prev_dim" class="hidden">
           <option value="0" data-i18n="prev_dim_none">不缩放（原尺寸）</option>
           <option value="1920">1920 px</option>
           <option value="1280">1280 px</option>
+          <option id="prevcustomdim" value=""></option>
         </select>
       </div>
     </div>
 
+    <div id="cmpremapwarn" class="box warn hidden" data-i18n="opt_remap"></div>
     <div class="cmp-meta-footer">
       <div class="cmp-meta" id="prevmeta"></div>
       <div class="row" style="gap:8px">

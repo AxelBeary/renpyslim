@@ -11,7 +11,9 @@
 let MODE = "project";          // 工作流模式：project / dist
 let VIEW = "project";          // 当前视图：project / rpa / apk / font / history / settings
 let WB_STAGE = 1;              // 智能工作台阶段：1 导入 / 2 体检与方案 / 3 执行与战报
-let HAS_RUN_JOB = false;
+let RUN_VIEW = null;           // 共享进度卡只属于发起任务的页面
+let PROBE_GEN = 0;
+let PENDING_SETUP = null;
 let IS_ARCHIVE_INPUT = false;
 
 let REPORT = null;             // 最近一次分析报告 {report, mode, root}
@@ -35,6 +37,8 @@ let IMAGE_QUALITY_OVERRIDE = null; // 试压回写或专家滑块微调后的显
 let REPORT_KIND_FILTER = "all";
 
 let RPA_ARCHIVE = null;
+let RPA_GEN = 0;
+const RPA_ROW_LIMIT = 800;
 let RPA_KIND_FILTER = "all";
 let RPA_SORT_BY = "size";      // size / name
 let RPA_SORT_DESC = true;
@@ -48,7 +52,7 @@ let CMP_SPLIT = 50;
 let CMP_ZOOM = 1;
 let CMP_PAN_X = 0;
 let CMP_PAN_Y = 0;
-let CMP_FMT = "webp";          // webp / quant / lossless
+let CMP_FMT = "webp";          // webp / quant / original
 
 let RUN_TIMER = null;
 let RUN_START_MS = 0;
@@ -213,7 +217,7 @@ function applyViewText() {
   if (crumb) {
     let txt = "";
     if ((VIEW === "project" || VIEW === "dist") && WB_STAGE >= 2) {
-      txt = shortNameFromPath((document.getElementById("path") || {}).value || (REPORT && REPORT.root));
+      txt = shortNameFromPath((document.getElementById("path") || {}).value || (REPORT && REPORT.input));
     } else if (VIEW === "rpa" && RPA_ARCHIVE) {
       txt = shortNameFromPath(RPA_ARCHIVE.path) + " · " + RPA_ARCHIVE.total_files;
     } else if (VIEW === "apk" && APK_REPORT) {
@@ -233,13 +237,15 @@ function syncTopbarContext() {
   if (sticky) {
     const showSticky = isWf && WB_STAGE === 2 && !document.getElementById("optcard").classList.contains("hidden");
     sticky.classList.toggle("is-hidden", !showSticky);
+    sticky.inert = !showSticky;
   }
   applyViewText();
 }
 
 function setWbStage(stage) {
   if (stage === 2 && !REPORT) return;
-  if (stage === 3 && !HAS_RUN_JOB && !JOB_RUNNING) return;
+  if (stage === 3 && RUN_VIEW !== "project") return;
+  if (stage !== 3 && RUN_VIEW === "project" && JOB_RUNNING) return;
   WB_STAGE = stage;
   const pick = document.getElementById("pickcard");
   const s2 = document.getElementById("stage2wrap");
@@ -254,14 +260,14 @@ function setWbStage(stage) {
   const b1 = document.getElementById("wbst1");
   const b2 = document.getElementById("wbst2");
   const b3 = document.getElementById("wbst3");
-  if (b1) { b1.classList.toggle("active", stage === 1); b1.classList.toggle("done", stage > 1); }
+  if (b1) { b1.disabled = JOB_RUNNING && RUN_VIEW === "project"; b1.classList.toggle("active", stage === 1); b1.classList.toggle("done", stage > 1); }
   if (b2) {
-    b2.disabled = !REPORT;
+    b2.disabled = !REPORT || (JOB_RUNNING && RUN_VIEW === "project");
     b2.classList.toggle("active", stage === 2);
     b2.classList.toggle("done", stage > 2);
   }
   if (b3) {
-    b3.disabled = !(HAS_RUN_JOB || JOB_RUNNING);
+    b3.disabled = RUN_VIEW !== "project";
     b3.classList.toggle("active", stage === 3);
   }
   syncTopbarContext();
@@ -294,7 +300,7 @@ function go(v) {
   const runCard = document.getElementById("runcard");
   if (runCard) {
     if (isWf) runCard.classList.toggle("hidden", WB_STAGE !== 3);
-    else if (VIEW === "apk") runCard.classList.toggle("hidden", !(JOB_RUNNING || HAS_RUN_JOB && LAST_RESULT && LAST_RESULT.changes !== undefined && !LAST_RESULT.optimize));
+    else if (VIEW === "apk") runCard.classList.toggle("hidden", RUN_VIEW !== "apk");
     else runCard.classList.add("hidden");
   }
 
@@ -310,7 +316,7 @@ function go(v) {
 }
 
 function syncTargetBadge() {
-  const p = (REPORT && REPORT.root) || (document.getElementById("path") || {}).value || "";
+  const p = (REPORT && REPORT.input) || (document.getElementById("path") || {}).value || "";
   const elPath = document.getElementById("activetargetpath");
   const badgeWrap = document.getElementById("targetpathbadge");
   if (elPath) elPath.textContent = middleTruncate(p, 42);
@@ -331,15 +337,9 @@ function syncTargetBadge() {
 
 function toggleDetectedMode() {
   if (IS_ARCHIVE_INPUT) return;
-  MODE = MODE === "project" ? "dist" : "project";
-  ACTIVE_SCENE = null;
-  CUSTOM_MODIFIED = false;
-  IMAGE_QUALITY_OVERRIDE = null;
-  applyModeUI();
-  syncTargetBadge();
-  applyScene(MODE === "dist" ? "safe" : "itch", true);
-  if (REPORT) renderReport(REPORT.report, MODE);
-  toast(tf("probe_switched", { mode: t(MODE === "project" ? "kind_project_badge" : "kind_dist_badge") }));
+  const mode = MODE === "project" ? "dist" : "project";
+  // 两种扫描的资源根目录与字符集不同，必须重新体检。
+  analyze(mode);
 }
 
 /* ===================== 环境检测 / 顶栏弹窗 / 更新提醒 ===================== */
@@ -348,11 +348,15 @@ let ENV = null;
 function toggleEnvPopover(e) {
   if (e) e.stopPropagation();
   const pop = document.getElementById("envpopover");
-  if (pop) pop.classList.toggle("hidden");
+  if (pop) {
+    const hidden = pop.classList.toggle("hidden");
+    document.getElementById("envpillbtn").setAttribute("aria-expanded", String(!hidden));
+  }
 }
 function closeEnvPopover() {
   const pop = document.getElementById("envpopover");
   if (pop) pop.classList.add("hidden");
+  document.getElementById("envpillbtn").setAttribute("aria-expanded", "false");
 }
 
 async function loadEnv() {
@@ -462,8 +466,30 @@ function syncArchivePwdVisibility() {
   if (row) row.classList.toggle("hidden", !isArc);
 }
 
+function resetApkReport() {
+  APK_ANALYZE_GEN++;
+  APK_ANALYZE_BUSY = false;
+  APK_REPORT = null;
+  document.getElementById("apkanalyze").disabled = false;
+  document.getElementById("apkanalyzeinfo").classList.add("hidden");
+  document.getElementById("apkreportcard").classList.add("hidden");
+  if (RUN_VIEW === "apk" && !JOB_RUNNING) {
+    RUN_VIEW = null;
+    LAST_RESULT = null;
+    document.getElementById("runcard").classList.add("hidden");
+  }
+  applyViewText();
+}
+
+function selectApk(path) {
+  if (JOB_RUNNING && RUN_VIEW === "apk") { toast(t("st_running")); return; }
+  go("apk");
+  document.getElementById("apk_path").value = path;
+  resetApkReport();
+}
+
 function routePath(p) {
-  if (isApkName(p)) { go("apk"); document.getElementById("apk_path").value = p; return true; }
+  if (isApkName(p)) { selectApk(p); return true; }
   if (isRpaName(p)) {
     go("rpa");
     const rEl = document.getElementById("rpa_path");
@@ -482,12 +508,35 @@ const PROBE_KEYS = {
   file: "probe_file",
 };
 
+function invalidatePlan() {
+  PROBE_GEN++;
+  if (ANALYZE_BUSY) cancelAnalyze();
+  ANALYZE_GEN++;
+  REPORT = null;
+  LAST_CHARLIST = null;
+  if (RUN_VIEW === "project" && !JOB_RUNNING) {
+    RUN_VIEW = null;
+    LAST_RESULT = null;
+  }
+  document.getElementById("analyzewarn").innerHTML = "";
+  document.getElementById("probenote").classList.add("hidden");
+  setWbStage(1);
+}
+
+function pathChanged() {
+  invalidatePlan();
+  PENDING_SETUP = null;
+  document.getElementById("arc_pwd").value = "";
+  syncArchivePwdVisibility();
+}
+
 async function probeAndRoute(p) {
   const clean = (p || "").trim();
-  syncArchivePwdVisibility();
-  if (!clean) return;
+  if (ANALYZE_BUSY || REPORT || !clean) return;
+  const gen = ++PROBE_GEN;
   try {
     const probe = await api("/api/probe", { path: clean });
+    if (gen !== PROBE_GEN || clean !== document.getElementById("path").value.trim() || VIEW !== "project") return;
     const note = document.getElementById("probenote");
     if (!probe || !probe.ok) {
       if (note) note.classList.add("hidden");
@@ -498,8 +547,7 @@ async function probeAndRoute(p) {
       note.classList.remove("hidden");
     }
     if (probe.kind === "apk") {
-      go("apk");
-      document.getElementById("apk_path").value = clean;
+      selectApk(clean);
       return;
     }
     if (probe.kind === "rpa") {
@@ -526,7 +574,7 @@ async function browse(kind) {
   if (!d.path) return;
   if (routePath(d.path)) return;
   document.getElementById("path").value = d.path;
-  syncArchivePwdVisibility();
+  pathChanged();
   await probeAndRoute(d.path);
 }
 
@@ -534,6 +582,7 @@ async function browseFor(inputId, kind, append = false) {
   const d = await api("/api/browse?kind=" + kind);
   if (!d || !d.ok) { toast((d && d.error) || t("browse_fail")); return; }
   if (!d.path) return;
+  if (inputId === "apk_path") { selectApk(d.path); return; }
   const el = document.getElementById(inputId);
   const shouldAppend = append || inputId === "fs_src";
   el.value = (el.value && shouldAppend) ? el.value + "," + d.path : d.path;
@@ -559,23 +608,36 @@ function useRecent(el) {
   const p = el.getAttribute("data-path");
   if (routePath(p)) return;
   document.getElementById("path").value = p;
-  syncArchivePwdVisibility();
+  pathChanged();
   probeAndRoute(p);
 }
 
 /* ===================== 分析流程（含取消与实时进度） ===================== */
-async function cancelAnalyze() {
-  if (!ANALYZE_JOB) return;
-  await api(`/api/job/${ANALYZE_JOB}/cancel`, {});
+function finishAnalyze() {
+  ANALYZE_BUSY = false;
+  ANALYZE_JOB = null;
+  document.getElementById("analyzebtn").disabled = false;
 }
 
-async function analyze() {
-  if (ANALYZE_BUSY) return;
+async function cancelAnalyze() {
+  if (!ANALYZE_BUSY) return;
+  const job = ANALYZE_JOB;
+  ANALYZE_GEN++;
+  finishAnalyze();
+  document.getElementById("analyzewarn").textContent = t("st_cancelled");
+  if (job) await api(`/api/job/${job}/cancel`, {});
+}
+
+async function analyze(forcedMode) {
+  if (ANALYZE_BUSY || (JOB_RUNNING && RUN_VIEW === "project")) return;
   const path = document.getElementById("path").value.trim();
   if (!path) { toast(t("fill_path")); return; }
   if (routePath(path)) return;
+  invalidatePlan();
   syncArchivePwdVisibility();
-
+  const gen = ANALYZE_GEN;
+  ANALYZE_BUSY = true;
+  document.getElementById("analyzebtn").disabled = true;
   document.getElementById("analyzewarn").innerHTML =
     `<div class="box ok"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px">` +
     `<div id="analystate">${t("analyzing")}</div>` +
@@ -586,6 +648,7 @@ async function analyze() {
   // 自动探测路径形态（工程/成品/压缩包）
   try {
     const probe = await api("/api/probe", { path });
+    if (gen !== ANALYZE_GEN) return;
     const note = document.getElementById("probenote");
     if (probe && probe.ok) {
       if (note) {
@@ -600,19 +663,24 @@ async function analyze() {
     }
   } catch (_) {}
 
+  if (gen !== ANALYZE_GEN) return;
+  const mode = forcedMode || PENDING_SETUP?.mode;
+  if (!IS_ARCHIVE_INPUT && (mode === "dist" || mode === "project")) MODE = mode;
   const d = await api("/api/analyze", {
     path, mode: MODE,
     password: (document.getElementById("arc_pwd") || {}).value || null,
   });
+  if (gen !== ANALYZE_GEN) {
+    // 用户在创建任务期间取消或换了路径，拿到 ID 后补发取消。
+    if (d?.job) await api("/api/job/" + d.job + "/cancel", {});
+    return;
+  }
   if (!d || d.ok !== true || !d.job) {
-    ANALYZE_BUSY = false;
+    finishAnalyze();
     document.getElementById("analyzewarn").innerHTML =
       `<div class="box err">${esc(apiErr(d || {}))}</div>`;
     return;
   }
-  ANALYZE_BUSY = true;
-  ANALYZE_GEN++;
-  const gen = ANALYZE_GEN;
   ANALYZE_JOB = d.job; ANALYZE_IDX = 0; ANALYZE_START = Date.now();
   pollAnalyze(path, gen);
 }
@@ -622,7 +690,7 @@ async function pollAnalyze(path, gen) {
   const d = await api(`/api/job/${ANALYZE_JOB}?since=${ANALYZE_IDX}`);
   if (gen !== ANALYZE_GEN) return;
   if (!d.ok) {
-    ANALYZE_BUSY = false;
+    finishAnalyze();
     document.getElementById("analyzewarn").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
     return;
   }
@@ -643,7 +711,7 @@ async function pollAnalyze(path, gen) {
     setTimeout(() => pollAnalyze(path, gen), 300);
     return;
   }
-  ANALYZE_BUSY = false;
+  if (d.status === "canceled" || d.status === "error") finishAnalyze();
   if (d.status === "canceled") {
     document.getElementById("analyzewarn").innerHTML =
       `<div class="box warn">${esc(d.error || t("st_cancelled"))}</div>`;
@@ -659,14 +727,19 @@ async function pollAnalyze(path, gen) {
   const wait = Math.max(0, 650 - (Date.now() - ANALYZE_START));
   setTimeout(() => {
     if (gen !== ANALYZE_GEN) return;
+    finishAnalyze();
     api("/api/recent", { path }).then(r => { if (r && r.ok) { RECENT = r.recent; renderRecent(); } });
     MODE = d.result.mode === "dist" ? "dist" : "project";
     IS_ARCHIVE_INPUT = isArchiveName(path);
-    REPORT = { report: d.result.report, mode: MODE, root: d.result.report.root || path };
+    // 压缩包的临时解包目录已在后台清理，定位与导出必须指向输入文件。
+    if (IS_ARCHIVE_INPUT) d.result.report.root = path;
+    REPORT = { report: d.result.report, mode: MODE, input: path };
     LAST_CHARLIST = d.result.charlist || null;
     applyModeUI();
     syncTargetBadge();
-    applyScene(MODE === "dist" ? "safe" : "itch", true);
+    resetToDefaultScene();
+    if (PENDING_SETUP) restoreSetup(PENDING_SETUP);
+    PENDING_SETUP = null;
     renderReport(d.result.report, MODE);
     document.getElementById("analyzewarn").innerHTML = "";
     document.getElementById("optcard").classList.remove("hidden");
@@ -677,15 +750,22 @@ async function pollAnalyze(path, gen) {
 /* ===================== 报告与体检仪表盘 ===================== */
 function estimateReportSaving(r, optsOverride) {
   if (!r || !Array.isArray(r.entries)) return 0;
-  const baseEst = r.entries.reduce((s, e) => s + (e.est_saving || 0), 0);
-  if (!optsOverride) return baseEst;
+  if (!optsOverride) return r.entries.reduce((s, e) => s + (e.est_saving || 0), 0);
   const o = optsOverride;
   let est = 0;
   for (const e of r.entries) {
     const a = e.asset || {};
     const sz = Number(a.size || 0);
     if (!sz) continue;
+    // 常规档沿用分析器逐项估算，避免给已压缩音频、小图和无需处理的字体虚增收益。
+    const base = Number(e.est_saving || 0);
     if (a.kind === "image" && o.do_images) {
+      if (!o.png_quant && !o.experimental_remap && !o.max_image_dim &&
+          !o.image_quality_override && o.preset === "conservative" &&
+          (MODE === "dist" || o.convert_png_webp)) {
+        est += base;
+        continue;
+      }
       const q = o.image_quality_override || (o.preset === "aggressive" ? 70 : (o.preset === "balanced" ? 85 : 95));
       const canWebp = MODE === "project" ? o.convert_png_webp : o.experimental_remap;
       let ratio = canWebp ? (q <= 74 ? 0.72 : (q <= 88 ? 0.58 : 0.34)) : (o.png_quant ? 0.45 : 0.14);
@@ -693,16 +773,20 @@ function estimateReportSaving(r, optsOverride) {
       else if (o.max_image_dim === 1920) ratio = Math.min(0.82, ratio + 0.06);
       est += Math.round(sz * ratio);
     } else if (a.kind === "audio" && o.do_audio) {
+      if (o.audio_codec !== "opus" && o.audio_channels !== 1) {
+        est += base;
+        continue;
+      }
       let ratio = o.audio_codec === "opus" ? 0.55 : 0.38;
       if (o.audio_channels === 1) ratio = Math.min(0.76, ratio + 0.18);
       est += Math.round(sz * ratio);
     } else if (a.kind === "font" && o.do_fonts) {
-      est += Math.round(sz * 0.85);
+      est += base;
     } else if (a.kind === "video" && o.do_videos) {
       est += Math.round(sz * 0.35);
     }
   }
-  return est || baseEst;
+  return est;
 }
 
 function defaultReportStats(r) {
@@ -758,6 +842,8 @@ function renderReportInsights(r, mode) {
   const entries = r.entries || [];
   if (!entries.length && !(r.case_mismatches && r.case_mismatches.length)) {
     box.innerHTML = "";
+    const slot = document.getElementById("reporthogslot");
+    if (slot) slot.innerHTML = "";
     return;
   }
   const byKind = { image: 0, audio: 0, video: 0, font: 0, other: 0 };
@@ -897,7 +983,7 @@ function renderReport(r, mode, targets) {
   document.getElementById(tg.warn).innerHTML = warnHtml;
 
   if (tg.actions) {
-    const root = r.root;
+    const root = isMainReport && REPORT ? REPORT.input : r.root;
     const acts = [];
     if (root) {
       const isFile = isApkName(root) || isArchiveName(root);
@@ -1035,9 +1121,9 @@ const SCENE_DEFS = {
       cfg: { preset: "aggressive", q: 70, max_dim: 1280, remap: true, videos: true, opus: true, mono: true, quant: false } },
   ],
   project: [
-    { id: "steam", title: "scene_steam_t", desc: "scene_steam_d",
+    { id: "steam", title: "scene_steam_t", desc: "scene_steam_d", rec: true,
       cfg: { preset: "conservative", q: 95, max_dim: 0, videos: false, opus: false, mono: false, rpa: true, strat: "by-type" } },
-    { id: "itch", title: "scene_itch_t", desc: "scene_itch_d", rec: true,
+    { id: "itch", title: "scene_itch_t", desc: "scene_itch_d",
       cfg: { preset: "balanced", q: 85, max_dim: 1920, videos: false, opus: false, mono: false, rpa: true, strat: "single" } },
     { id: "mobile", title: "scene_mob_t", desc: "scene_mob_d",
       cfg: { preset: "aggressive", q: 70, max_dim: 1280, videos: true, opus: true, mono: true, rpa: false, strat: "none" } },
@@ -1055,19 +1141,21 @@ function renderSceneCards() {
       : (s.exp ? `<span class="scene-tag warn">Exp</span>` : "");
     let estLine = "";
     if (REPORT && REPORT.report) {
-      const simOpts = Object.assign(collectOptions(), {
+      const simOpts = {
+        do_images: true, do_audio: true, do_fonts: true,
+        convert_png_webp: MODE === "project",
         preset: s.cfg.preset,
-        image_quality_override: s.cfg.q,
+        image_quality_override: null,
         max_image_dim: s.cfg.max_dim || 0,
         do_videos: !!s.cfg.videos,
         audio_codec: s.cfg.opus ? "opus" : "vorbis",
         audio_channels: s.cfg.mono ? 1 : 0,
         experimental_remap: !!s.cfg.remap,
         png_quant: !!s.cfg.quant,
-      });
+      };
       const est = estimateReportSaving(REPORT.report, simOpts);
       const tot = Number(REPORT.report.total_size || 0);
-      if (est > 0 && tot > 0) {
+      if (tot > 0) {
         const pct = Math.min(99, (est / tot) * 100).toFixed(1);
         estLine = `<div class="scene-est">-${fmtSize(est)} <span style="font-size:12px;font-weight:600">(-${pct}%)</span></div>`;
       }
@@ -1102,10 +1190,13 @@ function applyScene(id, silent) {
   document.getElementById("opt_videos").checked = !!c.videos;
   document.getElementById("opt_opus").checked = !!c.opus;
   document.getElementById("opt_mono").checked = !!c.mono;
-  if (MODE === "dist") {
-    document.getElementById("opt_remap").checked = !!c.remap;
-    document.getElementById("opt_quant").checked = !!c.quant;
-  } else {
+  for (const id of ["del_unref", "q_unused", "opt_decompile", "opt_av1", "in_place"]) {
+    document.getElementById(id).checked = false;
+  }
+  document.getElementById("inplacewarn").classList.add("hidden");
+  document.getElementById("opt_remap").checked = !!c.remap;
+  document.getElementById("opt_quant").checked = !!c.quant;
+  if (MODE === "project") {
     document.getElementById("rpa_pack").checked = !!c.rpa;
     const strat = document.getElementById("archive_strategy");
     if (strat && c.strat && c.strat !== "none") strat.value = c.strat;
@@ -1119,7 +1210,7 @@ function applyScene(id, silent) {
 }
 
 function resetToDefaultScene() {
-  applyScene(MODE === "dist" ? "safe" : "itch");
+  applyScene(SCENE_DEFS[MODE].find(s => s.rec).id);
 }
 
 function markCustomModified() {
@@ -1242,9 +1333,7 @@ function updateStickyBar() {
     safeEl.className = "pill " + (inPlace ? "err" : "neutral");
     safeEl.textContent = inPlace ? "⚠ " + t("sticky_inplace") : "✓ " + t("sticky_safe");
   }
-  if (runBtn && !JOB_RUNNING) {
-    runBtn.disabled = needPlat && plats.length === 0;
-  }
+  if (runBtn) runBtn.disabled = JOB_RUNNING || (needPlat && plats.length === 0);
 }
 
 function revertInPlace() {
@@ -1265,18 +1354,18 @@ function collectOptions() {
     do_images: document.getElementById("do_images").checked,
     do_audio: document.getElementById("do_audio").checked,
     do_fonts: document.getElementById("do_fonts").checked,
-    convert_png_webp: document.getElementById("convert_webp").checked,
+    convert_png_webp: MODE === "project" && document.getElementById("convert_webp").checked,
     in_place: document.getElementById("in_place").checked,
-    delete_unreferenced: document.getElementById("del_unref").checked,
-    quarantine_unused: document.getElementById("q_unused").checked,
+    delete_unreferenced: MODE === "dist" && document.getElementById("del_unref").checked,
+    quarantine_unused: MODE === "project" && document.getElementById("q_unused").checked,
     png_quant: document.getElementById("opt_quant").checked,
     do_videos: document.getElementById("opt_videos").checked,
     max_image_dim: Number((document.getElementById("opt_max_dim") || {}).value || 0),
     audio_codec: (document.getElementById("opt_opus") || {}).checked ? "opus" : "vorbis",
     audio_channels: (document.getElementById("opt_mono") || {}).checked ? 1 : 0,
     experimental_av1: document.getElementById("opt_av1").checked,
-    experimental_remap: document.getElementById("opt_remap").checked,
-    experimental_decompile: document.getElementById("opt_decompile").checked,
+    experimental_remap: MODE === "dist" && document.getElementById("opt_remap").checked,
+    experimental_decompile: MODE === "dist" && document.getElementById("opt_decompile").checked,
     use_cache: useCache,
     charset: {
       base_latin: document.getElementById("cs_latin").checked,
@@ -1308,9 +1397,68 @@ function toggleRunLog(forceOpen) {
   btn.textContent = t(shouldShow ? "toggle_log_hide" : "toggle_log_show");
 }
 
+function beginRun(view, stage) {
+  RUN_VIEW = view;
+  JOB_RUNNING = true;
+  document.getElementById("apk_path").readOnly = view === "apk";
+  JOB = null;
+  LAST_RESULT = null;
+  LOGIDX = 0;
+  JOB_GEN++;
+  if (view === "project") setWbStage(3);
+  else setWbStage(WB_STAGE === 3 ? (REPORT ? 2 : 1) : WB_STAGE);
+  document.getElementById("runbtn").disabled = true;
+  document.getElementById("apkrunbtn").disabled = true;
+  document.getElementById("cancelbtn").style.display = "none";
+  document.getElementById("runcard").classList.toggle("hidden", VIEW !== view);
+  document.getElementById("log").textContent = "";
+  toggleRunLog(!document.body.classList.contains("ui-simple"));
+  document.getElementById("resultarea").innerHTML = "";
+  document.getElementById("runstatus").textContent = t("st_preparing");
+  document.getElementById("backplanbtn").classList.add("hidden");
+  resetProgress();
+  startRunTimer();
+  updateRunStepper(stage);
+  if (view === "apk") scrollToRunCard();
+  return JOB_GEN;
+}
+
+function finishRun() {
+  JOB_RUNNING = false;
+  document.getElementById("apk_path").readOnly = false;
+  JOB = null;
+  stopRunTimer();
+  clearSavedJob();
+  document.getElementById("cancelbtn").style.display = "none";
+  document.getElementById("backplanbtn").classList.toggle("hidden", RUN_VIEW !== "project" || !REPORT);
+  document.getElementById("progressbar").classList.remove("ind");
+  document.getElementById("apkrunbtn").disabled = false;
+  setWbStage(WB_STAGE);
+  updateStickyBar();
+}
+
+function followRun(gen, d) {
+  if (gen !== JOB_GEN) return;
+  if (!d?.ok || !d.job) {
+    finishRun();
+    document.getElementById("runstatus").textContent = t("st_failed");
+    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
+    return;
+  }
+  JOB = d.job;
+  saveJob(JOB);
+  const cb = document.getElementById("cancelbtn");
+  cb.style.display = RUN_VIEW === "apk" ? "none" : "";
+  cb.disabled = false;
+  pollJob(gen);
+}
+
 async function runJob() {
+  if (JOB_RUNNING || VIEW !== "project" || WB_STAGE !== 2) return;
   const path = document.getElementById("path").value.trim();
   if (!path) { toast(t("fill_path")); return; }
+  const plan = REPORT;
+  if (!plan || plan.input !== path || plan.mode !== MODE) { invalidatePlan(); return; }
   const opts = collectOptions();
   const onlyOpt = MODE === "project" && document.getElementById("opt_only").checked;
 
@@ -1335,23 +1483,8 @@ async function runJob() {
     if (!okay) return;
   }
 
-  JOB_GEN++;
-  const gen = JOB_GEN;
-  HAS_RUN_JOB = true;
-  setWbStage(3);
-  document.getElementById("runcard").classList.remove("hidden");
-  document.getElementById("log").textContent = "";
-  toggleRunLog(!document.body.classList.contains("ui-simple"));
-  document.getElementById("resultarea").innerHTML = "";
-  document.getElementById("runstatus").textContent = t("st_preparing");
-  document.getElementById("backplanbtn").classList.add("hidden");
-  resetProgress();
-  startRunTimer();
-  updateRunStepper("copy");
-  document.getElementById("runbtn").disabled = true;
-  LAST_RESULT = null;
-  LOGIDX = 0;
-
+  if (JOB_RUNNING || REPORT !== plan || VIEW !== "project") return;
+  const gen = beginRun("project", "copy");
   let d;
   const pwd = (document.getElementById("arc_pwd") || {}).value || null;
   if (MODE === "project") {
@@ -1367,60 +1500,26 @@ async function runJob() {
   } else {
     d = await api("/api/optimize", { path, mode: "dist", options: opts, password: pwd });
   }
-  if (gen !== JOB_GEN) return;
-  if (!d.ok) {
-    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
-    document.getElementById("runbtn").disabled = false;
-    document.getElementById("backplanbtn").classList.remove("hidden");
-    setProgress(100); document.getElementById("progressbar").classList.remove("ind");
-    return;
-  }
-  JOB = d.job;
-  saveJob(d.job);
-  JOB_RUNNING = true;
-  const cb = document.getElementById("cancelbtn");
-  cb.style.display = ""; cb.disabled = false;
-  pollJob(gen);
+  followRun(gen, d);
 }
 
 /* 仅优化完成后一键继续用官方 SDK 打包该优化副本 */
 async function continuePackageFromWorkdir(workDir) {
-  if (!workDir) return;
+  if (JOB_RUNNING || RUN_VIEW !== "project" || !workDir || LAST_RESULT?.working_dir !== workDir) return;
   const platforms = [];
   if (document.getElementById("pl_pc").checked) platforms.push("pc");
   if (document.getElementById("pl_mac").checked) platforms.push("mac");
   if (document.getElementById("pl_android").checked) platforms.push("android");
   if (!platforms.length) platforms.push("pc");
 
-  JOB_GEN++;
-  const gen = JOB_GEN;
-  document.getElementById("log").textContent = "";
-  document.getElementById("resultarea").innerHTML = "";
-  document.getElementById("runstatus").textContent = t("st_preparing");
-  document.getElementById("backplanbtn").classList.add("hidden");
-  resetProgress();
-  startRunTimer();
-  updateRunStepper("package");
-  LOGIDX = 0;
-
+  const gen = beginRun("project", "package");
   const d = await api("/api/package", {
     path: workDir,
     platforms,
     archive_rpa: document.getElementById("rpa_pack").checked,
     archive_strategy: (document.getElementById("archive_strategy") || {}).value || "single",
   });
-  if (gen !== JOB_GEN) return;
-  if (!d || !d.ok) {
-    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
-    document.getElementById("backplanbtn").classList.remove("hidden");
-    return;
-  }
-  JOB = d.job;
-  saveJob(d.job);
-  JOB_RUNNING = true;
-  const cb = document.getElementById("cancelbtn");
-  cb.style.display = ""; cb.disabled = false;
-  pollJob(gen);
+  followRun(gen, d);
 }
 
 function startRunTimer() {
@@ -1482,17 +1581,10 @@ async function pollJob(gen) {
   const d = await api(`/api/job/${JOB}?since=${LOGIDX}`);
   if (gen !== JOB_GEN) return;
   if (!d.ok) {
-    JOB_RUNNING = false;
-    stopRunTimer();
-    clearSavedJob();
+    finishRun();
     loadHistory();
-    document.getElementById("cancelbtn").style.display = "none";
-    document.getElementById("backplanbtn").classList.remove("hidden");
-    document.getElementById("progressbar").classList.remove("ind");
     document.getElementById("runstatus").textContent = d._conn_lost ? d.error : t("st_failed");
     document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(d.error || "")}</div>`;
-    document.getElementById("runbtn").disabled = false;
-    document.getElementById("apkrunbtn").disabled = false;
     return;
   }
   const log = document.getElementById("log");
@@ -1506,6 +1598,7 @@ async function pollJob(gen) {
   }
   if (nearBottom) log.scrollTop = log.scrollHeight;
   if (d.status === "running") {
+    if (RUN_VIEW === "apk") document.getElementById("cancelbtn").style.display = "none";
     document.getElementById("runstatus").textContent = d.cancel_requested ? t("st_stopping") : t("st_running");
     setTimeout(() => pollJob(gen), 800);
     return;
@@ -1518,16 +1611,9 @@ async function pollJob(gen) {
     setTimeout(() => pollJob(gen), 800);
     return;
   }
-  JOB_RUNNING = false;
-  stopRunTimer();
-  clearSavedJob();
+  finishRun();
   loadHistory();
-  document.getElementById("cancelbtn").style.display = "none";
-  document.getElementById("backplanbtn").classList.remove("hidden");
   const bar = document.getElementById("progressbar");
-  bar.classList.remove("ind");
-  document.getElementById("runbtn").disabled = false;
-  document.getElementById("apkrunbtn").disabled = false;
   if (d.status === "canceled") {
     document.getElementById("runstatus").textContent = t("st_cancelled");
     document.getElementById("resultarea").innerHTML = `<div class="box warn">${esc(d.error || "")}</div>`;
@@ -1583,22 +1669,15 @@ async function tryResumeJob() {
   const job = jobs.find(j => j.id === saved && alive(j)) ||
               jobs.find(j => alive(j) && j.status === "running") ||
               jobs.find(j => alive(j));
+  if (JOB_RUNNING || RUN_VIEW || ANALYZE_BUSY) return;
   if (!job) { if (saved) clearSavedJob(); return; }
+  const apk = job.kind === "slimapk";
+  if (apk) go("apk");
+  else { go("project"); invalidatePlan(); }
+  const gen = beginRun(apk ? "apk" : "project", apk ? "apk" : "copy");
   saveJob(job.id);
-  JOB = job.id; LOGIDX = 0; JOB_GEN++;
-  const gen = JOB_GEN;
-  HAS_RUN_JOB = true;
-  if (job.kind === "slimapk") go("apk");
-  else setWbStage(3);
-  document.getElementById("runcard").classList.remove("hidden");
-  document.getElementById("log").textContent = "";
-  document.getElementById("resultarea").innerHTML = "";
-  resetProgress();
-  startRunTimer();
-  document.getElementById("runbtn").disabled = true;
-  document.getElementById("apkrunbtn").disabled = true;
+  JOB = job.id;
   document.getElementById("runstatus").textContent = job.status === "queued" ? t("st_queued") : t("st_resumed");
-  JOB_RUNNING = true;
   document.getElementById("cancelbtn").style.display = (job.kind === "slimapk" && job.status === "running") ? "none" : "";
   document.getElementById("cancelbtn").disabled = false;
   pollJob(gen);
@@ -1908,21 +1987,8 @@ function syncApkSigUI() {
   if (warn) warn.classList.toggle("hidden", m !== "gen");
 }
 
-function prepareRunCard() {
-  document.getElementById("runcard").classList.remove("hidden");
-  document.getElementById("log").textContent = "";
-  document.getElementById("resultarea").innerHTML = "";
-  document.getElementById("runstatus").textContent = t("st_preparing");
-  document.getElementById("backplanbtn").classList.add("hidden");
-  resetProgress();
-  startRunTimer();
-  updateRunStepper("apk");
-  LAST_RESULT = null;
-  LOGIDX = 0;
-  scrollToRunCard();
-}
-
 async function runApkSlim() {
+  if (JOB_RUNNING) return;
   const path = document.getElementById("apk_path").value.trim();
   if (!path) { toast(t("fill_apk")); return; }
   const sig = sigMode();
@@ -1940,23 +2006,8 @@ async function runApkSlim() {
     key_alias: sig === "own" ? (document.getElementById("apk_ksalias").value.trim() || null) : null,
   };
   if (sig === "own" && (!body.keystore || !body.ks_pass)) { toast(t("sig_own_need")); return; }
-  HAS_RUN_JOB = true;
-  prepareRunCard();
-  JOB_GEN++;
-  const gen = JOB_GEN;
-  document.getElementById("apkrunbtn").disabled = true;
-  const d = await api("/api/slimapk", body);
-  if (gen !== JOB_GEN) return;
-  if (!d.ok) {
-    document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(d.error)}</div>`;
-    document.getElementById("apkrunbtn").disabled = false;
-    return;
-  }
-  JOB = d.job;
-  saveJob(d.job);
-  JOB_RUNNING = true;
-  document.getElementById("cancelbtn").style.display = "none";
-  pollJob(gen);
+  const gen = beginRun("apk", "apk");
+  followRun(gen, await api("/api/slimapk", body));
 }
 
 async function analyzeApk() {
@@ -1974,7 +2025,9 @@ async function analyzeApk() {
   APK_ANALYZE_BUSY = true;
   APK_LOG_LINES = [];
 
+  const gen = ++APK_ANALYZE_GEN;
   const d = await api("/api/analyze", { path, mode: "apk" });
+  if (gen !== APK_ANALYZE_GEN) return;
   if (!d || d.ok !== true) {
     APK_ANALYZE_BUSY = false;
     btn.disabled = false;
@@ -1984,8 +2037,7 @@ async function analyzeApk() {
   APK_ANALYZE_JOB = d.job;
   APK_ANALYZE_IDX = 0;
   APK_ANALYZE_START = Date.now();
-  APK_ANALYZE_GEN++;
-  pollApkAnalyze(path, APK_ANALYZE_GEN);
+  pollApkAnalyze(path, gen);
 }
 
 async function pollApkAnalyze(path, gen) {
@@ -2114,25 +2166,48 @@ function setHistFilter(f) {
   renderHistory();
 }
 
-function reloadHistoryJob(inputPath, kind, mode) {
-  if (!inputPath) return;
-  if (kind === "slimapk" || mode === "apk" || isApkName(inputPath)) {
-    go("apk");
-    document.getElementById("apk_path").value = inputPath;
-    toast(t("hist_reloaded"));
+// 历史只回填已记录的基础选项，不能从档位推断重映射、视频、覆盖或隔离等操作。
+function restoreSetup(setup) {
+  const q = { conservative: 95, balanced: 85, aggressive: 70 }[setup.preset];
+  if (!Number.isInteger(q)) return;
+  const dim = Number.isInteger(setup.max_image_dim) && setup.max_image_dim > 0 ? setup.max_image_dim : 0;
+  if (setup.mode === "apk") {
+    document.getElementById("apk_preset").value = setup.preset;
+    document.getElementById("apk_max_dim").value = dim;
     return;
   }
-  if (kind === "slimfont") {
+  document.getElementById("preset").value = setup.preset;
+  document.getElementById("opt_quality").value = q;
+  document.getElementById("opt_q_val").textContent = q;
+  setMaxDimQuick(dim, true);
+  markCustomModified();
+}
+
+function reloadHistoryJob(id) {
+  const job = (HISTORY || []).find(j => j.id === id);
+  if (!job) return;
+  const setup = jobSummary(job);
+  const inputPath = setup.input_path;
+  if (!inputPath) return;
+  if (JOB_RUNNING) { toast(t("st_running")); return; }
+  if (job.kind === "slimapk" || setup.mode === "apk" || isApkName(inputPath)) {
+    selectApk(inputPath);
+    for (const id of ["apk_remap", "apk_quant", "apk_videos", "apk_av1"]) {
+      document.getElementById(id).checked = false;
+    }
+    document.getElementById("apk_av1").disabled = true;
+    restoreSetup({preset: "conservative", ...setup, mode: "apk"});
+  } else if (job.kind === "slimfont") {
     go("font");
     document.getElementById("fs_font").value = inputPath;
-    toast(t("hist_reloaded"));
-    return;
+  } else {
+    go("project");
+    document.getElementById("path").value = inputPath;
+    pathChanged();
+    PENDING_SETUP = setup;
+    if (job.kind === "optimize" || job.kind === "full") setDeliveryOnly(job.kind === "optimize");
+    probeAndRoute(inputPath);
   }
-  go("project");
-  setWbStage(1);
-  document.getElementById("path").value = inputPath;
-  syncArchivePwdVisibility();
-  probeAndRoute(inputPath);
   toast(t("hist_reloaded"));
 }
 
@@ -2194,8 +2269,7 @@ function renderHistory() {
       acts += pathActionButtons([{ kind: looksLikeFile(artifact) ? "file" : "dir", path: artifact, label: t("hist_locate") }]);
     }
     if (inputPath) {
-      acts += `<button type="button" class="btn subtle small" data-reload-path="${esc(inputPath)}" ` +
-        `data-reload-kind="${esc(job.kind || "")}" data-reload-mode="${esc(s.mode || "")}">${esc(t("hist_reload"))}</button>`;
+      acts += `<button type="button" class="btn subtle small" data-reload-id="${esc(job.id)}">${esc(t("hist_reload"))}</button>`;
     }
     return `<div class="histrow" role="listitem">` +
       `<span class="dot" style="background:${dotColor}"></span>` +
@@ -2320,7 +2394,20 @@ function toggleRpaSort(col) {
   renderRpaTable();
 }
 
+function resetRpa() {
+  RPA_GEN++;
+  RPA_ARCHIVE = null;
+  RPA_ACTIVE_ENTRY = null;
+  RPA_SELECTED.clear();
+  document.getElementById("rpabody").classList.add("hidden");
+  document.getElementById("rpainspectbtn").disabled = false;
+  document.getElementById("rpaactionres").innerHTML = "";
+  applyViewText();
+}
+
 async function inspectRpa() {
+  resetRpa();
+  const gen = RPA_GEN;
   const path = (document.getElementById("rpa_path") || {}).value.trim();
   if (!path) { toast(t("rpa_need_path")); return; }
   const btn = document.getElementById("rpainspectbtn");
@@ -2328,6 +2415,7 @@ async function inspectRpa() {
   const resBox = document.getElementById("rpaactionres");
   if (resBox) resBox.innerHTML = "";
   const d = await api("/api/rpa/inspect", { path });
+  if (gen !== RPA_GEN) return;
   if (btn) btn.disabled = false;
   if (!d || !d.ok || !d.archive) {
     if (resBox) resBox.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
@@ -2383,14 +2471,14 @@ function renderRpaView() {
 
 function renderRpaTable() {
   if (!RPA_ARCHIVE) return;
-  const rows = rpaVisibleEntries();
+  const rows = rpaVisibleEntries().slice(0, RPA_ROW_LIMIT);
   const countEl = document.getElementById("rpacount");
   if (countEl) {
     countEl.textContent = RPA_ARCHIVE.truncated
       ? tf("rpa_truncated_hint", { n: RPA_ARCHIVE.total_files })
       : `${rows.length} / ${RPA_ARCHIVE.total_files}`;
   }
-  const allVisChecked = rows.length > 0 && rows.slice(0, 800).every(e => RPA_SELECTED.has(e.name));
+  const allVisChecked = rows.length > 0 && rows.every(e => RPA_SELECTED.has(e.name));
   const sizeArrow = RPA_SORT_BY === "size" ? (RPA_SORT_DESC ? " ▾" : " ▴") : "";
   const nameArrow = RPA_SORT_BY === "name" ? (RPA_SORT_DESC ? " ▾" : " ▴") : "";
   const kindLabel = k => t({
@@ -2402,7 +2490,7 @@ function renderRpaTable() {
     `<th style="width:66px">${esc(t("th_kind"))}</th>` +
     `<th class="sortable" data-rpasort="name">${esc(t("th_file"))}${nameArrow}</th>` +
     `<th class="num sortable" style="width:94px" data-rpasort="size">${esc(t("th_size"))}${sizeArrow}</th></tr>`;
-  for (const e of rows.slice(0, 800)) {
+  for (const e of rows) {
     const chk = RPA_SELECTED.has(e.name) ? " checked" : "";
     const selCls = RPA_ACTIVE_ENTRY === e.name ? ' class="sel"' : "";
     const badge = e.duplicate
@@ -2417,12 +2505,12 @@ function renderRpaTable() {
   document.getElementById("rpatable").innerHTML = html;
   const selInfo = document.getElementById("rpaselinfo");
   const selBtn = document.getElementById("rpaextselbtn");
-  if (selInfo) selInfo.textContent = `${RPA_SELECTED.size} / ${rows.length}`;
+  if (selInfo) selInfo.textContent = `${RPA_SELECTED.size} / ${RPA_ARCHIVE.total_files}`;
   if (selBtn) selBtn.disabled = RPA_SELECTED.size === 0;
 }
 
 function rpaSelectVisible(selectAll) {
-  for (const e of rpaVisibleEntries()) {
+  for (const e of rpaVisibleEntries().slice(0, RPA_ROW_LIMIT)) {
     if (selectAll) RPA_SELECTED.add(e.name);
     else RPA_SELECTED.delete(e.name);
   }
@@ -2451,7 +2539,9 @@ async function previewRpaEntry(name) {
   renderRpaTable();
   const pv = document.getElementById("rpapreview");
   if (pv) pv.innerHTML = `<div class="note">${esc(t("prev_loading"))}</div>`;
-  const d = await api("/api/rpa/preview", { path: RPA_ARCHIVE.path, entry: name });
+  const archive = RPA_ARCHIVE;
+  const d = await api("/api/rpa/preview", { path: archive.path, entry: name });
+  if (archive !== RPA_ARCHIVE || name !== RPA_ACTIVE_ENTRY) return;
   if (!d || !d.ok || !d.preview) {
     if (pv) pv.innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
     return;
@@ -2574,18 +2664,27 @@ function toggleCmpZoom() {
 }
 
 function setCmpFormat(fmt) {
+  if (!PREV_CTX) return;
+  const { png, webp, plan } = PREV_CTX;
+  if ((fmt === "quant" && !png) || (fmt === "webp" && webp)) fmt = "original";
   CMP_FMT = fmt;
-  document.querySelectorAll("#cmpfmtseg button").forEach(b =>
-    b.classList.toggle("on", b.getAttribute("data-cfmt") === fmt));
+  document.querySelectorAll("#cmpfmtseg button").forEach(b => {
+    const f = b.getAttribute("data-cfmt");
+    b.classList.toggle("hidden", (f === "quant" && !png) || (f === "webp" && webp));
+    b.classList.toggle("on", f === fmt);
+  });
+  document.getElementById("cmpremapwarn").classList.toggle("hidden",
+    !(plan && plan.mode === "dist" && fmt === "webp"));
   const wEl = document.getElementById("prev_webp");
   const pEl = document.getElementById("prev_quant");
   if (wEl) wEl.checked = (fmt === "webp");
   if (pEl) pEl.checked = (fmt === "quant");
   const qEl = document.getElementById("prev_q");
   const qWrap = document.getElementById("prevqwrap");
-  if (qEl) qEl.disabled = (fmt !== "webp");
-  if (qWrap) qWrap.style.opacity = fmt === "webp" ? "1" : ".48";
-  refreshImagePreview(true);
+  const adjustable = !png || fmt === "webp";
+  if (qEl) qEl.disabled = !adjustable;
+  if (qWrap) qWrap.style.opacity = adjustable ? "1" : ".48";
+  refreshImagePreview();
 }
 
 function setCmpQQuick(val) {
@@ -2593,7 +2692,7 @@ function setCmpQQuick(val) {
   if (!qEl || qEl.disabled) return;
   qEl.value = val;
   document.getElementById("prevqval").textContent = val;
-  refreshImagePreview(true);
+  refreshImagePreview();
 }
 
 function setCmpDimQuick(dim) {
@@ -2601,13 +2700,19 @@ function setCmpDimQuick(dim) {
   if (dEl) dEl.value = String(dim);
   document.querySelectorAll("#cmpdimseg button").forEach(b =>
     b.classList.toggle("on", Number(b.getAttribute("data-cdim")) === Number(dim)));
-  refreshImagePreview(true);
+  refreshImagePreview();
 }
 
 function openImagePreview(path, rpaEntry) {
   const modal = document.getElementById("previewmodal");
   if (!modal || !path) return;
-  PREV_CTX = { path, rpaEntry: rpaEntry || null };
+  const name = rpaEntry || path;
+  const plan = VIEW === "project" && WB_STAGE === 2 ? REPORT : null;
+  PREV_CTX = { path, rpaEntry: rpaEntry || null, plan, png: /\.png$/i.test(name), webp: /\.webp$/i.test(name) };
+  document.getElementById("cmpapplybtn").classList.toggle("hidden", !plan);
+  for (const id of ["prevbeforeimg", "prevafterimg"]) document.getElementById(id).removeAttribute("src");
+  document.getElementById("prevleftbadge").textContent = t("prev_before");
+  document.getElementById("prevrightbadge").textContent = t("prev_after");
   document.getElementById("prevtitle").textContent = rpaEntry || path.split(/[\\/]/).pop() || t("prev_title");
   const qEl = document.getElementById("prev_q");
   const curQ = Number((document.getElementById("opt_quality") || {}).value || 85);
@@ -2622,23 +2727,21 @@ function openImagePreview(path, rpaEntry) {
   setCmpSplit(50);
   applyCmpTransform();
   const curDim = Number((document.getElementById("opt_max_dim") || {}).value || 0);
-  const stdDim = [0, 1920, 1280].includes(curDim) ? curDim : 0;
-  document.getElementById("prev_dim").value = String(stdDim);
+  const customDim = document.getElementById("cmpcustomdim");
+  customDim.classList.toggle("hidden", [0, 1920, 1280].includes(curDim));
+  customDim.textContent = customDim.value = String(curDim);
+  customDim.setAttribute("data-cdim", String(curDim));
+  document.getElementById("prevcustomdim").value = String(curDim);
+  document.getElementById("prev_dim").value = String(curDim);
   document.querySelectorAll("#cmpdimseg button").forEach(b =>
-    b.classList.toggle("on", Number(b.getAttribute("data-cdim")) === stdDim));
-  CMP_FMT = document.getElementById("opt_quant").checked ? "quant" : "webp";
-  document.querySelectorAll("#cmpfmtseg button").forEach(b =>
-    b.classList.toggle("on", b.getAttribute("data-cfmt") === CMP_FMT));
-  document.getElementById("prev_webp").checked = (CMP_FMT === "webp");
-  document.getElementById("prev_quant").checked = (CMP_FMT === "quant");
-  if (qEl) qEl.disabled = (CMP_FMT !== "webp");
-  const qw = document.getElementById("prevqwrap");
-  if (qw) qw.style.opacity = CMP_FMT === "webp" ? "1" : ".48";
+    b.classList.toggle("on", Number(b.getAttribute("data-cdim")) === curDim));
+  const convert = document.getElementById(MODE === "project" ? "convert_webp" : "opt_remap").checked;
+  const quant = PREV_CTX.png && document.getElementById("opt_quant").checked;
 
   modal.classList.remove("hidden");
   modal.setAttribute("aria-hidden", "false");
   if (st) st.focus();
-  refreshImagePreview(true);
+  setCmpFormat(quant ? "quant" : (convert ? "webp" : "original"));
 }
 
 function closePreviewModal() {
@@ -2646,16 +2749,22 @@ function closePreviewModal() {
   if (!modal) return;
   modal.classList.add("hidden");
   modal.setAttribute("aria-hidden", "true");
+  clearTimeout(PREV_TIMER);
+  PREV_REQ_GEN++;
   PREV_CTX = null;
 }
 
 function scheduleImagePreview() {
   clearTimeout(PREV_TIMER);
-  PREV_TIMER = setTimeout(() => refreshImagePreview(false), 180);
+  PREV_REQ_GEN++;
+  document.getElementById("cmpapplybtn").disabled = true;
+  PREV_TIMER = setTimeout(refreshImagePreview, 180);
 }
 
-async function refreshImagePreview(immediate) {
+async function refreshImagePreview() {
   if (!PREV_CTX) return;
+  clearTimeout(PREV_TIMER);
+  document.getElementById("cmpapplybtn").disabled = true;
   const gen = ++PREV_REQ_GEN;
   const meta = document.getElementById("prevmeta");
   if (meta) meta.innerHTML = `<span class="note">${esc(t("prev_loading"))}</span>`;
@@ -2674,6 +2783,7 @@ async function refreshImagePreview(immediate) {
     return;
   }
   const p = d.preview;
+  document.getElementById("cmpapplybtn").disabled = false;
   document.getElementById("prevbeforeimg").src = p.before_b64;
   document.getElementById("prevafterimg").src = p.after_b64;
   const lb = document.getElementById("prevleftbadge");
@@ -2696,19 +2806,23 @@ async function refreshImagePreview(immediate) {
 }
 
 function applyPreviewToStrategy() {
+  if (!REPORT || PREV_CTX?.plan !== REPORT || document.getElementById("cmpapplybtn").disabled) return;
+  document.getElementById("do_images").checked = true;
   const q = Number((document.getElementById("prev_q") || {}).value || 85);
   const dim = Number((document.getElementById("prev_dim") || {}).value || 0);
-  const qSlider = document.getElementById("opt_quality");
-  if (qSlider) { qSlider.value = q; document.getElementById("opt_q_val").textContent = q; }
-  document.getElementById("preset").value = q <= 74 ? "aggressive" : (q <= 89 ? "balanced" : "conservative");
-  IMAGE_QUALITY_OVERRIDE = q;
+  if (!document.getElementById("prev_q").disabled) {
+    document.getElementById("opt_quality").value = q;
+    document.getElementById("opt_q_val").textContent = q;
+    IMAGE_QUALITY_OVERRIDE = q;
+  }
   setMaxDimQuick(dim, true);
-  document.getElementById("opt_quant").checked = (CMP_FMT === "quant");
-  if (MODE === "project") document.getElementById("convert_webp").checked = (CMP_FMT === "webp");
-  else document.getElementById("opt_remap").checked = (CMP_FMT === "webp");
+  // WebP 原图只调画质，不改变其余 PNG/JPEG 的转码策略。
+  if (!PREV_CTX.webp) {
+    if (PREV_CTX.png) document.getElementById("opt_quant").checked = CMP_FMT === "quant";
+    document.getElementById(MODE === "project" ? "convert_webp" : "opt_remap").checked = CMP_FMT === "webp";
+  }
   markCustomModified();
   closePreviewModal();
-  if (REPORT && VIEW !== "project") { go("project"); setWbStage(2); }
   toast(tf("cmp_applied", { q }));
 }
 
@@ -2737,7 +2851,7 @@ function toggleUiMode() {
 function initBindings() {
   // 全局委托：路径动作 / 最近项目 / 试压对比 / 单文件提取 / 历史重载 / 一键续接打包
   document.addEventListener("click", e => {
-    closeEnvPopover();
+    if (!e.target.closest("#envpopover")) closeEnvPopover();
     const btn = e.target.closest("button[data-copy],button[data-open-dir],button[data-locate]");
     if (btn) {
       if (btn.hasAttribute("data-copy")) copyPath(btn.getAttribute("data-copy"));
@@ -2751,9 +2865,9 @@ function initBindings() {
     if (pbtn) { openImagePreview(pbtn.getAttribute("data-preview-path"), pbtn.getAttribute("data-preview-rpa") || ""); return; }
     const extOne = e.target.closest("button[data-rpa-extract-one]");
     if (extOne) { extractSingleRpaEntry(extOne.getAttribute("data-rpa-extract-one")); return; }
-    const relBtn = e.target.closest("button[data-reload-path]");
+    const relBtn = e.target.closest("button[data-reload-id]");
     if (relBtn) {
-      reloadHistoryJob(relBtn.getAttribute("data-reload-path"), relBtn.getAttribute("data-reload-kind"), relBtn.getAttribute("data-reload-mode"));
+      reloadHistoryJob(relBtn.getAttribute("data-reload-id"));
       return;
     }
     const contPkg = e.target.closest("button[data-continue-pkg]");
@@ -2774,6 +2888,7 @@ function initBindings() {
   document.getElementById("modalconfirm").addEventListener("click", () => closeModal(true));
   document.querySelector("#modalroot .modal-backdrop").addEventListener("click", () => closeModal(false));
   document.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeEnvPopover();
     const root = document.getElementById("modalroot");
     if (root && !root.classList.contains("hidden")) {
       if (e.key === "Escape") { e.preventDefault(); closeModal(false); return; }
@@ -2803,13 +2918,15 @@ function initBindings() {
   // 工作台输入框回车与探测
   const pathInput = document.getElementById("path");
   if (pathInput) {
-    pathInput.addEventListener("input", syncArchivePwdVisibility);
+    pathInput.addEventListener("input", pathChanged);
     pathInput.addEventListener("change", () => probeAndRoute(pathInput.value));
     pathInput.addEventListener("keydown", e => { if (e.key === "Enter") analyze(); });
   }
   const rpaPath = document.getElementById("rpa_path");
+  if (rpaPath) rpaPath.addEventListener("input", resetRpa);
   if (rpaPath) rpaPath.addEventListener("keydown", e => { if (e.key === "Enter") inspectRpa(); });
   const apkPath = document.getElementById("apk_path");
+  if (apkPath) apkPath.addEventListener("input", resetApkReport);
   if (apkPath) apkPath.addEventListener("keydown", e => { if (e.key === "Enter") analyzeApk(); });
   const fsSrc = document.getElementById("fs_src");
   if (fsSrc) fsSrc.addEventListener("input", renderFontSrcTags);
@@ -2997,9 +3114,10 @@ function initBindings() {
     document.querySelectorAll(".card.drag-over").forEach(el => el.classList.remove("drag-over"));
     const txt = (e.dataTransfer && e.dataTransfer.getData("text/plain") || "").trim();
     if (txt && (/^[A-Za-z]:[\\/]/.test(txt) || txt.startsWith("/"))) {
-      if (routePath(txt)) return;
+      if (JOB_RUNNING || routePath(txt)) return;
+      go("project");
       document.getElementById("path").value = txt;
-      syncArchivePwdVisibility();
+      pathChanged();
       await probeAndRoute(txt);
       return;
     }
@@ -3022,7 +3140,7 @@ function initBindings() {
 async function handleOpenParam() {
   const open = new URLSearchParams(location.search).get("open");
   if (!open) return;
-  if (isApkName(open)) { go("apk"); document.getElementById("apk_path").value = open; }
+  if (isApkName(open)) { selectApk(open); }
   else if (isRpaName(open)) { go("rpa"); document.getElementById("rpa_path").value = open; inspectRpa(); }
   else { document.getElementById("path").value = open; syncArchivePwdVisibility(); }
   history.replaceState(null, "", location.pathname);

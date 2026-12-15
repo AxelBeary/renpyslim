@@ -368,6 +368,7 @@ button { cursor: pointer; }
 }
 .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 .topbar h1 {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
   font-family: var(--font-display); font-size: 16px; font-weight: 700;
   letter-spacing: -.01em; white-space: nowrap;
 }
@@ -639,14 +640,16 @@ select:not(.lang-sel) {
 
 .target-chip-bar {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-  flex: 1; justify-content: flex-end; min-width: 0;
+  flex: 1 1 480px; justify-content: flex-end; min-width: 0;
 }
 .target-path-badge {
   display: inline-flex; align-items: center; gap: 8px; padding: 4px 11px;
   border-radius: var(--r-sm); background: var(--card); border: 1px solid var(--border);
-  max-width: 560px; min-width: 0;
+  flex: 1; max-width: 560px; min-width: 0;
 }
+.target-path-badge > :is(.pill, .override-link) { flex: none; }
 .target-path-text {
+  flex: 1; min-width: 0;
   font-family: var(--font-mono); font-size: 12px; font-weight: 600;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
@@ -745,7 +748,7 @@ details.advgroup[open] summary::before { transform: rotate(90deg); }
 details.advgroup[open] > *:not(summary) { animation: tabFade .2s var(--ease-out); }
 
 /* ===================== Strategy Cards & Platform Strip ===================== */
-.scene-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 11px; margin-bottom: 12px; }
+.scene-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; margin-bottom: 12px; }
 .scene-card {
   text-align: left; background: var(--card2); border: 1.5px solid var(--border);
   border-radius: var(--r-md); padding: 14px 15px; color: var(--text);
@@ -759,8 +762,8 @@ details.advgroup[open] > *:not(summary) { animation: tabFade .2s var(--ease-out)
   box-shadow: 0 0 0 1px var(--accent), var(--shadow);
   animation: cardSelectPop .24s var(--ease-spring);
 }
-.scene-card .scene-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.scene-card b { font-size: 14px; font-weight: 700; }
+.scene-card .scene-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.scene-card b { overflow-wrap: anywhere; font-size: 14px; font-weight: 700; }
 .scene-card .scene-est { font-family: var(--font-display); font-size: 16.5px; font-weight: 800; color: var(--ok-ink); font-variant-numeric: tabular-nums; }
 .scene-card small { color: var(--text-2); font-size: 12px; line-height: 1.45; }
 .scene-tag {
@@ -1153,7 +1156,8 @@ th.sortable:hover { color: var(--text); }
   margin-top: 12px; padding: 12px 14px; background: var(--card2);
   border: 1px solid var(--border); border-radius: var(--r-md);
 }
-.cmp-ctrl { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-2); }
+.cmp-ctrl .seg { flex-wrap: wrap; height: auto; border-radius: var(--r-md); }
+.cmp-ctrl { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-2); }
 .cmp-ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 .cmp-ticks button { background: none; border: none; font-size: 11px; color: var(--muted); padding: 0; }
 .cmp-ticks button:hover { color: var(--accent-ink); }
@@ -1186,12 +1190,23 @@ summary:focus-visible, [tabindex]:focus-visible {
   .target-path-badge { max-width: 100%; }
   .quit-wide { display: none; }
   .quit-narrow { display: grid; }
-  .stats, .scene-grid, .sig-cards { grid-template-columns: repeat(2, 1fr); }
+  .stats, .sig-cards { grid-template-columns: repeat(2, 1fr); }
+  .scene-card { padding: 12px; }
   .opts, .insights-grid, .rpa-split, .cmp-controls { grid-template-columns: 1fr; }
   .stepper { grid-template-columns: repeat(2, 1fr); }
   .histrow { grid-template-columns: auto minmax(0, 1fr); }
   .topbar { padding: 0 14px; }
   .main { padding: 14px 14px 96px; }
+}
+
+@media (max-width: 820px) {
+  .scene-grid, .sig-cards { grid-template-columns: 1fr; }
+  .target-chip-bar { flex-basis: 100%; }
+  .topbar-crumb { display: none; }
+  .top-actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+  .topbar { height: auto; min-height: var(--topbar-h); padding-block: 8px; }
+  .main { padding-bottom: 138px; }
+  .stage-step { padding-inline: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

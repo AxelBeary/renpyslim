@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -23,6 +25,7 @@ except ImportError:
     TestClient = None
 
 import web.app as app_mod
+from rtools import config, pipeline
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "web" / "static"
@@ -35,6 +38,11 @@ def test_options_from_dict_passes_and_clamps_image_quality_override():
 
     o_set = app_mod._options_from_dict({"image_quality_override": 82})
     assert o_set.image_quality_override == 82
+    quality, _ = pipeline._resolve_image_params(
+        "images/test.png", o_set, o_set.preset_obj(), config.ProjectConfig())
+    assert quality == 82
+    assert app_mod._options_from_dict(
+        {"image_quality_override": float("inf")}).image_quality_override is None
 
     o_high = app_mod._options_from_dict({"image_quality_override": 999})
     assert o_high.image_quality_override == 100
@@ -67,6 +75,9 @@ def test_history_summary_keeps_input_meta_and_lint_ok_while_dropping_bloat():
     assert summary["lint_ok"] is True
     assert summary["saved_bytes"] == 4096
     assert "report_dict" not in summary
+    assert app_mod._history_summary("analyze", {
+        "report": {"charset_size": 321, "entries": ["huge"] * 500}
+    }) == {"charset_size": 321}
     assert "charlist" not in summary
     json.dumps(summary, allow_nan=False)
 
@@ -93,11 +104,26 @@ def test_analyze_persists_input_path_in_history(tmp_path):
             time.sleep(0.03)
         assert st["status"] == "done"
 
-        hist = client.get("/api/history?limit=5").json()
-        assert hist["ok"] is True
-        rec = next((j for j in hist["jobs"] if j["id"] == job_id), None)
-        assert rec is not None
+        # 内存任务先结束，磁盘历史由同一线程随后落盘。
+        deadline = time.monotonic() + 5
+        while True:
+            hist = client.get("/api/history?limit=5").json()
+            assert hist["ok"] is True
+            rec = next((j for j in hist["jobs"] if j["id"] == job_id), None)
+            if rec and rec.get("status") == "done":
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.03)
         assert rec["summary"].get("input_path") == str(proj)
+        assert rec["summary"]["charset_size"] == st["result"]["report"]["charset_size"]
+
+
+def test_ui_workflows():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 不在 PATH，跳过 JS 行为检查")
+    subprocess.run([node, str(Path(__file__).with_name("ui_workflows.cjs"))],
+                   cwd=ROOT, check=True, timeout=15)
 
 
 def test_ui_v2_design_guardrails_and_feature_hooks():

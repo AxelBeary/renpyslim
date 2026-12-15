@@ -510,7 +510,7 @@ def _options_from_dict(d: dict) -> OptimizeOptions:
     if q_override is not None and str(q_override).strip() != "":
         try:
             opts.image_quality_override = max(1, min(100, int(q_override)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
     cs = CharsetOptions()
     csd = d.get("charset", {})
@@ -580,6 +580,9 @@ def _history_summary(kind: str, result, meta: Optional[dict] = None) -> dict:
     if not isinstance(result, dict):
         return summary
     _absorb_history(summary, result)
+    report = result.get("report")
+    if isinstance(report, dict) and type(report.get("charset_size")) is int:
+        summary["charset_size"] = report["charset_size"]
     # full 的结果是 {"optimize": ..., "package": ...}，摊平后取摘要
     for nested in ("optimize", "package"):
         child = result.get(nested)
