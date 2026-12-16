@@ -372,3 +372,13 @@ def test_queued_cancel_writes_history(client):
     finally:
         gate.set()
         assert _wait_job(client, running)["status"] == "done"
+
+
+@pytest.mark.parametrize("data, enabled", [
+    ({}, False),
+    ({"lint_fix": True}, True),
+    ({"lint_fix": "false"}, False),
+    ({"lint_fix": True, "in_place": True}, False),
+])
+def test_lint_fix_requires_explicit_opt_in_and_working_copy(data, enabled):
+    assert app_mod._options_from_dict(data).lint_fix is enabled

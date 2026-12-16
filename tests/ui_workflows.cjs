@@ -63,7 +63,7 @@ async function checkWorkflows() {
   assert.equal(el("reporthogslot").children.length, 1);
 
   // 推荐档不缩图，切换方案清理高危操作，关闭所有类别时不能回退到报告的总预估。
-  for (const id of ["opt_remap", "opt_quant", "in_place", "q_unused", "opt_decompile"]) {
+  for (const id of ["opt_remap", "opt_quant", "in_place", "q_unused", "opt_decompile", "opt_lintfix"]) {
     el(id).checked = true;
   }
   ctx.resetToDefaultScene();
@@ -72,6 +72,25 @@ async function checkWorkflows() {
   assert.equal(opts.preset, "conservative");
   assert.equal(opts.in_place || opts.experimental_remap || opts.experimental_decompile ||
     opts.png_quant || opts.quarantine_unused, false);
+  assert.equal(opts.lint_fix, false);
+  el("opt_lintfix").checked = true;
+  assert.equal(ctx.collectOptions().lint_fix, true);
+  el("in_place").checked = true;
+  ctx.syncOptionDependencies();
+  assert.equal(el("opt_lintfix").disabled, true);
+  assert.equal("lint_fix" in ctx.collectOptions(), false);
+  ctx.revertInPlace();
+  assert.equal(el("opt_lintfix").disabled, false);
+  assert.equal(ctx.collectOptions().lint_fix, false);
+  el("opt_lintfix").checked = true;
+  run('MODE = "dist"');
+  ctx.applyModeUI();
+  assert.equal(el("lintfixwrap").classList.contains("hidden"), true);
+  assert.equal("lint_fix" in ctx.collectOptions(), false);
+  run('MODE = "project"');
+  ctx.applyModeUI();
+  assert.equal(el("lintfixwrap").classList.contains("hidden"), false);
+  assert.equal(ctx.collectOptions().lint_fix, false);
   const report = { entries: [{ asset: { kind: "image", size: 1000 }, est_saving: 400 }] };
   assert.equal(ctx.estimateReportSaving(report, {}), 0);
 

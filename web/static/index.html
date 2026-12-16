@@ -437,6 +437,10 @@
                           <div class="opt-info" data-i18n="opt_decompile">反编译脚本解锁格式转换（实验性）<br><span class="hint">用 unrpyc 从 rpyc 找回源码</span></div>
                           <label class="toggle-switch exp-toggle"><input type="checkbox" id="opt_decompile"><span class="toggle-track"></span></label>
                         </div>
+                        <div class="opt-card" id="lintfixwrap">
+                          <div class="opt-info" data-i18n="opt_lintfix">lint 自动修复（实验性）<br><span class="hint">工程优化后 lint 报错时，回滚相关资源并复跑，最多 3 轮</span></div>
+                          <label class="toggle-switch exp-toggle"><input type="checkbox" id="opt_lintfix"><span class="toggle-track"></span></label>
+                        </div>
                         <div class="opt-card full danger-box">
                           <div class="opt-info" data-i18n="opt_inplace">直接修改原文件（危险）<br><span class="hint">不勾选则在副本上操作；勾选后会先强制生成备份压缩包</span></div>
                           <label class="toggle-switch danger-toggle"><input type="checkbox" id="in_place"><span class="toggle-track"></span></label>

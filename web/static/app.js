@@ -1238,7 +1238,7 @@ function applyScene(id, silent) {
   document.getElementById("opt_videos").checked = !!c.videos;
   document.getElementById("opt_opus").checked = !!c.opus;
   document.getElementById("opt_mono").checked = !!c.mono;
-  for (const id of ["del_unref", "q_unused", "opt_decompile", "opt_av1", "in_place"]) {
+  for (const id of ["del_unref", "q_unused", "opt_decompile", "opt_lintfix", "opt_av1", "in_place"]) {
     document.getElementById(id).checked = false;
   }
   document.getElementById("inplacewarn").classList.add("hidden");
@@ -1317,6 +1317,12 @@ function syncRemapPresetHint() {
 }
 
 function syncOptionDependencies() {
+  const lintFix = document.getElementById("opt_lintfix");
+  lintFix.disabled = MODE !== "project" || document.getElementById("in_place").checked;
+  if (lintFix.disabled) lintFix.checked = false;
+  document.getElementById("lintfixwrap").classList.toggle("hidden", MODE !== "project");
+  document.getElementById("lintfixwrap").classList.toggle("disabled-card", lintFix.disabled);
+
   const doAud = document.getElementById("do_audio").checked;
   const doVid = document.getElementById("opt_videos").checked;
   document.getElementById("opt_opus").disabled = !doAud;
@@ -1386,6 +1392,7 @@ function updateStickyBar() {
 
 function revertInPlace() {
   document.getElementById("in_place").checked = false;
+  syncOptionDependencies();
   document.getElementById("inplacewarn").classList.add("hidden");
   updateStickyBar();
 }
@@ -1423,6 +1430,9 @@ function collectOptions() {
       extra_chars: document.getElementById("cs_extra").value,
     },
   };
+  if (MODE === "project" && !opts.in_place) {
+    opts.lint_fix = document.getElementById("opt_lintfix").checked;
+  }
   if (IMAGE_QUALITY_OVERRIDE != null && qVal) {
     opts.image_quality_override = qVal;
   }
@@ -3020,12 +3030,13 @@ function initBindings() {
   }
   for (const id of ["do_images", "convert_webp", "opt_quant", "do_audio", "opt_opus", "opt_mono",
                     "opt_videos", "opt_av1", "do_fonts", "rpa_pack", "archive_strategy",
-                    "q_unused", "del_unref", "opt_remap", "opt_decompile"]) {
+                    "q_unused", "del_unref", "opt_remap", "opt_decompile", "opt_lintfix"]) {
     const el = document.getElementById(id);
     if (el) el.addEventListener("change", markCustomModified);
   }
   document.getElementById("in_place").addEventListener("change", e => {
     document.getElementById("inplacewarn").classList.toggle("hidden", !e.target.checked);
+    syncOptionDependencies();
     updateStickyBar();
   });
   for (const id of ["pl_pc", "pl_mac", "pl_android", "cs_latin", "cs_cjk", "cs_full", "cs_kana",
