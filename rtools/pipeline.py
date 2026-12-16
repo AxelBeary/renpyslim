@@ -1493,14 +1493,22 @@ def run_project(project_dir: str, options: OptimizeOptions,
                            code="lint_fix_start")
                     current_names = ({a.rel for a in assets} - set(rename_map)) \
                         | set(rename_map.values())
-                    lint_fix_result = lintfix.run_repair_loop(
-                        sdk, working, game_dir,
-                        str(_find_game_dir(project_dir)),
-                        rename_map, asset_names=current_names, progress=p)
-                    records.extend(lint_fix_result.records)
+                    lint_fix_result = lintfix.LoopResult()
+                    try:
+                        lintfix.run_repair_loop(
+                            sdk, working, game_dir,
+                            str(_find_game_dir(project_dir)),
+                            rename_map, asset_names=current_names, progress=p,
+                            initial_lint=validation, cancel=cancel, result=lint_fix_result)
+                    finally:
+                        # 复跑 lint 取消或异常时，已落盘的回滚也要进入部分清单。
+                        records.extend(lint_fix_result.records)
+                        saved -= lint_fix_result.reverted_saved_bytes
+                        for kind, delta in lint_fix_result.reverted_by_kind.items():
+                            saved_by_kind[kind] = saved_by_kind.get(kind, 0) - delta
                     validation = {"ran": True, "ok": lint_fix_result.ok,
                                   "summary": lint_fix_result.summary,
-                                  "suspects": validation.get("suspects", []),
+                                  "suspects": lint_fix_result.suspects,
                                   "output": lint_fix_result.output}
                     if lint_fix_result.repaired:
                         report.warnings.append(

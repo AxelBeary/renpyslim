@@ -720,7 +720,7 @@ def main(argv=None) -> int:
         p.add_argument("--quarantine-unused", action="store_true",
                        help="工程模式：把确认无引用的音频/视频/字体移入隔离区")
         p.add_argument("--lint-fix", action="store_true",
-                       help="优化后官方 lint 报错时，自动回滚被牵连的资源改动并复跑"
+                       help="实验性：工程优化后官方 lint 报错时，自动回滚被牵连的资源改动并复跑"
                             "（只作用于工作副本，最多 3 轮）")
         p.add_argument("--png-quant", action="store_true",
                        help="实验性：PNG 有损量化深度压缩（大图再省 60~80%%）")
