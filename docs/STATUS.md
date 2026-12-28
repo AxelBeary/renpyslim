@@ -49,9 +49,9 @@ cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
 门禁：`pytest tests -q` → **814 passed, 23 skipped, 1 warning, 0 failed**；
 `ruff --select F,E9` 通过；`python -m pip check` 通过。发布包未改、跨仓零改动。
 
-## 发版检查（v0.22.0，2026-12-28）
+## 发版记录（v0.22.0，2026-12-28）
 
-**结论：可以发版。** 图标字体修复与文档提交（`be4e806` / `8ff26b2`）已快进合入 `main`；`main` 自 v0.21.0 之后还合入了 Web 界面 v2（PR #48）与 lint 自动修复 `--lint-fix`（PR #47），因此本版定为 **v0.22.0**。版本号已将 `rtools/__init__.py` 与 `pyproject.toml` 抬到 0.22.0，本页头部/下载链接/发版命令同步更新。推送 `v0.22.0` 标签后 `release.yml` 自动跑全量 pytest、构建两个 exe、生成 SHA256SUMS 并发布 Release；`release-macos.yml` 同步试构建。
+图标字体修复与文档提交（`be4e806` / `8ff26b2`）已快进合入 `main`；`main` 自 v0.21.0 之后还合入了 Web 界面 v2（PR #48）与 lint 自动修复 `--lint-fix`（PR #47），因此本版定为 **v0.22.0**（发版提交 `5cb69f8`，标签 `v0.22.0` 已推送）。版本号已同步 `rtools/__init__.py` 与 `pyproject.toml`。
 
 发版前本地核验（2026-12-28）：
 
@@ -59,7 +59,9 @@ cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
 - v0.22.0 版本元数据一致性：`rtools/__init__.py` 与 `pyproject.toml` 均为 0.22.0，版本资源测试通过。
 - 0.21.0 时已做过 exe 构建冒烟（`.venv\Scripts\python.exe -m PyInstaller --noconfirm RenPySlim.spec` 成功，CLI `--version`/`optimize --help` 正常，冻结 exe 复跑真实 `tabler-icons.ttf` 结果与源码一致）；正式 v0.22.0 产物由本次标签触发的 Release workflow 构建。
 - 用构建出的 exe 复跑真实 `tabler-icons.ttf` + credits/screens 脚本：输出字体 1,964,868 B 逐字节一致，cmap 5,491 含 U+F93F/U+EAE4，`font_slim_modes=preserved`，与源码运行一致。
-- 待完成/发布后核对：推送 `v0.22.0` 标签、Release workflow 与 Release (macOS) 结果、线上 Release 三个资产（两个 exe + `SHA256SUMS.txt`）以及 updater 最新版本识别。exe 冒烟在独立 TEMP/TMP 下运行，未复测 D39 的默认临时目录场景。
+- 发布流水线：Release（Windows）成功（run `52222282470`）；main 的 CI / CI (Linux) / Push on main 成功；Release (macOS) 记录时仍在 GitHub 队列中（run `52222282309`）。
+- 线上 Release 已核对（非草稿、非预发布）：`RenPySlim.exe` 32,616,647 B（sha256 `9c35c2e32d2f8120626679180f2d5939f500e771ee640b542510de9c2ea6143d`）、`RenPySlim-cli.exe` 23,216,776 B（sha256 `13d9b3df4c230acbf9c921d42e57f547e9b20478d8d67d61aac0e4b50f3815f1`）、`SHA256SUMS.txt` 166 B（sha256 `d45277754326ea5063bc5b922f86790a779039e2d94bd92501b47d8c1bdedbf0`）。三个资产已下载并按 `SHA256SUMS.txt` 复核一致；CLI `--version` 为 `renpyslim 0.22.0`，GUI PE ProductVersion 为 0.22.0；下载的 CLI 复跑真实 `tabler-icons.ttf` 项目仍为 `preserved` 且字体逐字节一致。GitHub `releases/latest` 返回 `v0.22.0`。
+- exe 冒烟在独立 TEMP/TMP 下运行，未复测 D39 的默认临时目录场景。
 
 <a id="ksre-1920"></a>
 
