@@ -43,6 +43,9 @@ MANIFESTS = ("requirements.txt", "requirements-dev.txt")
 # 未修 CVE（6 critical / 24 high，含 FPX 堆溢出、Ghostscript 参数注入 RCE、
 # TIFF 编码器越界等），首个修复版即 13.0.0；本工具直接 Image.open() 他人游戏
 # 素材，正是这些洞的攻击面。上游若再出修复版，抬下限的同时记得改这里。
+# 2026-12-28：GHSA-rr9w-vmjp-9cg9（ImageMath SIGFPE）修复版 13.1.0 尚未
+# 发布，底线暂留 13.0.0；过渡防护在 rtools/pillow_guard.py。13.1.0 上架后
+# 抬此底线并删除防护（requirements.txt 同处有提醒）。
 SECURITY_BASELINE = {
     "pillow": "13.0.0",
     "py7zr": "1.1.3",

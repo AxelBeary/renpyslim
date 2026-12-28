@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -577,7 +578,7 @@ def test_download_falls_back_to_next_official_source(tmp_path, monkeypatch):
 
     def opener(req, timeout=None, allowed_hosts=None):
         calls.append(req.full_url)
-        if "renpy.org" in req.full_url:
+        if urllib.parse.urlsplit(req.full_url).hostname == "www.renpy.org":
             raise urllib.error.URLError("simulated network failure")
         return _FakeResponse(
             blob, "https://github.com/renpy/renpy/releases/download/x.zip")
@@ -1091,6 +1092,28 @@ def test_api_uninstall_requires_token_when_enabled(monkeypatch):
                     headers=_headers())
     assert r.status_code == 403
     assert (managed / "ffmpeg.exe").exists()
+
+
+def test_api_uninstall_error_hides_exception_detail(monkeypatch):
+    webapp, client = _client()
+    monkeypatch.delenv("RENPYSLIM_TOKEN", raising=False)
+    _reset_queue(webapp)
+
+    def boom(tool_id):
+        raise depinstall.DepInstallError(
+            "删除失败：C:\\Users\\secret\\private；Traceback (most recent call last)",
+            code="dep_uninstall_failed", params={"name": "FFmpeg"})
+
+    monkeypatch.setattr(webapp.depinstall, "uninstall_tool", boom)
+    r = client.post("/api/env/uninstall", json={"id": "ffmpeg"},
+                    headers=_headers())
+    assert r.status_code == 400
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error_code"] == "dep_uninstall_failed"
+    assert "FFmpeg" in body["error"]
+    assert "secret" not in body["error"]
+    assert "Traceback" not in body["error"]
 
 
 def test_api_install_skips_download_if_it_appears_before_task_starts(monkeypatch):

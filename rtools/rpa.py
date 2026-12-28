@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import BinaryIO, Dict, List, Optional, Sequence, Tuple
 
 from . import models, utils
+from .pillow_guard import install_pillow_guard
 
 logger = logging.getLogger(__name__)
 
@@ -487,6 +488,7 @@ def preview_archive_entry(
         w = h = None
         try:
             from PIL import Image
+            install_pillow_guard()
             with Image.open(io.BytesIO(data)) as im:
                 w, h = im.size
         except Exception:

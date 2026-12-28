@@ -12,7 +12,10 @@ from typing import Optional
 from PIL import Image, ImageChops
 
 from . import toolpath
+from .pillow_guard import install_pillow_guard
 from .procutil import TaskCancelled, check_cancelled, run_quiet
+
+install_pillow_guard()
 
 
 class OptimizeResult(dict):

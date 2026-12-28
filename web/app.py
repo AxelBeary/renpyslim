@@ -892,9 +892,14 @@ def api_env_uninstall(req: DepReq):
         try:
             result = depinstall.uninstall_tool(dep_id)
         except depinstall.DepInstallError as exc:
+            # CodeQL py/stack-trace-exposure：异常文本可能带出本机路径或底层细节，
+            # 只写服务端日志；响应固定用受控文案，具体原因交给 error_code 本地化。
+            _LOG.warning("卸载受管依赖失败：%s", exc, exc_info=True)
+            label = depinstall.tool_label(dep_id)
             return _dep_error(
-                str(exc), code=exc.code or "dep_uninstall_failed",
-                params=exc.params or {"name": depinstall.tool_label(dep_id)})
+                f"删除本工具下载的 {label} 失败，它可能正被其他程序占用；"
+                "请关闭后重试。",
+                code="dep_uninstall_failed", params={"name": label})
         _reset_dep_caches(dep_id)
     return {"ok": True, **result}
 

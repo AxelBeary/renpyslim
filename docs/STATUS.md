@@ -10,6 +10,16 @@
 >
 > [2026-12-12 发版交接与复测步骤](HANDOFF-2026-12-12.md) · [D39](BACKLOG.md#d39) 待查。本机两个正式版程序使用默认临时目录时启动失败，改用独立临时目录后版本查询通过。
 
+## 2026-12-28 安全告警排查（未发布）
+
+推送 `e29f4f5` 后默认分支出现 3 条未关闭告警，逐条排查与处置见[安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)。
+
+- **Dependabot #48（Pillow，medium）**：Pillow ≤13.0.0 的 `GHSA-rr9w-vmjp-9cg9` / `CVE-2026-137940`（ImageMath 对 mode-I 图像 `INT32_MIN / -1` 或 `% -1` 触发 32 位溢出，x86 上 SIGFPE 杀进程）。上游修复已合并但 **13.1.0 尚未发布到 PyPI**；锁文件当前 Pillow 13.0.0。已核对仓库运行时代码、已安装第三方包和 Pillow 内部均不使用 ImageMath，当前产品没有可达路径。新增 `rtools/pillow_guard.py`：Pillow <13.1.0 时在导入 PIL 的 `image_optimizer` / `rpa` / `scanner` 路径屏蔽 ImageMath 的两个公开入口，≥13.1.0 自动失效；升级到 13.1.0 后应抬 `requirements.txt` 下限、重生成 lock、抬 `SECURITY_BASELINE` 并删除防护。**#48 在上游发布前保持打开。**
+- **CodeQL #44（`py/stack-trace-exposure`，`web/app.py`）**：`POST /api/env/uninstall` 原来会把 `DepInstallError` 原文作为响应 `error` 返回。现在异常只写服务端日志，响应为受控中文文案 + `error_code=dep_uninstall_failed`（其他语言继续按模板本地化），并加回归测试防止回传路径/Traceback。
+- **CodeQL #45（`py/incomplete-url-substring-sanitization`，`tests/test_depinstall.py`）**：测试桩改用 `urlsplit().hostname == "www.renpy.org"`，不再用 URL 子串判断域名。
+- **验证**：全量 `pytest tests -q` → **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条；新增 13 条安全回归测试）；定向安全测试 67 条通过；`ruff --select F,E9`、`node --check`、`node tests/ui_workflows.cjs`、`python -m pip check` 通过。独立 `pip-audit -r requirements-lock.txt` 只报 Pillow 这一条、无其他已知漏洞；它没有可用修复版本。
+- **仍待**：Pillow 13.1.0 发布后升级依赖并删除过渡防护；CodeQL #44/#45 已在本地修复，推送后由 GitHub 重扫确认关闭。
+
 ## 2026-12-28 环境状态一键下载依赖（未发布，下个版本主项）
 
 设置 → 环境状态新增对 **Ren'Py SDK** 与 **FFmpeg** 的一键下载安装（仅 Windows）。7-Zip、Java 提供下载页（7-Zip 另有 winget 命令）；oxipng、pngquant 只在环境统计里显示是否就绪，没有安装入口。这些局限与“SDK 只下最新稳定版、老工程需旧版请手动指定”“不改 PATH / 不需管理员权限 / 可删除本工具下载的那份”都在环境状态卡片里直接写明。每次点击下载前会弹出**免责声明**，必须勾选“我已阅读并理解”后才能继续。
