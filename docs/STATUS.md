@@ -33,6 +33,9 @@
 4. **回归测试**：新增 `tests/test_icon_fonts.py` 10 条，覆盖 `font` 属性引用、`\uf93f` 转义、
    无 `.rpyc` 输入、输出字体保留图标码位、`--no-font-subset`、`renpyslim.toml exclude`、
    PUA 删除/字形骤减告警与 displayable 判定。
+5. **用户文档**：README 中文版与七份译文补充图标字体说明（转义还原、默认整字保留、
+   `--no-font-subset` / `renpyslim.toml` 的 `exclude`、`font_glyph_audit` 与告警口径）；
+   AGENTS.md、ARCHITECTURE.md、BACKLOG.md 同步更新。
 
 **实测（只读复现材料，工作副本/输出均放 `E:\tmp`，未写 `G:\QingYaJiYu`）**：
 完整工程复跑 `optimize --mode project --preset balanced --no-cache` 成功（总分 228,972,882 B，
@@ -45,6 +48,17 @@ cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
 
 门禁：`pytest tests -q` → **814 passed, 23 skipped, 1 warning, 0 failed**；
 `ruff --select F,E9` 通过；`python -m pip check` 通过。发布包未改、跨仓零改动。
+
+## 发版检查（2026-12-28，待发版）
+
+**结论：具备发版条件，但还不能在现有 main 上直接打 tag。** 当前 `main`（5b036de）不含本次图标字体修复，修复在 `fix/icon-font-compat` 分支；另外 `main` 自 v0.21.0 之后还合入了 Web 界面 v2（PR #48）与 lint 自动修复 `--lint-fix`（PR #47），下一版建议定为 **v0.22.0**（含新功能与界面升级，不是纯补丁）。版本号目前仍是 0.21.0；打 tag 前要先把修复分支合入 main，再把 `rtools/__init__.py` 与 `pyproject.toml` 抬到 0.22.0，更新本页头部/下载链接/发版命令，提交后打 `v0.22.0` 并推送（`release.yml` 自动跑全量 pytest、构建两个 exe、生成 SHA256SUMS 并发布 Release；`release-macos.yml` 同步试构建）。
+
+发版前本地核验（2026-12-28）：
+
+- 全量回归：`pytest tests -q` → **814 passed, 23 skipped, 1 warning, 0 failed**（含 `tests/test_icon_fonts.py` 10 条）；`ruff --select F,E9` 通过；`python -m pip check` 通过。
+- exe 构建冒烟：`.venv\Scripts\python.exe -m PyInstaller --noconfirm RenPySlim.spec` 成功，产出 `RenPySlim.exe`（32,149,316 B）与 `RenPySlim-cli.exe`（22,684,410 B）；PE FileVersion/ProductVersion = 0.21.0；CLI `--version` 返回 `renpyslim 0.21.0`，`optimize --help` 含 `--no-font-subset` 与 `--lint-fix`。
+- 用构建出的 exe 复跑真实 `tabler-icons.ttf` + credits/screens 脚本：输出字体 1,964,868 B 逐字节一致，cmap 5,491 含 U+F93F/U+EAE4，`font_slim_modes=preserved`，与源码运行一致。
+- 尚未执行：合并到 main、抬版本号、打 tag 与推送 Release、线上 Release 资产与 updater 校验。exe 冒烟在独立 TEMP/TMP 下运行，未复测 D39 的默认临时目录场景。
 
 <a id="ksre-1920"></a>
 

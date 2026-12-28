@@ -106,6 +106,16 @@ wird automatisch auf den vollständigen Zeichensatz zurückgefallen — es entst
 Fehlende-Zeichen-Hinweise werden gegen den tatsächlich wirksamen Zeichensatz jeder Schrift geprüft, sodass
 Spiele mit sprachweise gemischten Schriften nicht mehr in Fehlalarmen ertrinken.
 
+Icon-Schriften werden nicht mehr versehentlich abgespeckt: Beim Scannen von `.rpy`-Strings werden
+Escapes wie `\uf93f` aufgelöst, und reine Icon-Codepunkte bleiben im Zeichensatz. Icon-/Symbolschriften
+(deren Glyphentabelle überwiegend aus Icon-Codepunkten besteht oder die vor allem über eine
+`font`-Eigenschaft eines Displayables referenziert werden) bleiben standardmäßig vollständig erhalten
+und werden nicht gesubsetted. Zum gezielten Überspringen `--no-font-subset` verwenden oder die Schrift
+unter `exclude` in `renpyslim.toml` eintragen (z. B. `exclude = ["fonts/tabler-icons.ttf"]`).
+`font_glyph_audit` im Ergebnis hält Glyphen-, Icon- und Private-Use-Zahlen vor und nach dem Abspecken
+fest; entfernte Icon-Codepunkte oder ein drastischer Rückgang der erhaltenen Glyphen lösen eine Warnung
+aus, und Icon-Schriften erhalten keine irreführenden Hinweise mehr auf fehlende normale Buchstaben/Satzzeichen.
+
 ### Laufzeit-Absicherung
 
 - Während der Ausführung kannst du jederzeit auf "Aufgabe stoppen" klicken (bereits abgeschlossene Teile bleiben erhalten); schlägt eine Aufgabe fehl, wird automatisch ein Crash-Dump gespeichert

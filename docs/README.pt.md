@@ -99,6 +99,16 @@ quando a atribuição não é certa, o conjunto completo de caracteres é mantid
 quadrados de caractere ausente. Os avisos de caracteres faltantes são conferidos contra o conjunto realmente
 efetivo de cada fonte, para que jogos que misturam fontes por idioma não sejam mais afogados em falsos alarmes.
 
+Fontes de ícones não são mais reduzidas por engano: ao ler strings `.rpy`, escapes como `\uf93f` são
+restaurados, e os pontos de código exclusivos de ícones entram no conjunto de caracteres. Fontes de
+ícones/símbolos (com tabela de glifos dominada por pontos de código de ícones, ou referenciadas
+principalmente pela propriedade `font` de um displayable) são preservadas por inteiro e não passam por
+subconjunto por padrão. Para pular explicitamente a redução de fontes, use `--no-font-subset` ou inclua
+a fonte em `exclude` no `renpyslim.toml` (por exemplo, `exclude = ["fonts/tabler-icons.ttf"]`). O
+`font_glyph_audit` no resultado registra glifos totais, de ícones e de uso privado antes e depois;
+remover pontos de código de ícones ou reduzir drasticamente os glifos mantidos gera um aviso, e fontes
+de ícones não recebem mais alertas enganosos de “faltam letras/sinais comuns”.
+
 ### Garantias durante a execução
 
 - Durante a execução você pode clicar em "Parar tarefa" a qualquer momento (o que já foi concluído é mantido); se a tarefa falhar, um despejo de erro é salvo automaticamente

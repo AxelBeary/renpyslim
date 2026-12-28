@@ -103,6 +103,17 @@ aucun carré ne s'affichera jamais. Les alertes de caractères manquants sont v�
 caractères réellement effectif de chaque police, pour que les jeux qui mélangent les polices par langue ne
 soient plus noyés sous les fausses alertes.
 
+Les polices d'icônes ne sont plus allégées par erreur : lors de l'analyse des chaînes `.rpy`, les
+séquences d'échappement comme `\uf93f` sont restaurées et les points de code réservés aux icônes sont
+conservés dans le jeu de caractères. Les polices d'icônes/symboles (table de glyphes dominée par des
+points de code d'icônes, ou référencées principalement via la propriété `font` d'un displayable) sont
+conservées intégralement et ne sont pas sous-ensemblées par défaut. Pour ignorer explicitement
+l'allègement des polices, utilisez `--no-font-subset` ou ajoutez la police dans `exclude` de
+`renpyslim.toml` (par exemple `exclude = ["fonts/tabler-icons.ttf"]`). Le champ `font_glyph_audit`
+du résultat indique le nombre total de glyphes, de glyphes d'icônes et de zone privée avant et après ;
+supprimer des points de code d'icônes ou réduire fortement les glyphes conservés déclenche un
+avertissement, et les polices d'icônes ne reçoivent plus de faux avertissements sur des lettres/signes manquants.
+
 ### Garanties à l'exécution
 
 - Tu peux cliquer à tout moment sur « Arrêter la tâche » pendant une exécution (ce qui est déjà terminé est conservé) ; en cas d'échec d'une tâche, un vidage de crash est automatiquement enregistré

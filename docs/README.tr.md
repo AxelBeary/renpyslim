@@ -106,6 +106,16 @@ daraltılır; kesin belirleme yapılamadığında otomatik olarak tam karakter s
 karakter kutusu oluşmaz. Eksik karakter uyarıları her yazı tipinin fiilen geçerli karakter setine göre
 denetlenir; böylece dillere göre farklı yazı tipleri kullanan oyunlar artık yanlış alarmlara boğulmaz.
 
+Simge yazı tipleri artık yanlışlıkla küçültülmüyor: `.rpy` dizeleri taranırken `\uf93f` gibi kaçış
+dizileri geri çevrilir ve simgelere özel kod noktaları karakter setine katılır. Simge/sembol yazı
+tipleri (glif tablosuna simge kod noktaları hâkim olanlar veya başlıca bir displayable'ın `font`
+özelliğiyle başvurulanlar) varsayılan olarak tamamen korunur ve alt kümeye indirilmez. Yazı tipi
+küçültmeyi açıkça atlamak için `--no-font-subset` kullanın veya yazı tipini `renpyslim.toml` içindeki
+`exclude` listesine ekleyin (örneğin `exclude = ["fonts/tabler-icons.ttf"]`). Sonuçtaki
+`font_glyph_audit`, küçültme öncesi ve sonrası toplam, simge ve özel kullanım glif sayılarını gösterir;
+simge kod noktaları silindiğinde veya kalan glif sayısı sert biçimde düştüğünde uyarı yazılır ve simge
+yazı tipleri artık yanıltıcı "normal harf/noktalama eksik" uyarıları almaz.
+
 ### Çalışma güvenceleri
 
 - Çalışma sırasında istediğiniz an "Görevi durdur"a tıklayabilirsiniz (tamamlanan kısım korunur); görev başarısız olursa çökme dökümü otomatik kaydedilir

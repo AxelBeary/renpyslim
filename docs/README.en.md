@@ -90,6 +90,16 @@ uncertain, the tool falls back to the full charset — tofu boxes are never risk
 Missing-glyph warnings are checked against each font's effective charset, so games
 that mix fonts across languages no longer drown in false alarms.
 
+Icon fonts are no longer slimmed by mistake: `.rpy` string escapes such as `\uf93f` are decoded
+during scanning, and icon-only code points are kept in the charset. Icon/symbol fonts (a glyph
+table dominated by icon code points, or fonts referenced mainly through a displayable `font`
+attribute) are preserved in full and not subsetted by default. To skip font slimming explicitly,
+pass `--no-font-subset` or list the font under `exclude` in `renpyslim.toml` (for example
+`exclude = ["fonts/tabler-icons.ttf"]`). The `font_glyph_audit` result records total, icon and
+private-use glyph counts before and after slimming; removing icon code points or collapsing the
+retained glyph count triggers a warning, and icon fonts no longer receive misleading
+"missing normal letters/punctuation" warnings.
+
 ### Runtime safeguards
 
 - Click "Stop" any time during a run (completed work is kept); failures automatically write a crash dump
