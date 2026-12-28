@@ -23,7 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import analyzer, apk, archives, backup, cache, charset, config, cleanup, font_tool, packager, procutil, report_html, scanner, verifier
+from . import analyzer, apk, archives, backup, cache, charset, config, cleanup, font_guard, font_tool, packager, procutil, report_html, scanner, verifier
 from . import remap as remap_mod
 from .audio_optimizer import (
     convert_audio, reencode_audio, find_ffmpeg, opus_bitrate_for_preset,
@@ -889,6 +889,20 @@ def _font_slim_plan(rel: str, build_chars: set, buckets: dict,
     return build_chars, "global"
 
 
+def _font_subset_enabled(options, preset) -> bool:
+    """字体瘦身总开关：界面/配置关闭、档位关闭或 --no-font-subset 都不做。"""
+    return bool(options.do_fonts and preset.font_subset
+                and not getattr(options, "no_font_subset", False))
+
+
+def _append_font_audit_warnings(report) -> None:
+    """瘦身后统一核对字形数：PUA/图标码位被删或保留字形骤减都明确告警。"""
+    for rel in sorted(report.font_glyph_audit):
+        entry = report.font_glyph_audit[rel]
+        if entry.get("reason") == "subset":
+            report.warnings.extend(font_guard.subset_result_warnings(rel, entry))
+
+
 def _av1_enabled_warning(source: str | None) -> str:
     """启用 AV1 时的提示：写清这次是按什么判定引擎版本的（issue #42）。"""
     basis = f"（依据：{source}）" if source else ""
@@ -1002,9 +1016,13 @@ def run_project(project_dir: str, options: OptimizeOptions,
                   and not project_cfg.is_excluded(a.rel)]
     todo_videos = [a for a in assets if a.kind == AssetKind.VIDEO
                    and not project_cfg.is_excluded(a.rel)]
-    todo_fonts = [a for a in assets if a.kind == AssetKind.FONT
-                  and a.ext in (".ttf", ".otf")
-                  and not project_cfg.is_excluded(a.rel)]
+    all_fonts = [a for a in assets if a.kind == AssetKind.FONT
+                 and a.ext in (".ttf", ".otf")]
+    todo_fonts = [a for a in all_fonts if not project_cfg.is_excluded(a.rel)]
+    font_subset_on = _font_subset_enabled(options, preset)
+    if getattr(options, "no_font_subset", False) and todo_fonts:
+        report.warnings.append(
+            "已按 --no-font-subset 跳过全部字体瘦身，字体文件保持原样。")
     # 字体使用处数统计（只报告不动手）：少用字体点名，供用户知情，
     # 其中的语言归属字段是“语言定向瘦身”的依据。
     report.font_usage, usage_warns = cleanup.font_usage_report(
@@ -1014,7 +1032,34 @@ def run_project(project_dir: str, options: OptimizeOptions,
     # 逐字体预先定好瘦身计划（三档：精确/语言定向/全量兜底），
     # 缺字对账与实际瘦身共用同一计划，保证两处口径一致。
     font_plans: dict[str, tuple] = {}
-    for a in todo_fonts:
+    font_profiles: dict[str, dict] = {}
+    icon_font_reasons: dict[str, str] = {}
+    for a in all_fonts:
+        if project_cfg.is_excluded(a.rel):
+            prof = font_guard.profile_path(a.path)
+            if prof:
+                font_profiles[a.rel] = prof
+            report.font_slim_modes[a.rel] = "excluded"
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "excluded", "project_exclude", prof, prof)
+            continue
+        # 图标/符号字体保护：cmap 画像（PUA/兼容表意符/符号占比）+
+        # displayable 的 font 属性引用且几乎不覆盖游戏文本。宁可少瘦一个，
+        # 也不能把图标码位剃掉导致按钮空白（青芽季遇 tabler-icons 事故）。
+        is_icon, icon_reason, prof = font_guard.classify_font(
+            a.path, rel=a.rel, ref_index=ref_index, scanned_chars=chars)
+        if prof:
+            font_profiles[a.rel] = prof
+        if is_icon:
+            icon_font_reasons[a.rel] = icon_reason
+            report.font_slim_modes[a.rel] = "preserved"
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "preserved", icon_reason, prof, prof)
+            font_plans[a.rel] = (chars, "preserved")
+            if font_subset_on:
+                report.warnings.append(
+                    font_guard.preserve_warning(a.rel, icon_reason, prof))
+            continue
         scope = report.font_usage.get(a.rel, {}).get("langs")
         scope_set = set(scope) if scope is not None else None
         plan = _font_slim_plan(
@@ -1025,12 +1070,24 @@ def run_project(project_dir: str, options: OptimizeOptions,
         if plan[1] in ("precise", "lang_scoped") and \
                 cleanup.compiled_font_ref_mismatch(game_dir, a.rel):
             plan = (chars, "global")
+        if not font_subset_on:
+            reason = ("no_font_subset" if getattr(options, "no_font_subset", False)
+                      else "fonts_disabled")
+            report.font_slim_modes[a.rel] = "preserved"
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "preserved", reason, prof, prof)
+        elif a.size < 256 * 1024:
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "skipped", "below_size_threshold", prof, prof)
         font_plans[a.rel] = plan
 
     # 缺字对账：按每个字体“实际生效的字符集”查（而非整个发行字符集），
-    # 压掉“交叉用字体的游戏里字体缺无关语言字”的假警报。
+    # 压掉“交叉用字体的游戏里字体缺无关语言字”的假警报；图标/符号字体
+    # 的用途是图标码位，拿正文/标点去对账只会给出误导性的“缺字”警告，跳过。
     missing_glyphs: dict[str, list[str]] = {}
     for a in todo_fonts:
+        if a.rel in icon_font_reasons:
+            continue
         slim_chars, _mode = font_plans[a.rel]
         miss = charset.find_missing_glyphs(a.path, slim_chars)
         if miss:
@@ -1324,6 +1381,8 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 # 字体瘦身模式随记账一起进报告：取消时已完成的字体
                 # 同样要说明"它是怎么被瘦的"（否则报告说没变、实际变了）
                 report.font_slim_modes[r["font_rel"]] = r["font_mode"]
+            if r.get("font_audit") and r.get("font_rel"):
+                report.font_glyph_audit[r["font_rel"]] = r["font_audit"]
         return saved - before
 
     # 审核修复：换后缀转换的同名撞车预检（foo.png 与 foo.jpg 都会
@@ -1383,7 +1442,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                     if a.ext in (".mp4", ".webm", ".ogv", ".mkv")]
             _run_batch(jobs, "video")
 
-    if options.do_fonts and preset.font_subset:
+    if font_subset_on:
         def _font_job(a):
             def job():
                 out = {"records": [], "saved": 0, "rename": None, "warn": None,
@@ -1397,9 +1456,12 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 except Exception as e:
                     out["failed"] = "font"
                     out["warn"] = f"{a.rel}：字体瘦身失败，保留原文件（{e}）"
+                    out["font_audit"] = font_guard.audit_entry(
+                        mode, "failed", font_profiles.get(a.rel))
                     return out
                 out["saved"] = res["old_size"] - res["new_size"]
                 out["font_mode"] = mode
+                out["font_audit"] = font_guard.subset_audit_entry(mode, res)
                 mode_note = {"precise": "，精确模式（只留该字体实际显示过的字）",
                              "lang_scoped": "，语言定向（只留该字体服务的语言的字）"
                              }.get(mode, "")
@@ -1416,8 +1478,11 @@ def run_project(project_dir: str, options: OptimizeOptions,
         # 字体瘦身收益有限直接跳过。字体不走缓存：结果依赖字符集，
         # 命中率低、意义小。
         jobs = [_safe_job("font", _font_job(a)) for a in todo_fonts
-                if a.size >= 256 * 1024]
+                if a.size >= 256 * 1024
+                and font_plans.get(a.rel, (chars, "global"))[1] != "preserved"]
         _run_batch(jobs, "font")
+
+    _append_font_audit_warnings(report)
 
     # 第二波记账口径：failed（真错误）与 skipped（已是最优/不支持）分开；
     # “压完没变小”不再计失败，但两者都原样保留、不计节省。
@@ -1572,6 +1637,8 @@ def run_project(project_dir: str, options: OptimizeOptions,
         "quarantined": quarantined,
         "duplicates": duplicates,
         "missing_glyphs": missing_glyphs,
+        "font_slim_modes": report.font_slim_modes,
+        "font_glyph_audit": report.font_glyph_audit,
         "junk": junk,
         "failed": failed,
         "skipped": skipped,
@@ -2062,6 +2129,10 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 try:
                     res = subset_font(a.path, a.path, chars)
                     out["saved"] = res["old_size"] - res["new_size"]
+                    out["font_rel"] = a.rel
+                    out["font_mode"] = "global"
+                    out["font_audit"] = font_guard.subset_audit_entry(
+                        "global", res)
                     out["records"].append(ChangeRecord(
                         action="subset_font", src=a.rel,
                         detail=f"字形 {res['glyphs_before']} -> {res['glyphs_after']}"))
@@ -2072,6 +2143,9 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 except Exception as e:
                     out["failed"] = "font"
                     out["warn"] = f"{a.rel}：字体瘦身失败，保留原文件（{e}）"
+                    out["font_rel"] = a.rel
+                    out["font_audit"] = font_guard.audit_entry(
+                        "global", "failed", dist_font_profiles.get(a.rel))
             return out
         return a.rel, job
 
@@ -2135,6 +2209,60 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                     "请检查 rtools_remap.rpy。本次图片改走安全的同名压缩。")
             del _pre_old
 
+    # 字体瘦身计划（成品模式）：图标/符号字体默认保护、--no-font-subset 全局跳过、
+    # renpyslim.toml exclude 逐字体排除；不跑任务的字体在这里一次判断完。
+    font_subset_on = _font_subset_enabled(options, preset)
+    dist_font_skip: set[str] = set()
+    dist_font_profiles: dict[str, dict] = {}
+    if getattr(options, "no_font_subset", False) and any(
+            a.kind == AssetKind.FONT and a.ext in (".ttf", ".otf")
+            for a in all_assets):
+        report.warnings.append(
+            "已按 --no-font-subset 跳过全部字体瘦身，字体文件保持原样。")
+    for a in all_assets:
+        if a.kind != AssetKind.FONT or a.ext not in (".ttf", ".otf"):
+            continue
+        rel_lower = a.rel.replace("\\", "/").lower()
+        top_dir = rel_lower.split("/", 1)[0]
+        if (top_dir in ("renpy", "lib")
+                or rel_lower.startswith("assets/x-renpy/")
+                or top_dir == "_rtools_extract"):
+            continue
+        game_rel = a.rel if a.in_rpa else a.rel.replace("game/", "", 1)
+        if (project_cfg.is_excluded(game_rel)
+                or project_cfg.is_excluded(a.rel)):
+            prof = font_guard.profile_path(a.path)
+            if prof:
+                dist_font_profiles[a.rel] = prof
+            report.font_slim_modes[a.rel] = "excluded"
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "excluded", "project_exclude", prof, prof)
+            dist_font_skip.add(a.rel)
+            continue
+        is_icon, icon_reason, prof = font_guard.classify_font(
+            a.path, rel=game_rel, ref_index=ref_index, scanned_chars=chars)
+        if prof:
+            dist_font_profiles[a.rel] = prof
+        if is_icon:
+            report.font_slim_modes[a.rel] = "preserved"
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "preserved", icon_reason, prof, prof)
+            if font_subset_on and a.size >= 256 * 1024:
+                report.warnings.append(
+                    font_guard.preserve_warning(a.rel, icon_reason, prof))
+            dist_font_skip.add(a.rel)
+        elif not font_subset_on:
+            reason = ("no_font_subset" if getattr(options, "no_font_subset", False)
+                      else "fonts_disabled")
+            report.font_slim_modes[a.rel] = "preserved"
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "preserved", reason, prof, prof)
+            dist_font_skip.add(a.rel)
+        elif a.size < 256 * 1024:
+            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
+                "skipped", "below_size_threshold", prof, prof)
+            dist_font_skip.add(a.rel)
+
     _DIST_KIND = {AssetKind.IMAGE: "image", AssetKind.AUDIO: "audio",
                   AssetKind.VIDEO: "video", AssetKind.FONT: "font"}
     dist_jobs = []
@@ -2158,6 +2286,8 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             continue
         if a.kind == AssetKind.FONT and not (options.do_fonts
                                              and preset.font_subset):
+            continue
+        if a.kind == AssetKind.FONT and a.rel in dist_font_skip:
             continue
         if a.kind == AssetKind.VIDEO and not options.do_videos:
             continue
@@ -2216,12 +2346,17 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 conv_skipped += 1
             if r["warn"]:
                 report.warnings.append(r["warn"])
+            if r.get("font_mode") and r.get("font_rel"):
+                report.font_slim_modes[r["font_rel"]] = r["font_mode"]
+            if r.get("font_audit") and r.get("font_rel"):
+                report.font_glyph_audit[r["font_rel"]] = r["font_audit"]
         return saved - before
 
     # 接上记账入口：正常返回与取消/异常两条路径都经 flush_view.absorb()。
     flush_view.with_aggregate(_aggregate)
     _run_jobs_or_flush(p, "optimize", dist_jobs, cancel, flush_view,
                        workers_override=getattr(options, "workers", None))
+    _append_font_audit_warnings(report)
 
 
     # 有源码、开了转换，却一张也没转成：说明脚本里没有可静态识别的图片引用
@@ -2501,6 +2636,8 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         "failed": failed,
         "skipped": skipped,
         "remapped": len(remap_map),
+        "font_slim_modes": report.font_slim_modes,
+        "font_glyph_audit": report.font_glyph_audit,
         "junk": junk,
         "report_dict": d,
     }

@@ -157,7 +157,13 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
 - 字体瘦身按“多语言大包”口径自动优化（无需参数）：文本按翻译语言分桶，
   行内标签字体精确到实际显示过的字；只被部分语言引用的字体收窄到它服务的语言；
   拿不准的一律回退全量字符集。缺字提醒按字体实际生效的字符集对账（压假警报）。
-  分析结果里的 `languages` / `font_usage` 字段可查看语言清单与字体使用处数。
+  扫描 `.rpy` 字符串时按 Python 语义还原 `\uXXXX` / `\UXXXXXXXX` 等转义，
+  图标码位会进入字符集。图标/符号字体（大量私用区/兼容表意符，或经 displayable
+  `font` 属性引用且几乎不覆盖正文）默认整字保留、不做子集化；可用 `--no-font-subset`
+  全局跳过，或在 `renpyslim.toml` 的 `exclude` 里逐字体排除。结果里的
+  `font_glyph_audit` 给出瘦身前后的总字形/图标/私用区码位，删到 PUA 码位或保留字形
+  骤减时会写入 `warnings`。分析结果里的 `languages` / `font_usage` 字段可查看语言清单
+  与字体使用处数。
 - 实验性开关（默认全关，开启前必须征得用户同意）：`--png-quant`（PNG 有损量化）、
   `--videos`（视频重编码）、`--av1`（视频 AV1，仅 8.0+ 引擎）、`--remap`（成品注入重映射）、
   `--decompile`（反编译 rpyc 解锁无源码成品的格式转换）、`--lint-fix`（工程模式：lint 报错时
@@ -451,8 +457,15 @@ Notes:
   text is bucketed by translation language; inline-tag fonts keep exactly the characters
   they display; fonts referenced by only some languages are narrowed to the languages
   they serve; anything uncertain falls back to the full charset. Missing-glyph warnings
-  are checked against each font's effective charset (fewer false alarms). See the
-  `languages` / `font_usage` fields of analyze results for the language list and
+  are checked against each font's effective charset (fewer false alarms). `.rpy` string
+  escapes such as `\uXXXX` / `\UXXXXXXXX` are decoded with Python semantics so icon code
+  points enter the charset. Icon/symbol fonts (many private-use/compatibility-ideograph
+  glyphs, or referenced mainly through a displayable `font` attribute while covering almost
+  none of the game text) are preserved in full and not subsetted by default; use
+  `--no-font-subset` globally or exclude them per font in `renpyslim.toml`. The result's
+  `font_glyph_audit` records before/after total, icon and private-use glyph counts, and
+  warnings are emitted when PUA code points are dropped or retained glyphs collapse.
+  See the `languages` / `font_usage` fields of analyze results for the language list and
   per-font reference counts.
 - Experimental flags (all off by default; get user consent first): `--png-quant`
   (lossy PNG quantization), `--videos` (video re-encode), `--av1` (AV1 video,

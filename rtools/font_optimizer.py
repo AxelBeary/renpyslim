@@ -6,6 +6,7 @@ from pathlib import Path
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
+from . import font_guard
 from .procutil import check_cancelled
 
 
@@ -52,12 +53,14 @@ def subset_font_object(font: TTFont, dst: str, chars: set[str]) -> dict:
 
     text = "".join(sorted(chars)) or " "
     expected = _expected_keep(font, chars)
-    keep_before = len(font.getBestCmap() or {})
+    before_profile = font_guard.profile_font(font)
+    keep_before = before_profile["total"]
     try:
         subsetter = subset.Subsetter(options=_subset_options())
         subsetter.populate(text=text)
         subsetter.subset(font)
-        keep_after = len(font.getBestCmap() or {})
+        after_profile = font_guard.profile_font(font)
+        keep_after = after_profile["total"]
         _sanity_check(expected, keep_after)
         font.save(tmp)
     except Exception:
@@ -68,7 +71,11 @@ def subset_font_object(font: TTFont, dst: str, chars: set[str]) -> dict:
     new_size = tmp.stat().st_size
     tmp.replace(dst_p)
     return {"new_size": new_size,
-            "glyphs_before": keep_before, "glyphs_after": keep_after}
+            "glyphs_before": keep_before, "glyphs_after": keep_after,
+            "icon_glyphs_before": before_profile["icon"],
+            "icon_glyphs_after": after_profile["icon"],
+            "pua_glyphs_before": before_profile["pua"],
+            "pua_glyphs_after": after_profile["pua"]}
 
 
 def subset_font(src: str, dst: str, chars: set[str]) -> dict:
@@ -92,12 +99,14 @@ def subset_font(src: str, dst: str, chars: set[str]) -> dict:
 
     font = TTFont(src, fontNumber=0, lazy=True)
     expected = _expected_keep(font, chars)
-    keep_before = len(font.getBestCmap() or {})
+    before_profile = font_guard.profile_font(font)
+    keep_before = before_profile["total"]
     try:
         subsetter = subset.Subsetter(options=_subset_options())
         subsetter.populate(text=text)
         subsetter.subset(font)
-        keep_after = len(font.getBestCmap() or {})
+        after_profile = font_guard.profile_font(font)
+        keep_after = after_profile["total"]
         _sanity_check(expected, keep_after)
         font.save(tmp)
     except Exception:
@@ -115,4 +124,8 @@ def subset_font(src: str, dst: str, chars: set[str]) -> dict:
     check_cancelled()            # 落盘前的协作式取消检查（issue #39）
     tmp.replace(dst_p)
     return {"old_size": old_size, "new_size": new_size,
-            "glyphs_before": keep_before, "glyphs_after": keep_after}
+            "glyphs_before": keep_before, "glyphs_after": keep_after,
+            "icon_glyphs_before": before_profile["icon"],
+            "icon_glyphs_after": after_profile["icon"],
+            "pua_glyphs_before": before_profile["pua"],
+            "pua_glyphs_after": after_profile["pua"]}

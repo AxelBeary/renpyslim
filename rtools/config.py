@@ -135,6 +135,7 @@ class OptimizeOptions:
     do_images: bool = True
     do_audio: bool = True
     do_fonts: bool = True
+    no_font_subset: bool = False   # 跳过全部字体瘦身（字体原样保留）
     do_videos: bool = False        # 视频默认关闭（二期功能，兼容性风险最高）
     convert_png_webp: bool = True  # 跟随档位；模式 B 下强制忽略
     charset: CharsetOptions = field(default_factory=CharsetOptions)

@@ -107,7 +107,7 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
             f"（{samples}）。Windows 可正常跑，打包给 Linux / Mac / Android 必崩，"
             "建议尽早修正。")
 
-    charlist = "".join(sorted(c for c in chars if c.isprintable()))
+    charlist = "".join(sorted(c for c in chars if charset.is_text_char(c)))
     return report, charlist
 
 

@@ -14,8 +14,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .models import SKIP_DIRS, TEXT_EXTS
+from .models import SCRIPT_EXTS, SKIP_DIRS, TEXT_EXTS
 from .config import CharsetOptions
+from .font_guard import is_icon_codepoint
 
 # 检测"玩家可输入任意文字"的写法，出现则字体瘦身有风险
 DYNAMIC_INPUT_RE = re.compile(r"\brenpy\.input\s*\(|(?<![\w.])input\s*\(")
@@ -127,6 +128,194 @@ def read_rpyc_text(path: Path) -> str:
     return text
 
 
+def is_text_char(c: str) -> bool:
+    """字符集要保留的字符：可打印字符 + 私用区/兼容表意符图标码位。
+
+    注意不能直接用 str.isprintable()：私用区（如 tabler 的 U+EAE4）
+    在 Python 里 isprintable() 为 False，旧代码会把图标码位整批丢掉。
+    """
+    return c.isprintable() or is_icon_codepoint(ord(c))
+
+
+# ---------------------------------------------------------------------------
+# .rpy 字符串转义还原
+# ---------------------------------------------------------------------------
+_ESCAPE_HINT_RE = re.compile(r"\\[uUxN]|\\[0-7]{1,3}")
+_SIMPLE_ESCAPES = {
+    "\\": "\\", "'": "'", '"': '"', "a": "\a", "b": "\b",
+    "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+}
+_STRING_PREFIX_CHARS = set("rRuUbBfF")
+
+
+def _hex_at(text: str, start: int, length: int):
+    """取定长十六进制数；不足或含非十六进制字符返回 None。"""
+    if start + length > len(text):
+        return None
+    part = text[start:start + length]
+    if any(c not in "0123456789abcdefABCDEF" for c in part):
+        return None
+    return int(part, 16)
+
+
+def _decode_string_escapes(body: str) -> str:
+    """按 Python 字符串字面量语义还原转义（保留真实 Unicode 字符）。"""
+    out: list[str] = []
+    i, n = 0, len(body)
+    while i < n:
+        ch = body[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            out.append("\\")
+            break
+        nxt = body[i + 1]
+        if nxt == "\n":
+            i += 2
+            continue
+        if nxt == "\r":
+            i += 2
+            if i < n and body[i] == "\n":
+                i += 1
+            continue
+        if nxt == "u":
+            cp = _hex_at(body, i + 2, 4)
+            if cp is not None:
+                # 代理对转成单个码位，避免把不可打印的代理项塞进字符集
+                if 0xD800 <= cp <= 0xDBFF and body.startswith("\\u", i + 6):
+                    lo = _hex_at(body, i + 8, 4)
+                    if lo is not None and 0xDC00 <= lo <= 0xDFFF:
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                        i += 6
+                out.append(chr(cp))
+                i += 6
+                continue
+        elif nxt == "U":
+            cp = _hex_at(body, i + 2, 8)
+            if cp is not None and cp <= 0x10FFFF:
+                out.append(chr(cp))
+                i += 10
+                continue
+        elif nxt == "x":
+            cp = _hex_at(body, i + 2, 2)
+            if cp is not None:
+                out.append(chr(cp))
+                i += 4
+                continue
+        elif nxt == "N" and i + 2 < n and body[i + 2] == "{":
+            close = body.find("}", i + 3)
+            if close != -1:
+                import unicodedata
+                try:
+                    out.append(unicodedata.lookup(body[i + 3:close]))
+                    i = close + 1
+                    continue
+                except KeyError:
+                    pass
+        elif nxt in "01234567":
+            j = i + 1
+            while j < n and j < i + 4 and body[j] in "01234567":
+                j += 1
+            cp = int(body[i + 1:j], 8)
+            if cp <= 0x10FFFF:
+                out.append(chr(cp))
+                i = j
+                continue
+        if nxt in _SIMPLE_ESCAPES:
+            out.append(_SIMPLE_ESCAPES[nxt])
+            i += 2
+            continue
+        # 未知转义：Python 语义是原样保留反斜杠与字符
+        out.append("\\")
+        out.append(nxt)
+        i += 2
+    return "".join(out)
+
+
+def _decode_script_source(text: str) -> str:
+    """把脚本里的字符串字面量换成运行时内容（解码转义），其余源码原样保留。
+
+    跳过注释与标识符中间的引号；原始串（r"..."）不还原转义；字节串
+    不参与文本字符集，原样保留。单引号/双引号/三引号都认。
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "#":
+            j = text.find("\n", i)
+            if j == -1:
+                out.append(text[i:])
+                break
+            out.append(text[i:j])
+            i = j
+            continue
+        q_idx = -1
+        prefix = ""
+        if ch in ("'", '"'):
+            q_idx = i
+        elif ch in _STRING_PREFIX_CHARS and (
+                i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            j = i
+            while j < n and j < i + 2 and text[j] in _STRING_PREFIX_CHARS:
+                j += 1
+            if j < n and text[j] in ("'", '"'):
+                prefix = text[i:j]
+                q_idx = j
+        if q_idx < 0:
+            out.append(ch)
+            i += 1
+            continue
+
+        qchar = text[q_idx]
+        triple = text[q_idx:q_idx + 3] == qchar * 3
+        closure = 3 if triple else 1
+        body_start = q_idx + closure
+        k = body_start
+        end = -1
+        while k < n:
+            c = text[k]
+            if c == "\\":
+                k += 2
+                continue
+            if triple:
+                if text.startswith(qchar * 3, k):
+                    end = k
+                    break
+            else:
+                if c == qchar:
+                    end = k
+                    break
+                if c == "\n":
+                    break
+            k += 1
+        if end < 0:
+            out.append(text[i:body_start])
+            i = body_start
+            continue
+        body = text[body_start:end]
+        if any(c in "rR" for c in prefix) or any(c in "bB" for c in prefix):
+            value = body
+        else:
+            value = _decode_string_escapes(body)
+        out.append(value)
+        i = end + closure
+    return "".join(out)
+
+
+def decode_script_escapes(text: str) -> str:
+    """还原脚本字符串转义，供字符集与字体标签归属使用。
+
+    快路径：全文没有 \\u/\\U/\\x/\\N/八进制转义时原样返回，不给大工程
+    增加无谓的逐字符扫描。
+    """
+    if "\\" not in text or not _ESCAPE_HINT_RE.search(text):
+        return text
+    return _decode_script_source(text)
+
+
 def _iter_text_files(root: Path):
     for p in root.rglob("*"):
         if not p.is_file():
@@ -216,7 +405,7 @@ def _parse_font_spans(text: str) -> tuple[dict, set]:
                     depth -= 1
                 i += 1
             continue
-        if stack and c.isprintable():
+        if stack and is_text_char(c):
             tag_map.setdefault(stack[-1], set()).add(c)
         i += 1
     return tag_map, tainted
@@ -241,7 +430,8 @@ def scan_charset_tables(root: str) -> tuple:
             # 编译产物含 pickle 操作码等不可打印字节，只收可打印字符，
             # 与成品模式口径保持一致，不给字体瘦身引入垃圾字形需求
             buckets.setdefault(lang, set()).update(
-                c for c in text if c.isprintable())
+                c for c in text if is_text_char(c))
+            decoded = text
         else:
             text = read_text_robust(p)
             if not text:
@@ -249,11 +439,18 @@ def scan_charset_tables(root: str) -> tuple:
             buckets.setdefault(lang, set()).update(text)
             if suffix in (".rpy", ".rpym", ".py") and DYNAMIC_INPUT_RE.search(text):
                 dynamic_input_files.append(p.relative_to(root_p).as_posix())
+            if suffix in SCRIPT_EXTS:
+                decoded = decode_script_escapes(text)
+                if decoded is not text:
+                    buckets.setdefault(lang, set()).update(
+                        c for c in decoded if is_text_char(c))
+            else:
+                decoded = text
         # 行内 {font=…} 标签：标签栈解析归属 + 插值污染标记同一遍完成；
         # 嵌套标签的字正确回退外层字体，转义双花括号按字面文本处理。
         # 编译脚本里的对白同样含标签文本，一并计入。
         lang_map = tag_buckets.setdefault(lang, {})
-        got_map, tainted_keys = _parse_font_spans(text)
+        got_map, tainted_keys = _parse_font_spans(decoded)
         tainted |= tainted_keys
         for key, got in got_map.items():
             lang_map.setdefault(key, set()).update(got)
@@ -329,9 +526,11 @@ def extract_charset_dist(root: str, options: CharsetOptions
             # GBK/GB18030 编码的文本文件里的汉字整片丢掉，改用带编码
             # 回退的稳健读取（utf-8 -> gb18030）
             text = read_text_robust(p)
+            if suffix in SCRIPT_EXTS and text:
+                text = decode_script_escapes(text)
         else:
             continue
-        chars.update(c for c in text if c.isprintable())
+        chars.update(c for c in text if is_text_char(c))
 
     # 引擎内置界面用字强制保留（菜单/按键帮助等的默认文案未经翻译时
     # 直接上屏，丢了引擎目录扫描就得在这里兜住）
@@ -362,7 +561,7 @@ def _engine_safety_chars(root_p: Path) -> set[str]:
             continue
         suffix = p.suffix.lower()
         if suffix in (".rpyc", ".rpymc"):
-            got.update(c for c in read_rpyc_text(p) if c.isprintable())
+            got.update(c for c in read_rpyc_text(p) if is_text_char(c))
         elif suffix in TEXT_EXTS:
             got.update(read_text_robust(p))
     return got
@@ -389,6 +588,8 @@ def extract_charset_sources(paths: list[str], options: CharsetOptions
             if not text:
                 warnings.append(f"读不了这个文件，已跳过：{p.name}")
                 continue
+            if p.suffix.lower() in SCRIPT_EXTS:
+                text = decode_script_escapes(text)
             chars.update(text)
         else:
             warnings.append(f"路径不存在，已跳过：{raw}")
@@ -462,7 +663,7 @@ def find_missing_glyphs(font_path: str, chars: set[str], limit: int = 50
     try:
         font = TTFont(font_path, fontNumber=0, lazy=True)
         cmap = font.getBestCmap() or {}
-        missing = sorted(c for c in chars if c.isprintable() and ord(c) not in cmap)
+        missing = sorted(c for c in chars if is_text_char(c) and ord(c) not in cmap)
         return missing[:limit]
     except Exception:
         return []

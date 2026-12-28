@@ -25,6 +25,7 @@ from typing import Optional
 from . import analyzer as analyzer_mod
 from . import ast_scanner
 from . import charset as charset_mod
+from . import font_guard
 from . import remap as remap_mod
 from . import sdk as sdk_mod
 from . import toolpath
@@ -329,9 +330,11 @@ def _extract_charset_from_apk(extract_root: Path,
             text = charset_mod.read_rpyc_text(p)
         elif suffix in (".rpy", ".txt"):
             text = charset_mod.read_text_robust(p)
+            if suffix == ".rpy" and text:
+                text = charset_mod.decode_script_escapes(text)
         else:
             continue
-        chars.update(c for c in text if c.isprintable())
+        chars.update(c for c in text if charset_mod.is_text_char(c))
     chars.update(opts.base_text())
     chars.discard("\x00")
     return chars
@@ -435,6 +438,7 @@ def slim_apk(apk_path: str, preset_name: str,
               do_videos: bool = False,
               png_quant: bool = False,
               use_av1: bool = False,
+              no_font_subset: bool = False,
               progress: Optional[Progress] = None) -> dict:
     """瘦身一个 APK。签名三种姿势：
     ① 传 keystore+ks_pass → 用原钥匙（可覆盖安装旧版）
@@ -454,6 +458,9 @@ def slim_apk(apk_path: str, preset_name: str,
         raise ApkError(f"APK 不存在：{apk_path}")
 
     warnings: list[str] = []
+    if no_font_subset:
+        warnings.append(
+            "已按 --no-font-subset 跳过 APK 内全部字体瘦身，字体文件保持原样。")
     # 非 ASCII 兜底：工作目录落在含乱码/生僻字符的用户名路径下时，
     # 后续 zipalign/apksigner 可能报 Bad pathname，改用 8.3 短路径（同目录）
     work = _short_path_fallback(
@@ -693,7 +700,19 @@ def slim_apk(apk_path: str, preset_name: str,
                         warnings.append(f"{name}：{res['reason']}")
                 elif k_asset == AssetKind.FONT and ext in (".ttf", ".otf") \
                         and size_before >= 256 * 1024:
-                    res = subset_font(str(f), str(f), chars)
+                    if no_font_subset:
+                        res = None
+                    else:
+                        is_icon, reason, prof = font_guard.classify_font(
+                            str(f), rel=game_rel or "", scanned_chars=chars)
+                        if is_icon:
+                            warnings.append(
+                                font_guard.preserve_warning(name, reason, prof))
+                            res = None
+                        else:
+                            res = subset_font(str(f), str(f), chars)
+                            warnings.extend(
+                                font_guard.subset_result_warnings(name, res))
             except Exception as e:
                 warnings.append(f"{name}：优化失败，保留原样（{e}）")
             if res:

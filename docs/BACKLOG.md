@@ -305,3 +305,16 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D43 | Ren'Py 专属 7-Zip（RPA 封包箱） | `rtools/rpa.py` + CLI `rpa inspect/extract/pack/dedup` + Web `/api/rpa/*` 与侧边栏「RPA 封包箱」：免解压浏览、按类型/搜索筛选、纯内存图片/脚本预览、SHA-256 重复块分析与一键无损去重重建、`safe_join` 防 zip-slip | ✅ |
 | D44 | 实景画质试压对比器 + 旗舰压缩/洞察 | `#previewmodal` 拖动分屏前后对比（字节/尺寸/PSNR dB）；PNG→WebP 智能无损抉择、JPEG 元数据剥离、`oxipng`/`pngquant` 自动发现加速；Opus 语音目录自动 `voip`+单声道；工程大小写不一致隐患扫描（`case_mismatches`）；分析洞察卡+搜索/类型过滤；执行 5 步流水线状态+计时；高管级离线 `report.html` | ✅ |
 
+## 十九、2026-12-28 图标/符号字体兼容（青芽季遇现场，已完成）
+
+现场：RenPySlim 0.21.0 对《青芽季遇》发布工程跑 `optimize --mode project --preset balanced --no-cache`
+时，`game/fonts/tabler-icons.ttf`（1,964,868 B / 5,469 字形）被剃成 3,052 B / 7 个全角标点，
+邮件信封等 Tabler 图标全部空白。根因是 `.rpy` 字符串里的 `"\uf93f"`、`"\ueae4"` 未按转义还原，
+扫描字符集里没有图标码位；图标字体又走了 global 档，且缺少图标/符号字体保护与告警。
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| D45 | `.rpy` 转义与 PUA 字符正确进入字符集 | 扫描 `.rpy/.rpym/.py` 字符串字面量时还原 `\uXXXX`/`\UXXXXXXXX`/`\xXX` 等转义（原始字符串与转义反斜杠按 Python 语义处理），标签归属用还原后的文本；新增 `is_text_char` 把私用区/兼容表意符纳入字符集（修掉 `isprintable()` 滤掉 U+EAE4 的隐藏 bug）；工程/成品/APK/独立字体工具共用同一实现 | ✅ |
+| D46 | 图标/符号字体默认保护 | 按 cmap 的私用区/兼容表意符/符号占比识别图标/符号字体，或「经 displayable 的 font 属性引用且几乎不覆盖游戏文本」判定；默认跳过字体瘦身、保留全部字形；支持 `renpyslim.toml` 的 `exclude` 排除与 `--no-font-subset` 全局关闭；工程/成品/APK 同口径 | ✅ |
+| D47 | 字体瘦身诊断 | 报告/结果新增 `font_glyph_audit`（瘦身前后的总字形、图标/私用区码位）；删除 PUA/图标码位或保留字形骤减时写入 warnings；图标/符号字体不再报「缺普通字母/标点」的误导性警告 | ✅ |
+| D48 | 回归测试 | 新增 `tests/test_icon_fonts.py` 10 条：displayable `font` 属性引用 + `"\uf93f"` 转义 + 无 `.rpyc` 输入，断言输出字体保留图标码位；覆盖 `exclude`、`--no-font-subset`、PUA 删除/字形骤减告警、displayable 判定、APK/成品/独立字体工具路径；全量 814 passed / 23 skipped | ✅ |

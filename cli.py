@@ -354,6 +354,7 @@ def _build_options(args) -> OptimizeOptions:
     opts.experimental_av1 = getattr(args, "av1", False)
     opts.experimental_decompile = getattr(args, "decompile", False)
     opts.do_videos = getattr(args, "videos", False)
+    opts.no_font_subset = getattr(args, "no_font_subset", False)
     opts.max_image_dim = int(getattr(args, "max_image_dim", 0) or 0)
     opts.audio_codec = getattr(args, "audio_codec", "vorbis") or "vorbis"
     opts.audio_channels = 1 if getattr(args, "mono_audio", False) else 0
@@ -598,6 +599,7 @@ def cmd_slimapk(args) -> int:
             do_videos=bool(getattr(args, "videos", False)),
             png_quant=bool(getattr(args, "png_quant", False)),
             use_av1=bool(getattr(args, "av1", False)),
+            no_font_subset=bool(getattr(args, "no_font_subset", False)),
             progress=Progress(_log))
     except apk.ApkError as e:
         return _fail(str(e))
@@ -743,6 +745,8 @@ def main(argv=None) -> int:
         p.add_argument("--no-cache", action="store_true",
                        help="禁用增量缓存")
         p.add_argument("--extra-chars", default="", help="字体瘦身手动追加字符")
+        p.add_argument("--no-font-subset", action="store_true",
+                       help="跳过全部字体瘦身（所有字体原样保留；图标/符号字体默认也会自动保护）")
         p.add_argument("--fullwidth", action="store_true", help="保底集加全角符号")
         p.add_argument("--kana", action="store_true", help="保底集加日文假名")
         p.add_argument("--password", default=None,
@@ -771,6 +775,8 @@ def main(argv=None) -> int:
                    help="自动生成新钥匙签名（不需要任何现有密码；新身份，玩家需卸载重装）")
     p.add_argument("--key-password", default=None, help="配 --gen-key：自定义新钥匙密码（默认自动随机）")
     p.add_argument("--extra-chars", default="", help="字体保底手动追加字符")
+    p.add_argument("--no-font-subset", action="store_true",
+                   help="跳过 APK 内全部字体瘦身（字体原样保留）")
     p.add_argument("--remap", action="store_true",
                    help="实验性：图转 WebP、音转 OGG + 注入运行时重映射脚本（收益最大，需 SDK）")
     p.add_argument("--max-image-dim", type=int, default=0, metavar="N",

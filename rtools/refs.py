@@ -167,6 +167,29 @@ class RefIndex:
                                 tagged += 1
         return tagged, total
 
+    def font_attr_ref_count(self, rel_name: str) -> int:
+        """统计通过 displayable 的 font 属性引用该字体的处数。
+
+        匹配屏幕语言 `text ... font "x.ttf"` 与 Python 构造参数
+        `Text(..., font="x.ttf")` / `font = "x.ttf"` 三种写法；
+        `gui.text_font = "x.ttf"` 这类变量名含 font 的定义不算（前有标识符
+        字符，被左守卫挡住），避免把全局正文字体误判成 displayable 图标用法。
+        与 find()/refs_in_font_tags 同口径：跳过注释行。
+        """
+        total = 0
+        for variant in self._variants(rel_name):
+            pat = re.compile(
+                r"(?<![\w.])font(?:\s*=\s*|\s+)[\"']?"
+                + re.escape(variant)
+                + r"[\"']?(?![\w.\-/@])")
+            for lines in self.files.values():
+                for line in lines:
+                    if line.lstrip().startswith("#"):
+                        continue
+                    if pat.search(line):
+                        total += 1
+        return total
+
     def rewrite(self, mapping: dict[str, str]) -> list[ChangeRecord]:
         """批量改写引用。mapping: 旧相对路径 -> 新相对路径。
 

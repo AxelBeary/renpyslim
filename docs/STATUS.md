@@ -10,6 +10,42 @@
 >
 > [2026-12-12 发版交接与复测步骤](HANDOFF-2026-12-12.md) · [D39](BACKLOG.md#d39) 待查。本机两个正式版程序使用默认临时目录时启动失败，改用独立临时目录后版本查询通过。
 
+## 2026-12-28 图标/符号字体兼容修复（《青芽季遇》tabler-icons 现场）
+
+现场：v0.21.0 对《青芽季遇》工程跑 `optimize --mode project --preset balanced --no-cache` 时，
+`game/fonts/tabler-icons.ttf` 从 1,964,868 B / 5,469 字形被剃成 3,052 B / 7 个全角标点，
+信件按钮等 Tabler 图标全部空白。根因有三层：`.rpy` 字符串里的 `"\uf93f"`、`"\ueae4"`
+未按转义还原；私用区码位在 Python `isprintable()` 下为 False，被字符集过滤整批丢掉；
+字符集扫描漏图标后，图标字体仍走 global 档子集化，且没有图标字体保护与删除告警。
+
+1. **字符集扫描**：`charset` 按 Python 字符串字面量语义还原 `.rpy/.rpym/.py` 的
+   `\uXXXX` / `\UXXXXXXXX` / `\xXX` / `\N{…}` / 八进制转义（原始串与转义反斜杠不误还原），
+   标签归属用还原后的文本；新增 `is_text_char` 把私用区/兼容表意符纳入字符集（工程/成品/
+   APK/独立字体工具/字符清单统一使用），修掉 `isprintable()` 把 U+EAE4 这类图标码位滤掉的隐藏 bug。
+2. **图标/符号字体保护**：新增 `rtools/font_guard.py`，按 cmap 的图标/私用区/兼容表意符/
+   符号占比识别图标/符号字体；或「经 displayable 的 `font` 属性引用且几乎不覆盖游戏文本」
+   判定（`RefIndex.font_attr_ref_count`）。工程/成品/APK 默认跳过子集化、保留全部字形；
+   显式跳过方式：`--no-font-subset`（全局）或 `renpyslim.toml` 的 `exclude`（逐字体）。
+3. **诊断**：报告与结果新增 `font_glyph_audit`（总字形/图标/私用区码位 before/after）；
+   瘦身删除 PUA 码位、图标字体图标码位被删或保留字形骤减（≥256 且保留不足 5%）都会写入
+   `warnings`（普通 CJK 字体的兼容表意符减少不误报）；图标/符号字体不再报「缺普通字母/标点」的
+   误导性缺字警告；独立字体工具/APK 同样核对并告警。
+4. **回归测试**：新增 `tests/test_icon_fonts.py` 10 条，覆盖 `font` 属性引用、`\uf93f` 转义、
+   无 `.rpyc` 输入、输出字体保留图标码位、`--no-font-subset`、`renpyslim.toml exclude`、
+   PUA 删除/字形骤减告警与 displayable 判定。
+
+**实测（只读复现材料，工作副本/输出均放 `E:\tmp`，未写 `G:\QingYaJiYu`）**：
+完整工程复跑 `optimize --mode project --preset balanced --no-cache` 成功（总分 228,972,882 B，
+节省 126,270,075 B，官方 lint 通过）。`tabler-icons.ttf` 输出 1,964,868 B，与原件逐字节一致，
+cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
+`reason=icon_glyphs`，审计图标码位 3,942 / PUA 3,472 前后一致；结果给出保护告警，
+`missing_glyphs` 不再包含该字体；`charlist.txt` 4,087 个字符且含图标码位。其余 8 个文本字体
+照常瘦身（如 ko 11,551→929、NotoSans 2,840→319、XiaolaiSC 44,846→4,015），其中 XiaolaiSC
+被删 1 个 PUA 字形时如实告警。
+
+门禁：`pytest tests -q` → **814 passed, 23 skipped, 1 warning, 0 failed**；
+`ruff --select F,E9` 通过；`python -m pip check` 通过。发布包未改、跨仓零改动。
+
 <a id="ksre-1920"></a>
 
 ### KSRE 1920 档实测（v0.20.0）

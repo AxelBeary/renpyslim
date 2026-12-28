@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from . import charset
+from . import charset, font_guard
 from .config import CharsetOptions
 from .font_optimizer import subset_font, subset_font_object
 from .models import Progress
@@ -44,7 +44,7 @@ def _face_ext(font) -> str:
 
 def write_charlist(chars: set[str], dest: str) -> str:
     """导出字符清单：排序后每行 40 个字符，便于阅读。"""
-    ordered = sorted(c for c in chars if c.isprintable())
+    ordered = sorted(c for c in chars if charset.is_text_char(c))
     lines = ["".join(ordered[i:i + 40]) for i in range(0, len(ordered), 40)]
     dest_p = Path(dest)
     dest_p.parent.mkdir(parents=True, exist_ok=True)
@@ -94,6 +94,7 @@ def run_font_slim(font_path: str, text_sources: list[str],
                 "glyphs_before": res["glyphs_before"],
                 "glyphs_after": res["glyphs_after"],
             })
+            warnings.extend(font_guard.subset_result_warnings(fp.name, res))
         except ValueError as e:
             # 空壳防御拦截或已无瘦身空间：输出原样副本，把原因说清楚
             shutil.copyfile(fp, out)
@@ -134,6 +135,8 @@ def run_font_slim(font_path: str, text_sources: list[str],
                         "glyphs_before": res["glyphs_before"],
                         "glyphs_after": res["glyphs_after"],
                     })
+                    warnings.extend(font_guard.subset_result_warnings(
+                        f"{fp.name}（字重 {i}）", res))
                 except Exception as e:
                     warnings.append(f"字重 {i} 瘦身失败，已跳过：{e}")
         finally:

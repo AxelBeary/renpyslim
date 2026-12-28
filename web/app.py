@@ -492,6 +492,7 @@ def _options_from_dict(d: dict) -> OptimizeOptions:
     opts.do_images = d.get("do_images", True)
     opts.do_audio = d.get("do_audio", True)
     opts.do_fonts = d.get("do_fonts", True)
+    opts.no_font_subset = bool(d.get("no_font_subset", False))
     opts.convert_png_webp = d.get("convert_png_webp", True)
     opts.in_place = d.get("in_place", False)
     opts.delete_unreferenced = d.get("delete_unreferenced", False)
