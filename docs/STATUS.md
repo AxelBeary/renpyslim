@@ -1,16 +1,16 @@
 # RenPySlim 交接状态（2026-12-28）
 
-## 当前版本：v0.22.0
+## 当前版本：v0.23.0
 
-[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.22.0) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.22.0)
+[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.23.0) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.23.0)
 
-本版包含：Web 界面 v2（信息架构重构与暖意手作设计系统；工作流状态隔离、预览与预设对齐处理阶段；前端数据按文本渲染、错误详情收紧）；lint 输出驱动的自动修复闭环（实验性 `--lint-fix`，最多 3 轮回滚复跑）；以及图标/符号字体兼容修复（`.rpy` 字符串转义还原进字符集、私用区/图标码位不再被过滤、图标/符号字体默认整字保留，新增 `--no-font-subset` 与 `renpyslim.toml` 的 `exclude` 跳过方式，结果新增 `font_glyph_audit` 与 PUA/图标删除告警）。
+本版在 v0.22.0 基础上新增：Windows 设置页 **Ren'Py SDK / FFmpeg 一键下载安装**（只装受管目录，不改 PATH/注册表；Ren'Py 官方 checksums 用内置 OpenPGP 公钥验签，FFmpeg 取 Gyan.dev 完整构建并与 GitHub 资产摘要、Microsoft WinGet 仓库安装清单互核，不再逐版本固定哈希；八语免责声明与错误码、任务队列、取消、Defender 扫描、Mark-of-the-Web、回滚）；并完成安全告警整改（Pillow ImageMath 过渡防护、卸载接口不泄露异常原文、测试 URL 主机解析）。
 
 > 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
 >
 > [2026-12-12 发版交接与复测步骤](HANDOFF-2026-12-12.md) · [D39](BACKLOG.md#d39) 待查。本机两个正式版程序使用默认临时目录时启动失败，改用独立临时目录后版本查询通过。
 
-## 2026-12-28 安全告警排查（未发布）
+## 2026-12-28 安全告警排查（v0.23.0）
 
 推送 `e29f4f5` 后默认分支出现 3 条未关闭告警，逐条排查与处置见[安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)。
 
@@ -20,7 +20,7 @@
 - **验证**：全量 `pytest tests -q` → **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条；新增 13 条安全回归测试）；定向安全测试 67 条通过；`ruff --select F,E9`、`node --check`、`node tests/ui_workflows.cjs`、`python -m pip check` 通过。独立 `pip-audit -r requirements-lock.txt` 只报 Pillow 这一条、无其他已知漏洞；它没有可用修复版本。
 - **仍待**：Pillow 13.1.0 发布后升级依赖并删除过渡防护；CodeQL #44/#45 已在本地修复，推送后由 GitHub 重扫确认关闭。
 
-## 2026-12-28 环境状态一键下载依赖（未发布，下个版本主项）
+## 2026-12-28 环境状态一键下载依赖（v0.23.0）
 
 设置 → 环境状态新增对 **Ren'Py SDK** 与 **FFmpeg** 的一键下载安装（仅 Windows）。7-Zip、Java 提供下载页（7-Zip 另有 winget 命令）；oxipng、pngquant 只在环境统计里显示是否就绪，没有安装入口。这些局限与“SDK 只下最新稳定版、老工程需旧版请手动指定”“不改 PATH / 不需管理员权限 / 可删除本工具下载的那份”都在环境状态卡片里直接写明。每次点击下载前会弹出**免责声明**，必须勾选“我已阅读并理解”后才能继续。
 
@@ -90,6 +90,18 @@ cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
 门禁：`pytest tests -q` → **814 passed, 23 skipped, 1 warning, 0 failed**；
 `ruff --select F,E9` 通过；`python -m pip check` 通过。发布包未改、跨仓零改动。
 
+## 发版检查（v0.23.0，2026-12-28）
+
+**结论：可以发版（等待标签触发流水线）。** 版本号已把 `rtools/__init__.py` 与 `pyproject.toml` 对齐到 0.23.0。本版为 minor：新增环境状态一键下载安装（含 Ren'Py OpenPGP、FFmpeg WinGet/Gyan 信任链）与安全告警整改；v0.22.0 的 Web 界面 v2、`--lint-fix` 与图标字体修复仍在。
+
+发版前本地核验（2026-12-28）：
+
+- 全量回归：`pytest tests -q` → **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条）；依赖/安全定向 76 条通过；`ruff --select F,E9`、`node --check`、`node tests/ui_workflows.cjs`、`python -m pip check` 通过。
+- 版本元数据：`rtools/__init__.py`、`pyproject.toml` 均为 0.23.0，版本资源测试通过。
+- 依赖安全：`uvx pip-audit -r requirements-lock.txt` 只报 Pillow 13.0.0 / CVE-2026-137940；修复版 13.1.0 尚未发布。`rtools/pillow_guard.py` 在 Pillow<13.1.0 时屏蔽未使用的 ImageMath，源码无 ImageMath 调用；#48 保持打开直到升级。
+- 浏览器/UIA：无头 Chromium 25/25、Windows UIA 3/3，证据在 [浏览器与 UIA 证据](evidence/2026-12-28-depinstall-ui/README.md)（本轮代码未改动这些路径）。
+- 待完成/发布后核对：推送 `v0.23.0` 标签、Release（Windows）与 Release（macOS）流水线结果、线上 Release 三个资产（两个 exe + `SHA256SUMS.txt`）与哈希、下载的 CLI `--version`、GitHub `releases/latest`，以及推送后 CodeQL #44/#45 的重扫状态。
+
 ## 发版记录（v0.22.0，2026-12-28）
 
 图标字体修复与文档提交（`be4e806` / `8ff26b2`）已快进合入 `main`；`main` 自 v0.21.0 之后还合入了 Web 界面 v2（PR #48）与 lint 自动修复 `--lint-fix`（PR #47），因此本版定为 **v0.22.0**（发版提交 `5cb69f8`，标签 `v0.22.0` 已推送）。版本号已同步 `rtools/__init__.py` 与 `pyproject.toml`。
@@ -134,7 +146,7 @@ KSRE Windows 成品从 1,540,900,622 字节降到 618,829,318 字节（1469.5 �
 > 版本号唯一来源是 `rtools/__init__.py` 的 `__version__`，`updater` 直接读它
 > 与 GitHub 的 `releases/latest` 比对，没有第二处硬编码。
 > `pyproject.toml` 的 `version` 由测试钉住必须与它一致（v0.19.0 起）。
-> 发版：`git tag v0.22.0 && git push origin v0.22.0`，release.yml 自动构建
+> 发版：`git tag v0.23.0 && git push origin v0.22.0`，release.yml 自动构建
 > 两个 exe 并发布（发布前会跑全量 pytest，红了不发版）。
 
 
