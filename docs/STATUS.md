@@ -18,7 +18,7 @@
 - **CodeQL #44（`py/stack-trace-exposure`，`web/app.py`）**：`POST /api/env/uninstall` 原来会把 `DepInstallError` 原文作为响应 `error` 返回。现在异常只写服务端日志，响应为受控中文文案 + `error_code=dep_uninstall_failed`（其他语言继续按模板本地化），并加回归测试防止回传路径/Traceback。
 - **CodeQL #45（`py/incomplete-url-substring-sanitization`，`tests/test_depinstall.py`）**：测试桩改用 `urlsplit().hostname == "www.renpy.org"`，不再用 URL 子串判断域名。
 - **验证**：全量 `pytest tests -q` → **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条；新增 13 条安全回归测试）；定向安全测试 67 条通过；`ruff --select F,E9`、`node --check`、`node tests/ui_workflows.cjs`、`python -m pip check` 通过。独立 `pip-audit -r requirements-lock.txt` 只报 Pillow 这一条、无其他已知漏洞；它没有可用修复版本。
-- **仍待**：Pillow 13.1.0 发布后升级依赖并删除过渡防护；CodeQL #44/#45 已在本地修复，推送后由 GitHub 重扫确认关闭。
+- **当前状态**：CodeQL #44/#45 已在推送 `5d08d35` 后的重扫关闭（2026-12-28 核对 open 代码扫描告警为 0）；**仍待** Pillow 13.1.0 发布后升级依赖并删除过渡防护，Dependabot #48 继续保持 open。
 
 ## 2026-12-28 环境状态一键下载依赖（v0.23.0）
 
@@ -92,7 +92,7 @@ cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
 
 ## 发版检查（v0.23.0，2026-12-28）
 
-**结论：可以发版（等待标签触发流水线）。** 版本号已把 `rtools/__init__.py` 与 `pyproject.toml` 对齐到 0.23.0。本版为 minor：新增环境状态一键下载安装（含 Ren'Py OpenPGP、FFmpeg WinGet/Gyan 信任链）与安全告警整改；v0.22.0 的 Web 界面 v2、`--lint-fix` 与图标字体修复仍在。
+**结论：已发版。** 版本号已把 `rtools/__init__.py` 与 `pyproject.toml` 对齐到 0.23.0；标签 `v0.23.0` 指向 `934f4f9` 并已推送触发 Release。本版为 minor：新增环境状态一键下载安装（含 Ren'Py OpenPGP、FFmpeg WinGet/Gyan 信任链）与安全告警整改；v0.22.0 的 Web 界面 v2、`--lint-fix` 与图标字体修复仍在。
 
 发版前本地核验（2026-12-28）：
 
@@ -100,7 +100,9 @@ cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
 - 版本元数据：`rtools/__init__.py`、`pyproject.toml` 均为 0.23.0，版本资源测试通过。
 - 依赖安全：`uvx pip-audit -r requirements-lock.txt` 只报 Pillow 13.0.0 / CVE-2026-137940；修复版 13.1.0 尚未发布。`rtools/pillow_guard.py` 在 Pillow<13.1.0 时屏蔽未使用的 ImageMath，源码无 ImageMath 调用；#48 保持打开直到升级。
 - 浏览器/UIA：无头 Chromium 25/25、Windows UIA 3/3，证据在 [浏览器与 UIA 证据](evidence/2026-12-28-depinstall-ui/README.md)（本轮代码未改动这些路径）。
-- 待完成/发布后核对：推送 `v0.23.0` 标签、Release（Windows）与 Release（macOS）流水线结果、线上 Release 三个资产（两个 exe + `SHA256SUMS.txt`）与哈希、下载的 CLI `--version`、GitHub `releases/latest`，以及推送后 CodeQL #44/#45 的重扫状态。
+- 发布结果（2026-12-28）：Release（Windows）成功（run `52278468932`）；main 的 CI、CI (Linux)、CodeQL 成功（`934f4f9`）；Release (macOS) 记录时仍在排队（run `52278468845`）。发布后 `releases/latest` 返回 `v0.23.0`。
+- 线上 Release 已核对（非草稿、非预发布，2026-12-28T10:47:18Z）：三个资产已下载并逐个重算 SHA-256，与 `SHA256SUMS.txt` 一致：`RenPySlim.exe` 32,722,584 B（sha256 `ce45cbf7e6bc9b8b538e89ddf89081746874a5683f89ff16fb656d24b488a8d6`）、`RenPySlim-cli.exe` 23,235,209 B（`0e2299d73f54d8c7037050822007a0e04921077e19d91a1a100ef7fe1657e3ba`）、`SHA256SUMS.txt` 166 B（`8a80e300e50e938aa9485dcc15e0c3143be066e3f86a4ff2d6ba2e536add9b17`）。两个 exe 的 PE ProductVersion 均为 0.23.0；下载的 CLI 在独立 TEMP/TMP 下输出 `renpyslim 0.23.0`（默认 TEMP 触发已知 D39）。
+- CodeQL #44/#45 推送后重扫关闭；Dependabot #48 仍在中危打开，等 Pillow 13.1.0。
 
 ## 发版记录（v0.22.0，2026-12-28）
 
@@ -146,7 +148,7 @@ KSRE Windows 成品从 1,540,900,622 字节降到 618,829,318 字节（1469.5 �
 > 版本号唯一来源是 `rtools/__init__.py` 的 `__version__`，`updater` 直接读它
 > 与 GitHub 的 `releases/latest` 比对，没有第二处硬编码。
 > `pyproject.toml` 的 `version` 由测试钉住必须与它一致（v0.19.0 起）。
-> 发版：`git tag v0.23.0 && git push origin v0.22.0`，release.yml 自动构建
+> 发版：`git tag v0.23.0 && git push origin v0.23.0`，release.yml 自动构建
 > 两个 exe 并发布（发布前会跑全量 pytest，红了不发版）。
 
 

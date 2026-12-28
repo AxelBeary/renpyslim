@@ -346,13 +346,13 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D62 | 移除逐版本 pin 并同步错误码/文案 | 删除 `_PINNED_SHA256`、`_verify_pinned_hash`、`dep_pin_mismatch`、`dep_unpinned` 与 master 静态回退；依赖进度日志 code 由 8 变 7，依赖错误码由 20 变 22。八语 `dep_disc_body` 改写为 Gyan.dev / OpenPGP / WinGet 口径，`env_install_limits` 下载体积估为 150–300 MB；旧 BtbN/checksums.sha256 文案已清除。 | ✅ |
 | D63 | 离线测试与真实联网复验 | 新增 `tests/test_openpgp.py` 6 条、`tests/test_winget_manifest.py` 8 条，更新/扩充 `tests/test_depinstall.py`（54 条）与免责声明/错误码测试；依赖相关定向共 82 条通过。真实联网（临时 HOME）：FFmpeg 9.1 完整构建 264,268,459 B，12.65s 安装并通过 WinGet/GitHub 双源核对、MotW、卸载；SDK 8.6.2 164,555,105 B，12.99s 安装并通过 PGP、MotW、卸载。Defender 在本机受限环境不可用，按设计跳过。 | ✅ |
 | D64 | 浏览器与系统无障碍复验 | 无头 Chromium 真实页面 25/25 通过（新免责声明文案、令牌、焦点/禁用、ariaSnapshot、完整 `Accessibility.getFullAXTree`、小屏滚动、进度、受管态、英文错误码、无 JS 错误）；另以离屏有头 Chromium + PowerShell UIAutomationClient 读取 Windows 系统无障碍树，3/3 通过（环境卡片按钮、弹窗 Window/dialog、CheckBox、Button 及初始禁用）。Windows Narrator 语音未启动；UIA 是读屏器消费的同一系统接口。 | ✅ |
-| D65 | 文档与门禁 | README/STATUS/ARCHITECTURE/SECURITY/审查台账/证据 README 已写入新信任模型与边界；全量 **889 passed, 23 skipped, 1 warning, 0 failed**（收集 912 条），ruff F/E9、node --check、node tests/ui_workflows.cjs、pip check 全部通过。 | ✅（待发版） |
+| D65 | 文档与门禁 | README/STATUS/ARCHITECTURE/SECURITY/审查台账/证据 README 已写入新信任模型与边界；全量 **889 passed, 23 skipped, 1 warning, 0 failed**（收集 912 条），ruff F/E9、node --check、node tests/ui_workflows.cjs、pip check 全部通过。 | ✅（v0.23.0） |
 
 ## 二十二、2026-12-28 安全告警排查（同版本，未发布）
 
 | # | 事项 | 结果 | 状态 |
 |---|---|---|---|
 | D66 | Dependabot #48（Pillow ImageMath） | `GHSA-rr9w-vmjp-9cg9` / `CVE-2026-137940`，影响 `pillow<=13.0.0`，修复版 13.1.0 尚未发布；上游修复 PR python-pillow/Pillow#10641 已合并。核实仓库、Pillow 内部与已安装依赖均不使用 ImageMath，当前无代码路径可达。新增 `rtools/pillow_guard.py`：Pillow <13.1.0 时在 `image_optimizer` / `rpa` / `scanner` 使用 PIL 的入口屏蔽 ImageMath 公开 API，≥13.1.0 自动失效；`requirements.txt` 与 `tests/test_deps_lock.py` 登记升级清理清单。 | ⚠️ 临时缓解；Dependabot #48 待 13.1.0 |
-| D67 | CodeQL #44（异常文本回传） | `POST /api/env/uninstall` 不再把 `str(DepInstallError)` 回传；异常只写服务端日志，响应固定中文文案 + `error_code=dep_uninstall_failed`（其他语言沿用模板）。新增回归测试 `test_api_uninstall_error_hides_exception_detail`。 | ✅（本地；待推送后重扫） |
-| D68 | CodeQL #45（URL 子串判断） | `tests/test_depinstall.py` 的下载回退桩改用 `urllib.parse.urlsplit(req.full_url).hostname == "www.renpy.org"`；运行时代码无同类写法。 | ✅（本地；待推送后重扫） |
-| D69 | 复核、证据与文档 | 全量 **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条，新增 13 条安全回归）；`uvx pip-audit -r requirements-lock.txt` 只有 Pillow 这一条且无修复版本；ruff、node --check、ui_workflows、pip check 通过。新增 [安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)，同步 SECURITY / STATUS / ARCHITECTURE / requirements 备注。 | ✅（待发版） |
+| D67 | CodeQL #44（异常文本回传） | `POST /api/env/uninstall` 不再把 `str(DepInstallError)` 回传；异常只写服务端日志，响应固定中文文案 + `error_code=dep_uninstall_failed`（其他语言沿用模板）。新增回归测试 `test_api_uninstall_error_hides_exception_detail`。 | ✅（已推送，CodeQL 重扫关闭） |
+| D68 | CodeQL #45（URL 子串判断） | `tests/test_depinstall.py` 的下载回退桩改用 `urllib.parse.urlsplit(req.full_url).hostname == "www.renpy.org"`；运行时代码无同类写法。 | ✅（已推送，CodeQL 重扫关闭） |
+| D69 | 复核、证据与文档 | 全量 **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条，新增 13 条安全回归）；`uvx pip-audit -r requirements-lock.txt` 只有 Pillow 这一条且无修复版本；ruff、node --check、ui_workflows、pip check 通过。新增 [安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)，同步 SECURITY / STATUS / ARCHITECTURE / requirements 备注。 | ✅（v0.23.0） |
