@@ -15,6 +15,7 @@ function element() {
     append(...items) { this.children.push(...items); },
     replaceChildren(...items) { this.children = items; },
     setAttribute(key, value) { this.attrs[key] = value; },
+    getAttribute(key) { return Object.prototype.hasOwnProperty.call(this.attrs, key) ? this.attrs[key] : null; },
     removeAttribute() {}, focus() {}, scrollIntoView() {},
     querySelectorAll: () => [],
     querySelector: () => null,
@@ -38,7 +39,10 @@ const nodes = new Map(Array.from(read("index.html").matchAll(/\bid="([^"]+)"/g),
   m => [m[1], element()]));
 const el = id => nodes.get(id);
 const ctx = vm.createContext({
-  document: { createElement: element, getElementById: el, querySelectorAll: () => [], body: element() },
+  document: {
+    createElement: element, getElementById: el, querySelectorAll: () => [],
+    body: element(), documentElement: element(),
+  },
   navigator: { language: "zh" }, matchMedia: () => ({ matches: true, addEventListener() {} }),
   setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
 });
@@ -240,7 +244,18 @@ async function checkWorkflows() {
   assert.match(diskErr, /1 MB/);
   assert.match(diskErr, /2 MB/);
   assert.equal(ctx.trError({ message: "无代码原文" }), "无代码原文");
+
+  // 进度卡状态文案：切换到任意非中英文语言再切回时仍能正确重译。
+  ctx.setRunStatus("st_done");
+  run('LANG = "fr"');
+  ctx.applyLang();
+  assert.equal(el("runstatus").textContent, run('I18N.fr.st_done'));
+  run('LANG = "de"');
+  ctx.applyLang();
+  assert.equal(el("runstatus").textContent, run('I18N.de.st_done'));
   run('LANG = "zh"');
+  ctx.applyLang();
+  assert.equal(el("runstatus").textContent, run('I18N.zh.st_done'));
 }
 
 checkWorkflows().catch(error => { console.error(error); process.exitCode = 1; });

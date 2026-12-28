@@ -56,6 +56,7 @@ let CMP_FMT = "webp";          // webp / quant / original
 
 let RUN_TIMER = null;
 let RUN_START_MS = 0;
+let RUN_STATUS_KEY = null;     // 当前进度卡状态文案的 i18n 键（切语言时全语种重渲染）
 
 /* ===================== 会话令牌（仅写操作携带） ===================== */
 const TOKEN_KEY = "rps-token";
@@ -193,8 +194,7 @@ function applyLang() {
   renderEnv();
   renderRecent();
   const rs = document.getElementById("runstatus");
-  const rsTxt = rs ? rs.textContent : "";
-  if (rs && ["完成", "Done"].includes(rsTxt)) rs.textContent = t("st_done");
+  if (rs && RUN_STATUS_KEY) rs.textContent = t(RUN_STATUS_KEY);
   if (REPORT) renderReport(REPORT.report, REPORT.mode);
   if (APK_REPORT) renderApkReport();
   if (RPA_ARCHIVE) renderRpaView();
@@ -1814,6 +1814,12 @@ function toggleRunLog(forceOpen) {
   btn.textContent = t(shouldShow ? "toggle_log_hide" : "toggle_log_show");
 }
 
+function setRunStatus(key, rawText) {
+  RUN_STATUS_KEY = key || null;
+  const el = document.getElementById("runstatus");
+  if (el) el.textContent = key ? t(key) : String(rawText || "");
+}
+
 function beginRun(view, stage) {
   RUN_VIEW = view;
   JOB_RUNNING = true;
@@ -1831,7 +1837,7 @@ function beginRun(view, stage) {
   document.getElementById("log").textContent = "";
   toggleRunLog(!document.body.classList.contains("ui-simple"));
   document.getElementById("resultarea").innerHTML = "";
-  document.getElementById("runstatus").textContent = t("st_preparing");
+  setRunStatus("st_preparing");
   document.getElementById("backplanbtn").classList.add("hidden");
   resetProgress();
   startRunTimer();
@@ -1858,7 +1864,7 @@ function followRun(gen, d) {
   if (gen !== JOB_GEN) return;
   if (!d?.ok || !d.job) {
     finishRun();
-    document.getElementById("runstatus").textContent = t("st_failed");
+    setRunStatus("st_failed");
     document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(apiErr(d))}</div>`;
     return;
   }
@@ -2000,7 +2006,8 @@ async function pollJob(gen) {
   if (!d.ok) {
     finishRun();
     loadHistory();
-    document.getElementById("runstatus").textContent = d._conn_lost ? d.error : t("st_failed");
+    if (d._conn_lost) setRunStatus(null, d.error);
+    else setRunStatus("st_failed");
     document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(d.error || "")}</div>`;
     return;
   }
@@ -2016,13 +2023,13 @@ async function pollJob(gen) {
   if (nearBottom) log.scrollTop = log.scrollHeight;
   if (d.status === "running") {
     if (RUN_VIEW === "apk") document.getElementById("cancelbtn").style.display = "none";
-    document.getElementById("runstatus").textContent = d.cancel_requested ? t("st_stopping") : t("st_running");
+    setRunStatus(d.cancel_requested ? "st_stopping" : "st_running");
     setTimeout(() => pollJob(gen), 800);
     return;
   }
   if (d.status === "queued") {
     JOB_RUNNING = true;
-    document.getElementById("runstatus").textContent = t("st_queued");
+    setRunStatus("st_queued");
     document.getElementById("cancelbtn").style.display = "";
     document.getElementById("cancelbtn").disabled = false;
     setTimeout(() => pollJob(gen), 800);
@@ -2032,19 +2039,19 @@ async function pollJob(gen) {
   loadHistory();
   const bar = document.getElementById("progressbar");
   if (d.status === "canceled") {
-    document.getElementById("runstatus").textContent = t("st_cancelled");
+    setRunStatus("st_cancelled");
     document.getElementById("resultarea").innerHTML = `<div class="box warn">${esc(d.error || "")}</div>`;
     return;
   }
   if (d.status === "error") {
-    document.getElementById("runstatus").textContent = t("st_failed");
+    setRunStatus("st_failed");
     toggleRunLog(true);
     document.getElementById("resultarea").innerHTML = `<div class="box err">${esc(d.error)}<br>${t("err_next")}</div>`;
     return;
   }
   bar.classList.add("done");
   updateRunStepper("done");
-  document.getElementById("runstatus").textContent = t("st_done");
+  setRunStatus("st_done");
   setProgress(100);
   LAST_RESULT = d.result;
   renderResult(d.result);
@@ -2105,7 +2112,7 @@ async function tryResumeJob() {
   const gen = beginRun(apk ? "apk" : "project", apk ? "apk" : "copy");
   saveJob(job.id);
   JOB = job.id;
-  document.getElementById("runstatus").textContent = job.status === "queued" ? t("st_queued") : t("st_resumed");
+  setRunStatus(job.status === "queued" ? "st_queued" : "st_resumed");
   document.getElementById("cancelbtn").style.display = (job.kind === "slimapk" && job.status === "running") ? "none" : "";
   document.getElementById("cancelbtn").disabled = false;
   pollJob(gen);

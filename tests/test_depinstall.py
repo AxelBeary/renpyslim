@@ -1279,3 +1279,92 @@ def test_queued_install_cancel_is_localizable(monkeypatch):
     job = client.get(f"/api/job/{job_id}", headers=_headers()).json()
     assert job["status"] == "canceled"
     assert job["error_code"] == "dep_cancelled"
+
+
+def test_api_uninstall_preserves_dep_not_managed_code(monkeypatch):
+    webapp, client = _client()
+    monkeypatch.delenv("RENPYSLIM_TOKEN", raising=False)
+    _reset_queue(webapp)
+    # 未安装受管 FFmpeg 时卸载应返回 dep_not_managed，而不是误报“被其他程序占用”
+    r = client.post("/api/env/uninstall", json={"id": "ffmpeg"},
+                    headers=_headers())
+    assert r.status_code == 400
+    body = r.json()
+    assert body["ok"] is False
+    assert body["error_code"] == "dep_not_managed"
+    assert body["error_params"] == {"name": "FFmpeg"}
+    assert "没有找到" in body["error"]
+
+
+def test_sdk_reinstall_preserves_manual_files_in_sdk_root(monkeypatch):
+    _windows(monkeypatch)
+    sdk_root = toolpath.managed_sdk_root()
+    sdk_root.mkdir(parents=True, exist_ok=True)
+    # 模拟旧版受管 SDK + 用户手工放在 tools/sdk/ 里的文件与自定义目录
+    old_sdk = sdk_root / "renpy-8.6.1-sdk"
+    old_sdk.mkdir()
+    (old_sdk / "renpy.exe").write_bytes(b"old")
+    (sdk_root / depinstall._SDK_MANIFEST).write_text(
+        json.dumps({"folder": "renpy-8.6.1-sdk", "version": "8.6.1"}),
+        encoding="utf-8")
+    manual_file = sdk_root / "notes.txt"
+    manual_file.write_text("keep-me", encoding="utf-8")
+    manual_dir = sdk_root / "custom-old-sdk"
+    manual_dir.mkdir()
+    (manual_dir / "keep.txt").write_text("manual", encoding="utf-8")
+
+    blob = _zip_bytes({
+        "renpy-8.6.2-sdk/renpy.exe": b"new-launcher",
+        "renpy-8.6.2-sdk/renpy/__init__.py": b"",
+    })
+    src = {
+        "tool": "sdk", "name": "Ren'Py SDK 8.6.2", "version": "8.6.2",
+        "filename": "renpy-8.6.2-sdk.zip",
+        "url": "https://www.renpy.org/dl/8.6.2/renpy-8.6.2-sdk.zip",
+        "urls": ["https://www.renpy.org/dl/8.6.2/renpy-8.6.2-sdk.zip"],
+        "sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob),
+    }
+    monkeypatch.setattr(depinstall, "resolve_sdk_source", lambda cancel=None: src)
+    monkeypatch.setattr(depinstall, "_urlopen", _fake_urlopen(blob))
+    monkeypatch.setattr(depinstall, "_find_defender_cli", lambda: None)
+    monkeypatch.setattr(depinstall, "_verify_sdk", lambda payload, v=None: None)
+
+    res = depinstall.install_tool("sdk")
+    assert Path(res["path"]).name == "renpy-8.6.2-sdk"
+    assert (sdk_root / "renpy-8.6.2-sdk" / "renpy.exe").read_bytes() == b"new-launcher"
+    assert not old_sdk.exists()
+    # 用户手工放置的文件和目录必须原样保留
+    assert manual_file.read_text(encoding="utf-8") == "keep-me"
+    assert (manual_dir / "keep.txt").read_text(encoding="utf-8") == "manual"
+
+
+def test_motw_records_actual_fallback_download_url(monkeypatch):
+    _windows(monkeypatch)
+    blob = _zip_bytes({
+        "renpy-8.6.2-sdk/renpy.exe": b"new-launcher",
+        "renpy-8.6.2-sdk/renpy/__init__.py": b"",
+    })
+    primary = "https://www.renpy.org/dl/8.6.2/renpy-8.6.2-sdk.zip"
+    fallback = "https://github.com/renpy/renpy/releases/download/8.6.2/renpy-8.6.2-sdk.zip"
+    src = {
+        "tool": "sdk", "name": "Ren'Py SDK 8.6.2", "version": "8.6.2",
+        "filename": "renpy-8.6.2-sdk.zip",
+        "url": primary, "urls": [primary, fallback],
+        "sha256": hashlib.sha256(blob).hexdigest(), "size": len(blob),
+    }
+
+    def urlopen_fallback(req, timeout=None, allowed_hosts=None):
+        if urllib.parse.urlsplit(req.full_url).hostname == "www.renpy.org":
+            raise urllib.error.URLError("primary down")
+        return _FakeResponse(blob, req.full_url)
+
+    motw_urls: list[str] = []
+    monkeypatch.setattr(depinstall, "resolve_sdk_source", lambda cancel=None: src)
+    monkeypatch.setattr(depinstall, "_urlopen", urlopen_fallback)
+    monkeypatch.setattr(depinstall, "_find_defender_cli", lambda: None)
+    monkeypatch.setattr(depinstall, "_verify_sdk", lambda payload, v=None: None)
+    monkeypatch.setattr(depinstall, "_mark_motw",
+                        lambda payload, url: (motw_urls.append(url), 0)[1])
+
+    depinstall.install_tool("sdk")
+    assert motw_urls == [fallback]

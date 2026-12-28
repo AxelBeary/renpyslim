@@ -178,6 +178,21 @@ def tool_installed(tool_id: str) -> bool:
     return False
 
 
+def _read_sdk_manifest_folder(root: Path) -> Optional[str]:
+    """读取受管 SDK 根目录里的清单，返回合法单级子目录名或 None。"""
+    marker = root / _SDK_MANIFEST
+    if not (marker.is_file() and not _is_link(marker)):
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        folder = data.get("folder") if isinstance(data, dict) else None
+        if isinstance(folder, str) and folder and Path(folder).name == folder:
+            return folder
+    except (OSError, ValueError, TypeError):
+        return None
+    return None
+
+
 def uninstall_tool(tool_id: str) -> dict:
     """删除本工具下载的那一份（只动受管目录，不碰用户自己的安装）。"""
     if tool_id not in INSTALLABLE_IDS:
@@ -199,16 +214,8 @@ def uninstall_tool(tool_id: str) -> dict:
                                   code="dep_uninstall_failed",
                                   params={"name": label})
         marker = root / _SDK_MANIFEST
-        names: list[str] = []
-        if marker.is_file() and not _is_link(marker):
-            try:
-                data = json.loads(marker.read_text(encoding="utf-8"))
-                folder = data.get("folder") if isinstance(data, dict) else None
-                if (isinstance(folder, str) and folder
-                        and Path(folder).name == folder):
-                    names = [folder]
-            except (OSError, ValueError, TypeError):
-                names = []
+        manifest_folder = _read_sdk_manifest_folder(root)
+        names: list[str] = [manifest_folder] if manifest_folder else []
         if not names:
             # 兼容没有清单的旧安装：只删唯一一个 SDK 目录，避免误删手工放进去的东西
             try:
@@ -463,16 +470,19 @@ def resolve_sdk_source(cancel: Optional[Callable[[], bool]] = None) -> dict:
         data = json.loads(raw)
     except ValueError as exc:
         raise DepInstallError(
-            "Ren'Py 官方发布信息返回的内容无法解析，请稍后重试或改用官方页面手动下载。"
+            "Ren'Py 官方发布信息返回的内容无法解析，请稍后重试或改用官方页面手动下载。",
+            code="dep_source_failed",
         ) from exc
     if (not isinstance(data, dict) or data.get("draft")
             or data.get("prerelease")):
         raise DepInstallError(
-            "Ren'Py 官方 Release 信息异常，已停止一键下载；请到官网手动下载。")
+            "Ren'Py 官方 Release 信息异常，已停止一键下载；请到官网手动下载。",
+            code="dep_source_failed")
     assets = data.get("assets")
     if not isinstance(assets, list):
         raise DepInstallError(
-            "Ren'Py 官方 Release 里没有下载列表，请稍后重试或改用官方页面手动下载。")
+            "Ren'Py 官方 Release 里没有下载列表，请稍后重试或改用官方页面手动下载。",
+            code="dep_source_failed")
     asset: Optional[dict] = None
     version = ""
     for item in assets:
@@ -497,7 +507,8 @@ def resolve_sdk_source(cancel: Optional[Callable[[], bool]] = None) -> dict:
     if asset is None or not version:
         raise DepInstallError(
             "GitHub 官方 Release 里没有找到 Ren'Py Windows SDK zip；"
-            "请到 https://www.renpy.org/latest.html 手动下载。")
+            "请到 https://www.renpy.org/latest.html 手动下载。",
+            code="dep_source_failed")
     filename = f"renpy-{version}-sdk.zip"
     github_hash = _asset_digest_sha256(asset)
     checksums = _fetch_text(
@@ -541,18 +552,20 @@ def resolve_sdk_source(cancel: Optional[Callable[[], bool]] = None) -> dict:
     }
 
 
-def _ffmpeg_release_asset(data: dict) -> tuple[str, str, str]:
-    """从 GyanD/codexffmpeg 最新 Release 取稳定版 (版本, 文件名, 期望 URL)。"""
+def _ffmpeg_release_asset(data: dict) -> tuple[str, str, str, dict]:
+    """从 GyanD/codexffmpeg 最新 Release 取稳定版 (版本, 文件名, 期望 URL, 资产对象)。"""
     if not isinstance(data, dict) or data.get("draft") or data.get("prerelease"):
         raise DepInstallError(
             "FFmpeg 构建发布信息异常，已停止一键下载；"
-            "请到 https://ffmpeg.org/download.html 手动下载。")
+            "请到 https://ffmpeg.org/download.html 手动下载。",
+            code="dep_source_failed")
     tag = data.get("tag_name")
     version = tag if isinstance(tag, str) else ""
     if not _FFMPEG_VERSION_RE.match(version):
         raise DepInstallError(
             "FFmpeg 最新 Release 不是可识别的稳定版本号，已停止一键下载；"
-            "请稍后重试或改用手动下载。")
+            "请稍后重试或改用手动下载。",
+            code="dep_source_failed")
     filename = f"ffmpeg-{version}-full_build.zip"
     expected_url = (
         "https://github.com/GyanD/codexffmpeg/releases/download/"
@@ -560,19 +573,22 @@ def _ffmpeg_release_asset(data: dict) -> tuple[str, str, str]:
     assets = data.get("assets")
     if not isinstance(assets, list):
         raise DepInstallError(
-            "FFmpeg 构建发布信息里没有下载列表，请稍后重试或改用手动下载。")
+            "FFmpeg 构建发布信息里没有下载列表，请稍后重试或改用手动下载。",
+            code="dep_source_failed")
     asset = next((
         item for item in assets if isinstance(item, dict)
         and item.get("name") == filename), None)
     if asset is None:
         raise DepInstallError(
             "FFmpeg 构建发布里没有找到 Windows x64 完整构建 zip；"
-            "请到 https://ffmpeg.org/download.html 手动下载。")
+            "请到 https://ffmpeg.org/download.html 手动下载。",
+            code="dep_source_failed")
     if str(asset.get("browser_download_url") or "") != expected_url:
         raise DepInstallError(
             "FFmpeg 安装包的下载地址异常，已停止一键下载；"
-            "请到 https://ffmpeg.org/download.html 手动下载。")
-    return version, filename, expected_url
+            "请到 https://ffmpeg.org/download.html 手动下载。",
+            code="dep_source_failed")
+    return version, filename, expected_url, asset
 
 
 def resolve_ffmpeg_source(cancel: Optional[Callable[[], bool]] = None) -> dict:
@@ -588,13 +604,10 @@ def resolve_ffmpeg_source(cancel: Optional[Callable[[], bool]] = None) -> dict:
         data = json.loads(raw)
     except ValueError as exc:
         raise DepInstallError(
-            "FFmpeg 构建发布信息返回的内容无法解析，请稍后重试或改用手动下载。"
+            "FFmpeg 构建发布信息返回的内容无法解析，请稍后重试或改用手动下载。",
+            code="dep_source_failed",
         ) from exc
-    version, filename, expected_url = _ffmpeg_release_asset(data)
-    asset = next((
-        item for item in data["assets"] if isinstance(item, dict)
-        and item.get("name") == filename), None)
-    assert asset is not None
+    version, filename, expected_url, asset = _ffmpeg_release_asset(data)
     digest = _asset_digest_sha256(asset)
     if digest is None:
         raise DepInstallError(
@@ -688,8 +701,7 @@ def _download_to(url: str, dest: Path, *, expected_sha256: str, label: str,
                  p: Progress, total_hint: Optional[int],
                  cancel: Optional[Callable[[], bool]]) -> int:
     """把 url 流式下载到 dest，边下边算 SHA-256；进度/取消/空间预检都在这里。"""
-    if cancel is not None and cancel():
-        raise procutil.TaskCancelled("安装已取消")
+    _check_cancel(cancel)
     if not _https_host_allowed(url, _ALLOWED_DOWNLOAD_HOSTS):
         raise DepInstallError("下载地址不在允许来源白名单内，已停止。",
                               code="dep_host_blocked")
@@ -729,8 +741,7 @@ def _download_to(url: str, dest: Path, *, expected_sha256: str, label: str,
             last_pct = 0
             with open(dest, "wb") as fh:
                 while True:
-                    if cancel is not None and cancel():
-                        raise procutil.TaskCancelled("安装已取消")
+                    _check_cancel(cancel)
                     chunk = resp.read(_CHUNK)
                     if not chunk:
                         break
@@ -779,7 +790,8 @@ def _download_to(url: str, dest: Path, *, expected_sha256: str, label: str,
 def _download_with_sources(urls: list[str], dest: Path, *, expected_sha256: str,
                            label: str, p: Progress,
                            total_hint: Optional[int],
-                           cancel: Optional[Callable[[], bool]]) -> int:
+                           cancel: Optional[Callable[[], bool]],
+                           used_url: Optional[list[str]] = None) -> int:
     """按顺序尝试下载源；只有暂时性下载失败才换下一个来源，
     校验失败/超限/取消立即终止。"""
     if not urls:
@@ -790,9 +802,12 @@ def _download_with_sources(urls: list[str], dest: Path, *, expected_sha256: str,
         for url in urls:
             _check_cancel(cancel)
             try:
-                return _download_to(
+                got = _download_to(
                     url, dest, expected_sha256=expected_sha256, label=label,
                     p=p, total_hint=total_hint, cancel=cancel)
+                if used_url is not None:
+                    used_url[:] = [url]
+                return got
             except DepDownloadError as exc:
                 last_error = exc
                 _LOG.info("下载源失败（%s，第 %d 轮）：%s",
@@ -960,8 +975,8 @@ def _build_sdk_payload(unpacked: Path, payload: Path, version: str) -> str:
     return folder_name
 
 
-def _run_version_command(args: list[str], timeout: float = 90.0) -> tuple[int, str]:
-    proc = procutil.run_quiet(args, capture_output=True, timeout=timeout)
+def _proc_output(proc) -> tuple[int, str]:
+    """统一读取子进程退出码与合并后的 stdout/stderr 文本。"""
     out = b""
     for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
         if isinstance(stream, bytes):
@@ -972,6 +987,11 @@ def _run_version_command(args: list[str], timeout: float = 90.0) -> tuple[int, s
     return (1 if code is None else int(code)), out.decode("utf-8", "replace")
 
 
+def _run_version_command(args: list[str], timeout: float = 90.0) -> tuple[int, str]:
+    proc = procutil.run_quiet(args, capture_output=True, timeout=timeout)
+    return _proc_output(proc)
+
+
 def _verify_ffmpeg(payload: Path, expected_version: Optional[str] = None) -> None:
     try:
         code, out = _run_version_command(
@@ -980,15 +1000,17 @@ def _verify_ffmpeg(payload: Path, expected_version: Optional[str] = None) -> Non
         raise
     except Exception as exc:  # noqa: BLE001
         raise DepInstallError(
-            f"下载的 FFmpeg 无法启动（{exc}），已放弃安装；请改用手动下载。") from exc
+            f"下载的 FFmpeg 无法启动（{exc}），已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "FFmpeg"}) from exc
     if code != 0 or "ffmpeg version" not in out.lower():
         raise DepInstallError(
-            "下载的 FFmpeg 版本自检失败，已放弃安装；请改用手动下载。")
-    if (expected_version and expected_version != "master"
-            and expected_version not in out):
+            "下载的 FFmpeg 版本自检失败，已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "FFmpeg"})
+    if expected_version and expected_version not in out:
         raise DepInstallError(
             f"下载的 FFmpeg 版本与发布包不一致（期望 {expected_version}），"
-            "已放弃安装；请改用手动下载。")
+            "已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "FFmpeg"})
     try:
         code, probe_out = _run_version_command(
             [str(payload / "ffprobe.exe"), "-version"], timeout=60.0)
@@ -996,10 +1018,12 @@ def _verify_ffmpeg(payload: Path, expected_version: Optional[str] = None) -> Non
         raise
     except Exception as exc:  # noqa: BLE001
         raise DepInstallError(
-            f"下载的 ffprobe 无法启动（{exc}），已放弃安装；请改用手动下载。") from exc
+            f"下载的 ffprobe 无法启动（{exc}），已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "FFmpeg"}) from exc
     if code != 0 or "ffprobe version" not in probe_out.lower():
         raise DepInstallError(
-            "下载的 ffprobe 版本自检失败，已放弃安装；请改用手动下载。")
+            "下载的 ffprobe 版本自检失败，已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "FFmpeg"})
 
 
 def _verify_sdk(payload: Path, expected_version: Optional[str] = None) -> None:
@@ -1011,16 +1035,19 @@ def _verify_sdk(payload: Path, expected_version: Optional[str] = None) -> None:
         raise
     except Exception as exc:  # noqa: BLE001
         raise DepInstallError(
-            f"下载的 Ren'Py SDK 无法启动（{exc}），已放弃安装；请改用手动下载。") from exc
+            f"下载的 Ren'Py SDK 无法启动（{exc}），已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "Ren'Py SDK"}) from exc
     # 不同版本的 Ren'Py 启动器 --version 输出不同：8.6.2 实测只打印
     # "8.6.2.26112614"（没有 "Ren'Py" 前缀），所以只要求退出码 0 且有输出。
     if code != 0 or not out.strip():
         raise DepInstallError(
-            "下载的 Ren'Py SDK 版本自检失败，已放弃安装；请改用手动下载。")
+            "下载的 Ren'Py SDK 版本自检失败，已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "Ren'Py SDK"})
     if expected_version and expected_version not in out:
         raise DepInstallError(
             f"下载的 Ren'Py SDK 版本与发布包不一致（期望 {expected_version}），"
-            "已放弃安装；请改用手动下载。")
+            "已放弃安装；请改用手动下载。",
+            code="dep_verify_failed", params={"name": "Ren'Py SDK"})
 
 
 def _swap_install(payload: Path, target: Path) -> None:
@@ -1061,6 +1088,23 @@ def _swap_install(payload: Path, target: Path) -> None:
         shutil.rmtree(backup, ignore_errors=True)
 
 
+def _swap_sdk_install(payload: Path, sdk_folder: str, root: Path) -> None:
+    """只替换受管 SDK 版本子目录与清单，保留 tools/sdk/ 里用户手工放进去的其他文件。"""
+    if root.exists() and _is_link(root):
+        raise DepInstallError(
+            "受管 SDK 目录被替换成了链接，已停止安装。",
+            code="dep_swap_failed", params={"backup": "—"})
+    root.mkdir(parents=True, exist_ok=True)
+    prev_folder = _read_sdk_manifest_folder(root)
+    _swap_install(payload / sdk_folder, root / sdk_folder)
+    os.replace(str(payload / _SDK_MANIFEST), str(root / _SDK_MANIFEST))
+    if prev_folder and prev_folder != sdk_folder:
+        old_child = root / prev_folder
+        if (old_child.parent == root and _is_within(old_child, root)
+                and not _is_link(old_child) and old_child.is_dir()):
+            shutil.rmtree(old_child, ignore_errors=True)
+
+
 def _find_defender_cli() -> Optional[str]:
     if sys.platform != "win32":
         return None
@@ -1099,15 +1143,8 @@ def _defender_scan(target: Path) -> Optional[bool]:
         raise
     except Exception:  # noqa: BLE001 - 扫描器不可用时降级为未扫描
         return None
-    code = getattr(proc, "returncode", 1)
-    code = 1 if code is None else int(code)
-    out = b""
-    for stream in (getattr(proc, "stdout", None), getattr(proc, "stderr", None)):
-        if isinstance(stream, bytes):
-            out += stream
-        elif isinstance(stream, str):
-            out += stream.encode("utf-8", "replace")
-    low = out.decode("utf-8", "replace").lower()
+    code, text = _proc_output(proc)
+    low = text.lower()
     if code == 0:
         return True
     # 很多机器上 Defender 被策略禁用/在沙箱里不可用，会返回 2 + HRESULT 错误；
@@ -1186,10 +1223,13 @@ def install_tool(tool_id: str, *, progress: Optional[Progress] = None,
     try:
         archive_path = staging / source["filename"]
         urls = source.get("urls") or [source["url"]]
+        actual_urls: list[str] = []
         _download_with_sources(
             urls, archive_path,
             expected_sha256=source["sha256"], label=label, p=p,
-            total_hint=source.get("size"), cancel=cancel)
+            total_hint=source.get("size"), cancel=cancel,
+            used_url=actual_urls)
+        downloaded_url = actual_urls[0] if actual_urls else str(source.get("url") or "")
         _check_cancel(cancel)
 
         # 解压前先看压缩包结构与体积上限，再复核磁盘空间（防异常大包/解压炸弹）
@@ -1240,15 +1280,19 @@ def install_tool(tool_id: str, *, progress: Optional[Progress] = None,
         except DepInstallError as exc:
             if not exc.code:
                 exc.code = "dep_verify_failed"
-                exc.params.setdefault("name", label)
+            exc.params["name"] = label
             raise
         _check_cancel(cancel)
 
         # 自检通过后再打上 Windows 的来源标记；最终安装的 exe/dll 仍保留
         # 系统级下载来源信息（与浏览器下载解压后的行为一致）。
-        _mark_motw(payload, str(source.get("url") or ""))
-        _swap_install(payload, target)
-        installed = target if sdk_folder is None else target / sdk_folder
+        _mark_motw(payload, downloaded_url)
+        if sdk_folder is not None:
+            _swap_sdk_install(payload, sdk_folder, target)
+            installed = target / sdk_folder
+        else:
+            _swap_install(payload, target)
+            installed = target
         p.emit("install", f"{label} 已安装完成",
                code="dep_done", params={"name": label})
         return {
