@@ -30,6 +30,8 @@
   `RenPySlim-cli.exe analyze <路径>` 在 PowerShell / cmd / 计划任务 / CI / 管道里都能正常输出。
   窗口版 `RenPySlim.exe` 虽然也认同一套参数，但它没有自己的控制台（`console=False`），
   在 Windows Terminal 等 ConPTY 终端里可能完全看不到输出——那只作兜底，不要依赖。
+- **维护者账号**：GitHub `@Mistwhisker` 是维护者 `@AxelBeary` 的小号，二者是同一个人；
+  写提交说明、变更记录或发版说明时按同一维护者处理，不必单独点名 `@Mistwhisker`。
 - 输出约定：**结果 JSON 走 stdout，过程日志走 stderr**——解析时只读 stdout，stderr 不要当 JSON 解析。
   参数错误也不例外：同样向 stdout 输出 `{"ok": false, ...}` JSON，退出码 1。
 - **用户中断（Ctrl+C）也是同一种 JSON 出口**：stdout 输出
@@ -294,6 +296,9 @@ Windows 与 WSL Ubuntu 双平台跑通（数量以 `pytest tests -q` 实际收�
   PowerShell / cmd / Task Scheduler / CI / pipes. The windowed `RenPySlim.exe` accepts the
   same arguments as a fallback, but it has no console of its own (`console=False`) and may
   print nothing at all in Windows Terminal and other ConPTY hosts — do not rely on it.
+- **Maintainer accounts**: GitHub `@Mistwhisker` is an alt account of the maintainer
+  `@AxelBeary` (same person). Treat both as the same maintainer in commit messages,
+  changelogs and release notes; no need to call out `@Mistwhisker` separately.
 - Output contract: **result JSON on stdout, progress logs on stderr**.
   Parse stdout only; stderr is never JSON. Argument errors are no exception:
   they also emit `{"ok": false, ...}` JSON on stdout and exit with code 1.
