@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import threading
 import time
@@ -445,6 +446,11 @@ def test_install_sdk_places_version_folder_and_uninstalls(monkeypatch):
     installed = toolpath.managed_sdk_root() / "renpy-8.6.2-sdk"
     assert Path(result["path"]) == installed
     assert sdk_mod.is_sdk_dir(str(installed)) is True
+    if sys.platform != "win32":
+        # 本用例在 POSIX 上模拟 Windows 安装；zip 解出的 renpy.sh 没有执行位，
+        # 补上后 packager 的 POSIX 候选过滤才能识别这份受管 SDK。
+        launcher = installed / "renpy.sh"
+        launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
     assert packager._managed_sdk_candidates() == [str(installed)]
     assert depinstall.managed_flags(str(installed))["sdk"] is True
 
@@ -820,7 +826,7 @@ def test_install_aborts_when_defender_reports_threat(monkeypatch):
 
 def test_mark_motw_writes_zone_identifier(tmp_path):
     if sys.platform != "win32":
-        pytest.skip("Mark-of-the-Web 只在 Windows 写入")
+        pytest.skip("Windows 专属：Mark-of-the-Web 只在 Windows 写入")
     payload = tmp_path / "payload"
     payload.mkdir()
     exe = payload / "tool.exe"
@@ -832,7 +838,7 @@ def test_mark_motw_writes_zone_identifier(tmp_path):
         with open(str(exe) + ":Zone.Identifier", encoding="utf-8") as fh:
             content = fh.read()
     except OSError:
-        pytest.skip("当前文件系统不支持 NTFS 备用数据流")
+        pytest.skip("Windows 专属：当前文件系统不支持 NTFS 备用数据流")
     assert count == 1
     assert "ZoneId=3" in content
     assert "HostUrl=https://example.test/x.zip" in content
