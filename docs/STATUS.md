@@ -1,10 +1,10 @@
-# RenPySlim 交接状态（2026-12-14）
+# RenPySlim 交接状态（2026-12-28）
 
-## 当前版本：v0.21.0
+## 当前版本：v0.22.0
 
-[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.21.0) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.21.0)
+[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.22.0) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.22.0)
 
-本版为全方位架构与体验大升级：新增侧边栏 **「RPA 封包箱」（Ren'Py 专属 7-Zip 工作台）** 与 CLI `rpa` 子命令（免解压浏览、纯内存预览、SHA-256 去重重建、安全解包/封包）、实景分屏 **「画质试压对比滑块」**（含实时体积、尺寸与 PSNR 评分）；补齐假透明剥离、PNG 数学无损降色、WebP 智能无损抉择、JPEG 元数据剥离、`oxipng`/`pngquant` 可选加速、Vorbis VBR / Opus 7.4+ 与语音目录自动调优、`.flac`/`.m4a`/`.opus`/工程 `.mkv` 支持、`renpyslim.toml` 分目录规则、按类型分包 RPA、链式 remap 回调、AST 模板保护、APK 长边/视频/量化齐头并进（D32 闭环）、成品智能软 lint、跨平台大小写隐患扫描、八语全对齐及高管级离线 `report.html`。
+本版包含：Web 界面 v2（信息架构重构与暖意手作设计系统；工作流状态隔离、预览与预设对齐处理阶段；前端数据按文本渲染、错误详情收紧）；lint 输出驱动的自动修复闭环（实验性 `--lint-fix`，最多 3 轮回滚复跑）；以及图标/符号字体兼容修复（`.rpy` 字符串转义还原进字符集、私用区/图标码位不再被过滤、图标/符号字体默认整字保留，新增 `--no-font-subset` 与 `renpyslim.toml` 的 `exclude` 跳过方式，结果新增 `font_glyph_audit` 与 PUA/图标删除告警）。
 
 > 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
 >
@@ -49,16 +49,17 @@ cmap 5,491 个含 U+F93F / U+EAE4 / U+EA99，`font_slim_modes=preserved`、
 门禁：`pytest tests -q` → **814 passed, 23 skipped, 1 warning, 0 failed**；
 `ruff --select F,E9` 通过；`python -m pip check` 通过。发布包未改、跨仓零改动。
 
-## 发版检查（2026-12-28，待发版）
+## 发版检查（v0.22.0，2026-12-28）
 
-**结论：具备发版条件，但还不能在现有 main 上直接打 tag。** 当前 `main`（5b036de）不含本次图标字体修复，修复在 `fix/icon-font-compat` 分支；另外 `main` 自 v0.21.0 之后还合入了 Web 界面 v2（PR #48）与 lint 自动修复 `--lint-fix`（PR #47），下一版建议定为 **v0.22.0**（含新功能与界面升级，不是纯补丁）。版本号目前仍是 0.21.0；打 tag 前要先把修复分支合入 main，再把 `rtools/__init__.py` 与 `pyproject.toml` 抬到 0.22.0，更新本页头部/下载链接/发版命令，提交后打 `v0.22.0` 并推送（`release.yml` 自动跑全量 pytest、构建两个 exe、生成 SHA256SUMS 并发布 Release；`release-macos.yml` 同步试构建）。
+**结论：可以发版。** 图标字体修复与文档提交（`be4e806` / `8ff26b2`）已快进合入 `main`；`main` 自 v0.21.0 之后还合入了 Web 界面 v2（PR #48）与 lint 自动修复 `--lint-fix`（PR #47），因此本版定为 **v0.22.0**。版本号已将 `rtools/__init__.py` 与 `pyproject.toml` 抬到 0.22.0，本页头部/下载链接/发版命令同步更新。推送 `v0.22.0` 标签后 `release.yml` 自动跑全量 pytest、构建两个 exe、生成 SHA256SUMS 并发布 Release；`release-macos.yml` 同步试构建。
 
 发版前本地核验（2026-12-28）：
 
 - 全量回归：`pytest tests -q` → **814 passed, 23 skipped, 1 warning, 0 failed**（含 `tests/test_icon_fonts.py` 10 条）；`ruff --select F,E9` 通过；`python -m pip check` 通过。
-- exe 构建冒烟：`.venv\Scripts\python.exe -m PyInstaller --noconfirm RenPySlim.spec` 成功，产出 `RenPySlim.exe`（32,149,316 B）与 `RenPySlim-cli.exe`（22,684,410 B）；PE FileVersion/ProductVersion = 0.21.0；CLI `--version` 返回 `renpyslim 0.21.0`，`optimize --help` 含 `--no-font-subset` 与 `--lint-fix`。
+- v0.22.0 版本元数据一致性：`rtools/__init__.py` 与 `pyproject.toml` 均为 0.22.0，版本资源测试通过。
+- 0.21.0 时已做过 exe 构建冒烟（`.venv\Scripts\python.exe -m PyInstaller --noconfirm RenPySlim.spec` 成功，CLI `--version`/`optimize --help` 正常，冻结 exe 复跑真实 `tabler-icons.ttf` 结果与源码一致）；正式 v0.22.0 产物由本次标签触发的 Release workflow 构建。
 - 用构建出的 exe 复跑真实 `tabler-icons.ttf` + credits/screens 脚本：输出字体 1,964,868 B 逐字节一致，cmap 5,491 含 U+F93F/U+EAE4，`font_slim_modes=preserved`，与源码运行一致。
-- 尚未执行：合并到 main、抬版本号、打 tag 与推送 Release、线上 Release 资产与 updater 校验。exe 冒烟在独立 TEMP/TMP 下运行，未复测 D39 的默认临时目录场景。
+- 待完成/发布后核对：推送 `v0.22.0` 标签、Release workflow 与 Release (macOS) 结果、线上 Release 三个资产（两个 exe + `SHA256SUMS.txt`）以及 updater 最新版本识别。exe 冒烟在独立 TEMP/TMP 下运行，未复测 D39 的默认临时目录场景。
 
 <a id="ksre-1920"></a>
 
@@ -90,7 +91,7 @@ KSRE Windows 成品从 1,540,900,622 字节降到 618,829,318 字节（1469.5 �
 > 版本号唯一来源是 `rtools/__init__.py` 的 `__version__`，`updater` 直接读它
 > 与 GitHub 的 `releases/latest` 比对，没有第二处硬编码。
 > `pyproject.toml` 的 `version` 由测试钉住必须与它一致（v0.19.0 起）。
-> 发版：`git tag v0.21.0 && git push origin v0.21.0`，release.yml 自动构建
+> 发版：`git tag v0.22.0 && git push origin v0.22.0`，release.yml 自动构建
 > 两个 exe 并发布（发布前会跑全量 pytest，红了不发版）。
 
 
