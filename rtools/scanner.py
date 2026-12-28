@@ -40,6 +40,13 @@ def find_ffprobe() -> Optional[str]:
     return _ffprobe_cache
 
 
+def clear_tool_cache() -> None:
+    """清掉 ffprobe 路径缓存：一键装好 FFmpeg 后调用，让扫描立即用上新工具。"""
+    global _ffprobe_cache, _ffprobe_looked
+    _ffprobe_cache = None
+    _ffprobe_looked = False
+
+
 # 进度回调签名：fn(已完成数, 总数, 当前文件相对路径)
 ScanProgress = Optional[Callable[[int, int, str], None]]
 

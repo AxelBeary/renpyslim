@@ -22,9 +22,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from rtools import (analysis, apk, archives, font_tool, image_optimizer,
-                    jobstore, packager, pipeline, procutil, rpa as rpa_mod,
-                    scanner, sdk as sdk_mod)
+from rtools import (analysis, apk, archives, depinstall, font_tool,
+                    image_optimizer, jobstore, packager, pipeline, procutil,
+                    rpa as rpa_mod, scanner, sdk as sdk_mod, toolpath)
 from rtools.config import (CharsetOptions, OptimizeOptions, PRESETS,
                            DEFAULT_PRESET, default_options)
 from rtools.models import Progress
@@ -201,6 +201,7 @@ _QUEUE: deque[str] = deque()           # 排队任务编号，先进先出
 # 可重入是为了调度临界区内的确定性取消探针同步调用取消接口时不自锁。
 _QUEUE_LOCK = threading.RLock()
 _RUNNING = {"id": None}                # 当前正在跑的重任务编号
+_ENV_OP_LOCK = threading.Lock()        # 安装登记 / 卸载删除互斥，关闭 check-then-act 竞态
 
 # 任务历史心跳：jobstore 靠“心跳时间 + 进程判活”识别遗留任务，
 # 运行态默认 180 秒无心跳即判中断。服务端每 30 秒给所有 running/queued
@@ -271,6 +272,7 @@ def _new_job(kind: str, title: str = "", meta: Optional[dict] = None) -> str:
         JOBS[job_id] = {
             "id": job_id, "kind": kind, "status": "running",
             "logs": [], "result": None, "error": None,
+            "error_code": None, "error_params": {},
             "cancel": False,
             "created": time.time(),
             "meta": dict(meta) if isinstance(meta, dict) else {},
@@ -289,6 +291,42 @@ def _job_cancelled(job_id: str) -> bool:
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         return bool(job and job["cancel"])
+
+
+def _active_install_job(dep_id: str) -> Optional[str]:
+    """同一个依赖已有运行/排队中的安装任务时返回其 job id。"""
+    with JOBS_LOCK:
+        for job_id, job in JOBS.items():
+            if (job.get("kind") == "install"
+                    and job.get("status") in ("running", "queued")
+                    and (job.get("meta") or {}).get("dep") == dep_id):
+                return job_id
+    return None
+
+
+def _active_dep_installs() -> dict[str, dict]:
+    """给前端恢复连接用：正在跑/排队的安装任务，按依赖 id 索引。"""
+    result: dict[str, dict] = {}
+    with JOBS_LOCK:
+        jobs = sorted(JOBS.items(), key=lambda kv: kv[1].get("created", 0))
+        for job_id, job in jobs:
+            status = job.get("status")
+            if job.get("kind") != "install" or status not in ("running", "queued"):
+                continue
+            dep_id = (job.get("meta") or {}).get("dep")
+            if dep_id in depinstall.INSTALLABLE_IDS and dep_id not in result:
+                result[dep_id] = {"job": job_id, "status": status}
+    return result
+
+
+def _jobs_busy() -> bool:
+    """是否有任务在跑/排队（含不排队的只读分析任务）。"""
+    with _QUEUE_LOCK:
+        if _RUNNING["id"] is not None or _QUEUE:
+            return True
+    with JOBS_LOCK:
+        return any(job.get("status") in ("running", "queued")
+                   for job in JOBS.values())
 
 
 def _job_log(job_id: str, stage: str, message: str,
@@ -323,6 +361,7 @@ def _dispatch_job(job_id: str, fn) -> None:
     既不入队也不执行。
     """
     canceled = False
+    cancel_code = None
     with _QUEUE_LOCK:
         with JOBS_LOCK:
             job = JOBS.get(job_id)
@@ -330,6 +369,9 @@ def _dispatch_job(job_id: str, fn) -> None:
                 canceled = True
                 job["status"] = "canceled"
                 job["error"] = "用户已取消（任务尚未开始）。"
+                if job.get("kind") == "install":
+                    job["error_code"] = "dep_cancelled"
+                    cancel_code = "dep_cancelled"
         if canceled:
             _JOB_TASKS.pop(job_id, None)
             try:
@@ -356,7 +398,8 @@ def _dispatch_job(job_id: str, fn) -> None:
     # 取消落终态：历史收尾在锁外，写盘失败不影响队列推进
     try:
         jobstore.record_finish(job_id, "canceled",
-                              error="用户已取消（任务尚未开始）。")
+                              error="用户已取消（任务尚未开始）。",
+                              error_code=cancel_code)
     except Exception:
         _LOG.warning("写入排队取消记录失败（%s）", _log_safe(job_id),
                      exc_info=True)
@@ -414,7 +457,7 @@ def _run_in_thread(job_id: str, fn) -> None:
             kind = job_entry.get("kind", "job")
             job_meta = dict(job_entry.get("meta") or {})
         final = {"status": "done", "result": None, "error": None,
-                 "traceback": None}
+                 "error_code": None, "error_params": {}, "traceback": None}
         try:
             # 每个任务一个令牌：取消时只杀本任务的外部子进程，
             # 不会误伤并发只读分析里的 ffprobe（2026-11-27 交叉审计）。
@@ -436,15 +479,35 @@ def _run_in_thread(job_id: str, fn) -> None:
                 # 取消发生在任务内部（例如打包阶段）：即使函数正常返回，
                 # 也不把结果当成功交付。
                 if _job_cancelled(job_id):
-                    final["status"] = "canceled"
-                    final["error"] = "用户已取消，已完成的部分成果保留在结果目录。"
-                    final["result"] = None
+                    if kind == "install" and final["result"] is not None:
+                        # 安装已经完成换入（取消是毫秒级窗口里的事）：按成功收尾，
+                        # 不能把已装好的依赖报成“已取消”。
+                        pass
+                    else:
+                        final["status"] = "canceled"
+                        final["result"] = None
+                        if kind == "install":
+                            final["error"] = "用户已取消下载安装。"
+                            final["error_code"] = "dep_cancelled"
+                        else:
+                            final["error"] = "用户已取消，已完成的部分成果保留在结果目录。"
         except pipeline.PipelineCancelled:
             final["status"] = "canceled"
-            final["error"] = "用户已取消，已完成的部分成果保留在结果目录。"
+            if kind == "install":
+                final["error"] = "用户已取消下载安装。"
+                final["error_code"] = "dep_cancelled"
+            else:
+                final["error"] = "用户已取消，已完成的部分成果保留在结果目录。"
         except scanner.ScanCancelled:
             final["status"] = "canceled"
             final["error"] = "用户已取消扫描。"
+        except depinstall.DepInstallError as e:
+            # 依赖下载的预期失败（网络/校验/磁盘/官方来源变化）只给人话说明，
+            # 不写崩溃转储，避免把“网断了”记成工具崩溃。
+            final["status"] = "error"
+            final["error"] = str(e)
+            final["error_code"] = e.code or "dep_generic"
+            final["error_params"] = dict(e.params)
         except Exception as e:
             from rtools import crashdump
             dump = crashdump.write_crash(kind)
@@ -465,6 +528,8 @@ def _run_in_thread(job_id: str, fn) -> None:
                             job["result"] = final["result"]
                         if final["error"] is not None:
                             job["error"] = final["error"]
+                        job["error_code"] = final["error_code"]
+                        job["error_params"] = final["error_params"]
                         if final["traceback"]:
                             job["logs"].append(
                                 {"t": time.time(), "stage": "error",
@@ -477,7 +542,9 @@ def _run_in_thread(job_id: str, fn) -> None:
                 jobstore.record_finish(
                     job_id, final["status"],
                     summary=_history_summary(kind, final["result"], meta=job_meta),
-                    error=final["error"])
+                    error=final["error"],
+                    error_code=final["error_code"],
+                    error_params=final["error_params"])
             except Exception:
                 _LOG.warning("写入任务历史失败（%s），不影响任务结果",
                              job_id, exc_info=True)
@@ -700,6 +767,15 @@ class ImagePreviewReq(BaseModel):
     png_quant: bool = False
 
 
+class DepReq(BaseModel):
+    id: str
+
+
+class DepInstallReq(BaseModel):
+    id: str
+    disclaimer_ack: bool = False
+
+
 # ---------------------------------------------------------------------------
 # 接口
 # ---------------------------------------------------------------------------
@@ -709,12 +785,118 @@ def api_env():
     import rtools
     env_info = dict(packager.check_environment())
     env_info["sevenzip"] = bool(archives.find_7zip())
+    env_info["managed"] = depinstall.managed_flags(env_info.get("sdk_path"))
     return {"ok": True, "version": rtools.__version__,
             "environment": env_info,
+            # 一键下载项目只报 id（前端不负责拼下载地址）：Windows 才非空
+            "installable": depinstall.installable_ids(),
+            # 页面刷新/多标签时据此接回正在运行的安装任务，避免丢失进度
+            "active_installs": _active_dep_installs(),
+            "tools_dir": str(toolpath.managed_tools_dir()),
             # 是否需要会话令牌：前端据此判断"这个标签页有没有写权限"，
             # 只读环境（裸 uvicorn / 测试）为 False，行为与从前一致。
             "token_required": bool(_expected_token()),
             "presets": {k: v.label for k, v in PRESETS.items()}}
+
+
+def _dep_error(message: str, status: int = 400, *, code: Optional[str] = None,
+               params: Optional[dict] = None) -> JSONResponse:
+    body: dict = {"ok": False, "error": message}
+    if code:
+        body["error_code"] = code
+    if params:
+        body["error_params"] = params
+    return JSONResponse(body, status_code=status)
+
+
+def _reset_dep_caches(dep_id: str) -> None:
+    """依赖装/删完成后清进程内工具探测缓存（仅 FFmpeg 相关有缓存）。"""
+    if dep_id != "ffmpeg":
+        return
+    try:
+        from rtools import audio_optimizer
+        audio_optimizer.clear_encoder_cache()
+        scanner.clear_tool_cache()
+    except Exception:  # noqa: BLE001 - 清缓存失败不该影响安装结果
+        _LOG.warning("清理 FFmpeg 探测缓存失败", exc_info=True)
+
+
+@app.post("/api/env/install")
+def api_env_install(req: DepInstallReq):
+    """一键下载安装白名单依赖（sdk / ffmpeg）。只收 id，不收 URL；
+    调用方应先在界面向用户展示免责声明并确认（disclaimer_ack 是调用方
+    自报的确认位，不是能证明有人阅读的密码学凭据）。"""
+    dep_id = (req.id or "").strip()
+    if dep_id not in depinstall.INSTALLABLE_IDS:
+        return _dep_error("不支持的依赖项：只能一键安装 Ren'Py SDK 或 FFmpeg。",
+                          code="dep_bad_id")
+    if not req.disclaimer_ack:
+        return _dep_error(
+            "请先向用户展示免责声明并获得明确确认，再调用一键安装。",
+            code="dep_ack_required")
+    if not depinstall.platform_supported():
+        return _dep_error(
+            "一键下载目前仅支持 Windows；请按页面上的下载链接手动安装。",
+            code="dep_platform")
+    with _ENV_OP_LOCK:
+        existing = _active_install_job(dep_id)
+        if existing:
+            # 页面刷新或重复点击：接回同一任务，不重复排队/下载
+            return {"ok": True, "job": existing, "already_running": True}
+        if depinstall.tool_installed(dep_id):
+            return _dep_error(
+                f"已经检测到可用的 {depinstall.tool_label(dep_id)}，无需重复下载。",
+                409, code="dep_already_installed",
+                params={"name": depinstall.tool_label(dep_id)})
+        # 历史标题只存产品名（不存中文动词），界面由任务种类与产品名组合展示
+        job_id = _new_job("install", title=depinstall.tool_label(dep_id),
+                          meta={"dep": dep_id})
+
+        def task():
+            progress = _job_progress(job_id)
+            try:
+                # 排队期间另一个标签页可能已经装好了：不再重复下载
+                if depinstall.tool_installed(dep_id):
+                    return {"tool": dep_id,
+                            "name": depinstall.tool_label(dep_id),
+                            "already": True}
+                result = depinstall.install_tool(
+                    dep_id, progress=progress,
+                    cancel=lambda: _job_cancelled(job_id))
+            except procutil.TaskCancelled as exc:
+                raise pipeline.PipelineCancelled() from exc
+            except Exception:
+                # 取消可能让外部验证进程被杀而抛普通异常；按任务取消收尾
+                if _job_cancelled(job_id):
+                    raise pipeline.PipelineCancelled()
+                raise
+            _reset_dep_caches(dep_id)
+            return result
+
+        _dispatch_job(job_id, task)
+    return {"ok": True, "job": job_id}
+
+
+@app.post("/api/env/uninstall")
+def api_env_uninstall(req: DepReq):
+    """删除本工具下载的那一份依赖（不碰用户自己安装的版本）。"""
+    dep_id = (req.id or "").strip()
+    if dep_id not in depinstall.INSTALLABLE_IDS:
+        return _dep_error("不支持的依赖项：只能删除本工具下载的 Ren'Py SDK 或 FFmpeg。",
+                          code="dep_bad_id")
+    with _ENV_OP_LOCK:
+        if _jobs_busy():
+            return _dep_error(
+                "有任务正在执行或排队，请等它结束后再删除下载的依赖。",
+                409, code="dep_busy")
+        try:
+            result = depinstall.uninstall_tool(dep_id)
+        except depinstall.DepInstallError as exc:
+            return _dep_error(
+                str(exc), code=exc.code or "dep_uninstall_failed",
+                params=exc.params or {"name": depinstall.tool_label(dep_id)})
+        _reset_dep_caches(dep_id)
+    return {"ok": True, **result}
 
 
 class ProbeReq(BaseModel):
@@ -982,12 +1164,15 @@ def api_job(job_id: str, since: int = 0):
                 "kind": job["kind"],
                 "logs": logs, "next": since + len(logs),
                 "result": job["result"], "error": job["error"],
+                "error_code": job.get("error_code"),
+                "error_params": job.get("error_params") or {},
                 "cancel_requested": job["cancel"]}
 
 
 @app.post("/api/job/{job_id}/cancel")
 def api_job_cancel(job_id: str):
     queued_error: Optional[str] = None
+    queued_code: Optional[str] = None
     scope = None
     # 与调度器共用队列锁，固定 _QUEUE_LOCK → JOBS_LOCK 锁序：排队取消
     # 与 queued → running 的状态转换必须二选一，不能 canceled 后再点火。
@@ -1001,6 +1186,9 @@ def api_job_cancel(job_id: str):
                 job["status"] = "canceled"
                 job["error"] = "用户已取消（任务尚未开始）。"
                 queued_error = job["error"]
+                if job.get("kind") == "install":
+                    job["error_code"] = "dep_cancelled"
+                    queued_code = "dep_cancelled"
             else:
                 job["cancel"] = True
                 # 运行中的任务：拿到它自己的令牌，立刻停掉外部工具
@@ -1024,7 +1212,8 @@ def api_job_cancel(job_id: str):
     # 写盘放在 JOBS_LOCK 外，失败只记警告
     if queued_error is not None:
         try:
-            jobstore.record_finish(job_id, "canceled", error=queued_error)
+            jobstore.record_finish(job_id, "canceled", error=queued_error,
+                                   error_code=queued_code)
         except Exception:
             _LOG.warning("写入排队取消记录失败（%s）",
                          _log_safe(job_id), exc_info=True)

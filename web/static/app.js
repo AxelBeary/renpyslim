@@ -97,7 +97,9 @@ async function api(url, body, method) {
 
 function apiErr(d, fallback) {
   if (d && d.need_token) return t("need_token_hint");
-  if (d && typeof d.error === "string" && d.error) return d.error;
+  if (d && typeof d.error === "string" && d.error) {
+    return trError({ code: d.error_code, params: d.error_params, message: d.error });
+  }
   if (d && d.ok === undefined) return t("api_too_old");
   if (d && typeof d.detail === "string" && d.detail) return d.detail;
   return fallback || t("unknown_error");
@@ -359,6 +361,13 @@ function toggleDetectedMode() {
 
 /* ===================== 环境检测 / 顶栏弹窗 / 更新提醒 ===================== */
 let ENV = null;
+let DEP_ACTIVE = null;          // 正在进行的依赖下载 {id, jobId, status, message, pct, cancelling}
+let DEP_ERRORS = {};            // 依赖 id -> 上次失败的说明
+let DEP_SEQ = 0;                // 轮询代际：新下载开始时让旧轮询自动退出
+let DEP_DISC_RESOLVE = null;    // 免责声明弹窗的 Promise resolve
+let DEP_DISC_LAST = null;       // 打开弹窗前的焦点元素
+let QUEUE_ACTIVE = false;       // 队列面板当前是否有运行/排队任务（卸载按钮也要看它）
+let QUEUE_HAD_INSTALL = false;  // 上一轮是否看到安装任务（结束瞬间刷新环境状态）
 
 function toggleEnvPopover(e) {
   if (e) e.stopPropagation();
@@ -375,6 +384,7 @@ function closeEnvPopover() {
 }
 
 async function loadEnv() {
+  const prevSdk = (ENV && ENV.environment && ENV.environment.sdk_path) || "";
   const d = await api("/api/env");
   ENV = d;
   if (d && d.token_required && !API_TOKEN) {
@@ -383,10 +393,15 @@ async function loadEnv() {
   }
   const fv = document.getElementById("footver");
   if (fv) fv.textContent = "v" + (d.version || "?");
+  const sdkInput = document.getElementById("sdkpath");
   if (d.environment && d.environment.sdk_path) {
-    document.getElementById("sdkpath").value = d.environment.sdk_path;
+    if (sdkInput) sdkInput.value = d.environment.sdk_path;
+  } else if (sdkInput && prevSdk && sdkInput.value === prevSdk) {
+    // 受管 SDK 被删掉后，别让输入框继续显示已经不存在的路径
+    sdkInput.value = "";
   }
   renderEnv();
+  syncDepInstallJob();
   api("/api/update").then(u => {
     if (u && u.info && u.info.update_available) {
       const info = u.info || {};
@@ -452,21 +467,365 @@ function renderEnv() {
     optStat(!!e.oxipng, "oxipng") +
     optStat(!!e.pngquant, "pngquant");
 
-  const inst = document.getElementById("envinstall");
-  if (inst) {
-    const tips = [];
-    if (!e.ffmpeg) {
-      tips.push(`<div class="box warn">${esc(t("install_ffmpeg_hint"))}` +
-        `<code>winget install Gyan.FFmpeg</code> ` +
-        `<button type="button" class="btn ghost small" data-copy="winget install Gyan.FFmpeg">${esc(t("copy_cmd"))}</button></div>`);
-    }
-    if (!e.sevenzip) {
-      tips.push(`<div class="box warn">${esc(t("install_7z_hint"))}` +
-        `<code>winget install 7zip.7zip</code> ` +
-        `<button type="button" class="btn ghost small" data-copy="winget install 7zip.7zip">${esc(t("copy_cmd"))}</button></div>`);
-    }
-    inst.innerHTML = tips.join("");
+  renderEnvInstall();
+}
+
+/* ===================== 环境状态：依赖一键下载（仅 Windows / 仅 SDK + FFmpeg） ===================== */
+const DEP_PAGES = {
+  sdk: "https://www.renpy.org/latest.html",
+  ffmpeg: "https://ffmpeg.org/download.html",
+  java: "https://adoptium.net/temurin/releases/",
+  "7zip": "https://www.7-zip.org/download.html",
+};
+const DEP_NAMES = { sdk: "Ren'Py SDK", ffmpeg: "FFmpeg", java: "Java", "7zip": "7-Zip" };
+
+function depName(id) { return DEP_NAMES[id] || id; }
+function depAnyActive() { return !!(DEP_ACTIVE && DEP_ACTIVE.jobId); }
+function depActive(id) { return !!(DEP_ACTIVE && DEP_ACTIVE.jobId && DEP_ACTIVE.id === id); }
+
+function depPageLink(id) {
+  const a = document.createElement("a");
+  a.href = DEP_PAGES[id] || "#";
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  a.textContent = t("env_official_link");
+  a.setAttribute("aria-label", t("env_official_link") + " · " + depName(id));
+  a.style.color = "inherit";
+  return a;
+}
+function depCopyButton(cmd, name) {
+  const b = uiNode("button", "btn ghost small", t("copy_cmd"));
+  b.type = "button";
+  b.setAttribute("data-copy", cmd);
+  b.title = cmd;
+  if (name) b.setAttribute("aria-label", t("copy_cmd") + " · " + name);
+  return b;
+}
+function depProgressNode() {
+  const wrap = uiNode("div", "row");
+  wrap.style.flexWrap = "wrap";
+  wrap.style.gap = "8px";
+  wrap.style.marginTop = "8px";
+  const bar = uiNode("div", "progress");
+  bar.id = "depprogbar";
+  bar.style.flex = "1 1 180px";
+  const fill = document.createElement("i");
+  fill.id = "depprogfill";
+  if (typeof DEP_ACTIVE.pct === "number" && !DEP_ACTIVE.cancelling) {
+    fill.style.width = Math.max(0, Math.min(100, DEP_ACTIVE.pct)) + "%";
+  } else {
+    bar.classList.add("ind");
   }
+  bar.append(fill);
+  wrap.append(bar);
+  const status = uiNode("span", "note", DEP_ACTIVE.message || t("st_preparing"));
+  status.id = "depprogmsg";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  wrap.append(status);
+  const btn = uiNode("button", "btn ghost small", t("btn_cancel"));
+  btn.id = "depprogcancel";
+  btn.setAttribute("aria-label", t("btn_cancel") + " · " + depName(DEP_ACTIVE.id));
+  btn.type = "button";
+  btn.disabled = !!DEP_ACTIVE.cancelling;
+  btn.onclick = cancelDep;
+  wrap.append(btn);
+  return wrap;
+}
+
+function updateDepProgress() {
+  const msg = document.getElementById("depprogmsg");
+  if (!msg || !DEP_ACTIVE) return;
+  msg.textContent = DEP_ACTIVE.message || t("st_preparing");
+  const bar = document.getElementById("depprogbar");
+  const fill = document.getElementById("depprogfill");
+  const pct = DEP_ACTIVE.pct;
+  if (bar && fill) {
+    const determinate = typeof pct === "number" && !DEP_ACTIVE.cancelling;
+    bar.classList.toggle("ind", !determinate);
+    fill.style.width = determinate ? Math.max(0, Math.min(100, pct)) + "%" : "";
+  }
+  const btn = document.getElementById("depprogcancel");
+  if (btn) btn.disabled = !!DEP_ACTIVE.cancelling;
+}
+
+function renderEnvInstall() {
+  const inst = document.getElementById("envinstall");
+  if (!inst || !ENV || !ENV.environment) return;
+  const e = ENV.environment;
+  const installable = Array.isArray(ENV.installable) ? ENV.installable : [];
+  const win = installable.length > 0;
+  const managed = (e.managed && typeof e.managed === "object") ? e.managed : {};
+  const canInstall = id => win && installable.indexOf(id) >= 0;
+
+  // 已检测到可用，就清掉之前的失败提示
+  if (e.sdk_version) delete DEP_ERRORS.sdk;
+  if (e.ffmpeg) delete DEP_ERRORS.ffmpeg;
+
+  const nodes = [];
+  const note = uiNode("div", "note", win
+    ? tf("env_install_limits", { dir: ENV.tools_dir || "—" })
+    : t("env_install_nonwin"));
+  note.style.marginTop = "8px";
+  note.style.lineHeight = "1.65";
+  nodes.push(note);
+
+  const addWarn = (id, hint) => {
+    const box = uiNode("div", "box warn");
+    box.style.marginTop = "8px";
+    const err = DEP_ERRORS[id];
+    if (err) {
+      // 错误行放在链接/命令上方，文案里的“下方链接”才与实际一致；去掉
+      // 后端错误自带句末标点，避免模板再拼一个句号变成两个。
+      const errText = String(err).trim().replace(/[。.!！?？]+$/u, "");
+      const errLine = uiNode("div", "note", tf("env_install_fail_hint", { err: errText }));
+      errLine.style.marginTop = "6px";
+      errLine.style.whiteSpace = "pre-wrap";
+      errLine.style.color = "var(--err-ink)";
+      errLine.setAttribute("role", "alert");
+      box.append(errLine);
+    }
+    const row = uiNode("div", "row");
+    row.style.flexWrap = "wrap";
+    row.style.gap = "8px";
+    row.append(uiNode("span", "", hint));
+    if (canInstall(id) && !depActive(id)) {
+      const btn = uiNode("button", "btn primary small", t("env_install_btn"));
+      btn.type = "button";
+      btn.disabled = depAnyActive();
+      btn.setAttribute("aria-label", t("env_install_btn") + " · " + depName(id));
+      if (btn.disabled) btn.title = t("env_install_busy");
+      btn.onclick = () => installDep(id);
+      row.append(btn);
+    }
+    if (win && (id === "ffmpeg" || id === "7zip")) {
+      row.append(depCopyButton(id === "ffmpeg" ? "winget install Gyan.FFmpeg" : "winget install 7zip.7zip", depName(id)));
+    }
+    row.append(depPageLink(id));
+    box.append(row);
+    if (depActive(id)) box.append(depProgressNode());
+    nodes.push(box);
+  };
+
+  if (!e.sdk_version) addWarn("sdk", t("install_sdk_hint"));
+  if (!e.ffmpeg) addWarn("ffmpeg", t("install_ffmpeg_hint"));
+  if (!e.java) {
+    const jbox = uiNode("div", "box warn");
+    jbox.style.marginTop = "8px";
+    const jrow = uiNode("div", "row");
+    jrow.style.flexWrap = "wrap";
+    jrow.style.gap = "8px";
+    jrow.append(uiNode("span", "", "Java · " + t("env_java_miss")));
+    jrow.append(depPageLink("java"));
+    jbox.append(jrow);
+    nodes.push(jbox);
+  }
+  if (!e.sevenzip) addWarn("7zip", t("install_7z_hint"));
+
+  for (const id of ["sdk", "ffmpeg"]) {
+    if (!managed[id]) continue;
+    const row = uiNode("div", "row");
+    row.style.marginTop = "8px";
+    row.style.flexWrap = "wrap";
+    row.style.gap = "8px";
+    row.append(uiNode("span", "note", depName(id) + " · " + t("env_install_managed")));
+    const rem = uiNode("button", "btn ghost small", t("env_install_remove"));
+    rem.type = "button";
+    rem.disabled = depAnyActive() || QUEUE_ACTIVE;
+    rem.setAttribute("aria-label", t("env_install_remove") + " · " + depName(id));
+    if (rem.disabled) rem.title = t("env_install_busy");
+    rem.onclick = () => uninstallDep(id);
+    row.append(rem);
+    nodes.push(row);
+  }
+
+  inst.replaceChildren(...nodes);
+}
+
+async function installDep(id) {
+  if (depAnyActive()) { toast(t("env_install_busy")); return; }
+  const agreed = await depDisclaimerPromise();
+  if (!agreed) return;
+  delete DEP_ERRORS[id];
+  const d = await api("/api/env/install", { id, disclaimer_ack: true });
+  if (!d || d.ok !== true || typeof d.job !== "string" || !d.job) {
+    DEP_ERRORS[id] = apiErr(d, t("unknown_error"));
+    await loadEnv();
+    renderEnvInstall();
+    return;
+  }
+  DEP_ACTIVE = { id, jobId: d.job, status: "queued", message: t("st_queued"),
+                 pct: null, cancelling: false };
+  renderEnvInstall();
+  pollDepInstall(d.job, id);
+}
+
+async function pollDepInstall(jobId, id) {
+  const seq = ++DEP_SEQ;
+  let since = 0;
+  while (DEP_ACTIVE && DEP_ACTIVE.jobId === jobId && DEP_ACTIVE.id === id && seq === DEP_SEQ) {
+    const d = await api("/api/job/" + encodeURIComponent(jobId) + "?since=" + since, undefined, "GET");
+    if (seq !== DEP_SEQ || !DEP_ACTIVE || DEP_ACTIVE.jobId !== jobId) return;
+    if (!d || d.ok !== true) {
+      DEP_ACTIVE = null;
+      DEP_ERRORS[id] = apiErr(d, t("unknown_error"));
+      await loadEnv();
+      renderEnvInstall();
+      return;
+    }
+    if (typeof d.next === "number") since = d.next;
+    if (Array.isArray(d.logs)) {
+      for (const l of d.logs) {
+        if (!l || typeof l !== "object") continue;
+        const text = trLog(l);
+        if (text) DEP_ACTIVE.message = text;
+        if (l.params && typeof l.params.pct === "number") {
+          DEP_ACTIVE.pct = Math.max(0, Math.min(100, l.params.pct));
+        } else if (l.code && l.code !== "dep_download") {
+          DEP_ACTIVE.pct = null;
+        }
+      }
+    }
+    const status = String(d.status || "");
+    if (status === "done") {
+      DEP_ACTIVE = null;
+      toast(tf("env_install_done", { name: depName(id) }));
+      await loadEnv();
+      return;
+    }
+    if (status === "error" || status === "canceled" || (status !== "running" && status !== "queued")) {
+      DEP_ACTIVE = null;
+      if (status === "error") {
+        DEP_ERRORS[id] = trError({
+          code: d.error_code, params: d.error_params,
+          message: (typeof d.error === "string" && d.error) ? d.error : t("unknown_error"),
+        });
+        await loadEnv();
+        renderEnvInstall();
+      } else {
+        toast(t("st_cancelled"));
+        renderEnvInstall();
+      }
+      return;
+    }
+    DEP_ACTIVE.status = status;
+    updateDepProgress();
+    await new Promise(resolve => setTimeout(resolve, 700));
+  }
+}
+
+async function cancelDep() {
+  const jobId = DEP_ACTIVE && DEP_ACTIVE.jobId;
+  if (!jobId || DEP_ACTIVE.cancelling) return;
+  const prevMessage = DEP_ACTIVE.message;
+  DEP_ACTIVE.cancelling = true;
+  DEP_ACTIVE.message = t("st_stopping");
+  updateDepProgress();
+  const d = await api("/api/job/" + encodeURIComponent(jobId) + "/cancel", {});
+  if (!d || d.ok !== true) {
+    if (DEP_ACTIVE && DEP_ACTIVE.jobId === jobId) {
+      DEP_ACTIVE.cancelling = false;
+      DEP_ACTIVE.message = prevMessage;
+      toast(apiErr(d, t("unknown_error")));
+      updateDepProgress();
+    }
+  }
+}
+
+async function uninstallDep(id) {
+  if (depAnyActive() || QUEUE_ACTIVE) { toast(t("env_install_busy")); return; }
+  const name = depName(id);
+  const okay = await confirmDanger({
+    title: tf("env_install_remove_title", { name }),
+    message: t("env_install_remove_msg"),
+    confirmText: t("env_install_remove"),
+  });
+  if (!okay) return;
+  const d = await api("/api/env/uninstall", { id });
+  if (!d || d.ok !== true) { toast(apiErr(d, t("unknown_error"))); return; }
+  delete DEP_ERRORS[id];
+  toast(tf("env_install_removed", { name }));
+  await loadEnv();
+}
+
+/* 下载前必须先看清楚免责声明：每次下载都弹出，勾选确认后才放行 */
+function depDisclaimerPromise() {
+  return new Promise(resolve => {
+    const root = document.getElementById("depdisclaimermodal");
+    if (!root || !document.getElementById("depdisclaimercheck")
+        || !document.getElementById("depdisclaimerok")) {
+      resolve(false);
+      return;
+    }
+    if (DEP_DISC_RESOLVE) { resolve(false); return; }
+    DEP_DISC_RESOLVE = resolve;
+    const chk = document.getElementById("depdisclaimercheck");
+    const ok = document.getElementById("depdisclaimerok");
+    const body = document.getElementById("depdisclaimerbody");
+    const card = root.querySelector(".modal-card");
+    chk.checked = false;
+    chk.disabled = false;
+    ok.disabled = true;
+    DEP_DISC_LAST = document.activeElement;
+    root.classList.remove("hidden");
+    root.setAttribute("aria-hidden", "false");
+    // 先把滚动位置放回顶部，焦点给正文而不是最底部的复选框：
+    // 长译文/小窗口下，聚焦复选框会把正文自动滚出视野，用户可能没读就勾选。
+    if (card) card.scrollTop = 0;
+    if (body && typeof body.focus === "function") {
+      body.focus({ preventScroll: true });
+      if (card) card.scrollTop = 0;
+    } else {
+      chk.focus();
+    }
+  });
+}
+
+function initDepDisclaimerBindings() {
+  const discModal = document.getElementById("depdisclaimermodal");
+  if (!discModal) return;
+  const discChk = document.getElementById("depdisclaimercheck");
+  const discOk = document.getElementById("depdisclaimerok");
+  const discCancel = document.getElementById("depdisclaimercancel");
+  if (discChk && discOk) {
+    discChk.addEventListener("change", () => { discOk.disabled = !discChk.checked; });
+  }
+  if (discCancel) discCancel.addEventListener("click", () => closeDepDisclaimer(false));
+  if (discOk) discOk.addEventListener("click", () => closeDepDisclaimer(true));
+  discModal.querySelectorAll("[data-dep-disc-cancel]").forEach(el =>
+    el.addEventListener("click", () => closeDepDisclaimer(false)));
+}
+
+function syncDepInstallJob() {
+  if (DEP_ACTIVE && DEP_ACTIVE.jobId) return;
+  const active = (ENV && ENV.active_installs && typeof ENV.active_installs === "object")
+    ? ENV.active_installs : {};
+  for (const id of Object.keys(active)) {
+    if (id !== "sdk" && id !== "ffmpeg") continue;
+    const info = active[id];
+    if (!info || typeof info.job !== "string" || !info.job) continue;
+    DEP_ACTIVE = { id, jobId: info.job, status: info.status || "running",
+                   message: t(info.status === "queued" ? "st_queued" : "st_resumed"),
+                   pct: null, cancelling: false };
+    renderEnvInstall();
+    pollDepInstall(info.job, id);
+    return;
+  }
+}
+
+function closeDepDisclaimer(okay) {
+  const root = document.getElementById("depdisclaimermodal");
+  if (!root || root.classList.contains("hidden")) return;
+  const chk = document.getElementById("depdisclaimercheck");
+  if (okay && !(chk && chk.checked)) return;
+  root.classList.add("hidden");
+  root.setAttribute("aria-hidden", "true");
+  const resolve = DEP_DISC_RESOLVE;
+  DEP_DISC_RESOLVE = null;
+  const last = DEP_DISC_LAST;
+  DEP_DISC_LAST = null;
+  if (last && typeof last.focus === "function") { try { last.focus(); } catch (e) {} }
+  if (resolve) resolve(!!okay);
 }
 
 /* ===================== 路径浏览 / 探测 / 最近路径 ===================== */
@@ -1707,6 +2066,15 @@ async function refreshQueue() {
   const d = await api("/api/jobs");
   if (!d.ok) { panel.classList.add("hidden"); return; }
   const active = (d.jobs || []).filter(j => j.status === "running" || j.status === "queued");
+  const hasInstall = active.some(j => j.kind === "install");
+  const wasActive = QUEUE_ACTIVE;
+  QUEUE_ACTIVE = active.length > 0;
+  // 别的标签页/刷新前启动的安装任务：发现它结束就刷新环境状态；
+  // 发现它在跑而本页还没接上轮询，也刷新一次让 syncDepInstallJob 接回。
+  if (QUEUE_HAD_INSTALL && !hasInstall) loadEnv();
+  QUEUE_HAD_INSTALL = hasInstall;
+  if (hasInstall && !DEP_ACTIVE) loadEnv();
+  if (wasActive !== QUEUE_ACTIVE) renderEnvInstall();
   if (!active.length) { panel.classList.add("hidden"); return; }
   panel.classList.remove("hidden");
   const states = t("q_states");
@@ -2325,7 +2693,11 @@ function renderHistory() {
     const artifact = jobArtifact(job);
     const s = jobSummary(job);
     const inputPath = typeof s.input_path === "string" ? s.input_path : "";
-    const err = job.error ? String(job.error).split("\n")[0] : "";
+    let err = "";
+    if (job.error) {
+      err = trError({ code: job.error_code, params: job.error_params,
+                      message: String(job.error).split("\n")[0] });
+    }
     const sub = [];
     if (inputPath) sub.push(middleTruncate(inputPath, 54));
     if (s.lint_ok === true) sub.push("Lint ✓");
@@ -2956,8 +3328,28 @@ function initBindings() {
   document.getElementById("modalcancel").addEventListener("click", () => closeModal(false));
   document.getElementById("modalconfirm").addEventListener("click", () => closeModal(true));
   document.querySelector("#modalroot .modal-backdrop").addEventListener("click", () => closeModal(false));
+  // 依赖下载免责声明弹窗：勾选后才允许确认
+  initDepDisclaimerBindings();
   document.addEventListener("keydown", e => {
     if (e.key === "Escape") closeEnvPopover();
+    const disc = document.getElementById("depdisclaimermodal");
+    if (disc && !disc.classList.contains("hidden")) {
+      if (e.key === "Escape") { e.preventDefault(); closeDepDisclaimer(false); return; }
+      if (e.key === "Tab") {
+        const nodes = [
+          document.getElementById("depdisclaimercheck"),
+          document.getElementById("depdisclaimercancel"),
+          document.getElementById("depdisclaimerok"),
+        ].filter(n => n && !n.disabled);
+        if (nodes.length) {
+          const idx = nodes.indexOf(document.activeElement);
+          e.preventDefault();
+          if (e.shiftKey) nodes[idx <= 0 ? nodes.length - 1 : idx - 1].focus();
+          else nodes[(idx + 1) % nodes.length].focus();
+        }
+      }
+      return;
+    }
     const root = document.getElementById("modalroot");
     if (root && !root.classList.contains("hidden")) {
       if (e.key === "Escape") { e.preventDefault(); closeModal(false); return; }

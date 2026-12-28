@@ -10,6 +10,37 @@
 >
 > [2026-12-12 发版交接与复测步骤](HANDOFF-2026-12-12.md) · [D39](BACKLOG.md#d39) 待查。本机两个正式版程序使用默认临时目录时启动失败，改用独立临时目录后版本查询通过。
 
+## 2026-12-28 环境状态一键下载依赖（未发布，下个版本主项）
+
+设置 → 环境状态新增对 **Ren'Py SDK** 与 **FFmpeg** 的一键下载安装（仅 Windows）。7-Zip、Java 提供下载页（7-Zip 另有 winget 命令）；oxipng、pngquant 只在环境统计里显示是否就绪，没有安装入口。这些局限与“SDK 只下最新稳定版、老工程需旧版请手动指定”“不改 PATH / 不需管理员权限 / 可删除本工具下载的那份”都在环境状态卡片里直接写明。每次点击下载前会弹出**免责声明**，必须勾选“我已阅读并理解”后才能继续。
+
+1. **下载与安装核心**：新增 `rtools/depinstall.py`。只接受内置白名单 `sdk` / `ffmpeg` 两个 id（不接受 URL）。**SDK** 从 GitHub 官方 `renpy/renpy` Release API 取最新稳定版 `renpy-<版本>-sdk.zip`；`renpy.org/dl/<版本>/checksums.txt` 必须通过内置 Ren'Py 发布 OpenPGP 公钥的验签（`rtools/openpgp.py` + `rtools/renpy_release.py`，公钥指纹固定），再按签名保护的正文取 SHA-256；GitHub Release 资产摘要若存在也必须一致，缺失不阻断（信任锚是签名）。下载优先 renpy.org，失败可退到 GitHub Release 资产。**FFmpeg** 来自 ffmpeg.org 下载页列出的第三方 Gyan.dev 完整构建（GyanD/codexffmpeg Release，不是 FFmpeg 项目官方发布），版本须为稳定数字版本；SHA-256 必须同时等于 GitHub Release 资产摘要和 Microsoft WinGet 仓库（`microsoft/winget-pkgs`）的 `Gyan.FFmpeg` 安装清单哈希，清单用窄解析器 `rtools/winget_manifest.py` 读取（不引入 PyYAML）。WinGet 未收录该版本时明确报 `dep_manifest_missing` 并提示稍后重试，不静默装旧版。仓库内不再逐版本固定哈希；只有 Ren'Py 轮换签名公钥、WinGet 清单结构或发布路径变化时才需改代码。验签失败、清单无效、镜像/字段不一致或取不到校验值都拒绝，绝不降级为不校验。
+2. **下载边界**：元数据与下载的每一跳跳转都只允许白名单 HTTPS 主机（api.github.com / raw.githubusercontent.com / github.com / GitHub 下载 CDN / renpy.org），由自定义 redirect handler 在发出下一步前拒绝；单个下载包上限 600 MiB；下载前按压缩包 4 倍估算初始空间；暂时性元数据/下载失败自动重试一轮。解析来源和建立下载连接都放到后台线程轮询取消，连接/重试退避期间点取消不必等 30–60 秒超时。解压前读取 zip 中央目录：条目上限 6 万、解压后总量上限 2 GiB，并按解压后总量复核磁盘空间（防异常大包/解压炸弹）；超 6 小时的残留 staging 自动清理；`.old-*` 旧安装备份不再按时间删除。
+3. **落位与回滚**：装到 `~/.renpyslim/tools`（`RENPYSLIM_HOME` 可隔离）。下载进同盘临时 staging → 校验 → 复用 `archives.extract_archive` 安全解压 → 本机有可用 Windows Defender 时扫描（报威胁中止；扫描器不可用/出错则跳过并记 `dep_scan_skip`）→ 实际试跑版本命令（SDK 与 FFmpeg 输出都须包含源版本号）→ 给最终 payload 的 exe/dll/pyd 写 Mark-of-the-Web（`ZoneId=3`；失败只记日志）→ 旧目录改名备份、新目录换入。FFmpeg 的 exe 移动进 payload，不再复制第二份。换入失败尽力改回旧目录；自动恢复也失败时错误里给出备份路径并保留备份。取消/失败清 staging，不执行下载来的安装器，不写 PATH/注册表；取消若落在换入完成的瞬间，任务按 `done` 收尾，不误报“已取消”。
+4. **工具发现与卸载范围**：`toolpath.find_ffmpeg/find_ffprobe` 候选纳入 `tools/ffmpeg`；`packager.find_sdk()` 通过 `_managed_sdk_candidates()` 只读发现 `tools/sdk/*`（不写配置；POSIX 上只认可当前平台能执行启动器的目录，避免共享 home 里 Windows SDK 的 `.exe` 遮蔽原生 SDK）。SDK 安装时在 `tools/sdk` 根部写 `.renpyslim-sdk.json` 记录版本目录，卸载只删清单记录的目录和标记，其他手工文件保留，根为空才 `rmdir`；旧布局无清单且只有一个 SDK 目录时才删该目录。安装/删除 FFmpeg 后清 `scanner` 的 ffprobe 缓存与 `audio_optimizer` 的编码器缓存。
+5. **接口与任务**：新增 `POST /api/env/install`、`POST /api/env/uninstall`（自动经过本机来源/会话令牌中间件）；安装接口要求 `disclaimer_ack=true`（仅为调用方自报确认位，不证明有人阅读）。安装复用重任务队列（`kind=install`）与 `/api/job/{id}` 的进度、取消、历史；同一依赖已有安装任务时返回既有 job id，不重复排队；`/api/env` 返回 `active_installs`，刷新/多标签可重新接上轮询；安装登记与卸载删除由 `_ENV_OP_LOCK` 互斥，任意任务（含只读分析）运行/排队时拒绝卸载。`/api/env` 另外返回 `installable`、`tools_dir` 与 `environment.managed`。预期的 `DepInstallError` 只出人话错误，不写崩溃转储；`DepInstallError` 带稳定 `code` 与 `params`，接口返回 `error_code`/`error_params`，任务对象和 `jobs.json` 同步保存（安装取消用 `dep_cancelled`）。
+6. **界面、免责声明与八语**：设置页为缺项显示“一键下载并安装”、进度条/取消、失败原因 + 下载页（7-Zip/FFmpeg 另有 winget 命令）；受管项显示“由本工具下载”与删除确认。每次下载弹出独立免责声明弹窗：初始焦点在正文、确认按钮默认禁用、勾选后才启用、焦点陷阱、Esc/遮罩可取消、关闭恢复焦点；八语正文写明 SDK 官方来源、FFmpeg 第三方 Gyan.dev（GyanD/codexffmpeg）构建、Ren'Py checksums 的 OpenPGP 验签、FFmpeg 与 WinGet 安装清单的哈希互核、安装时会运行下载包版本命令自检、不运行安装器、不保证安全无毒、风险自担。下载轮询只原地更新进度，不重建环境卡；队列轮询发现其他标签页安装任务出现/结束会刷新环境；安装历史标题只存产品名。依赖进度日志 code 7 个（`dep_unpinned` 已删），任务种类与 4 个免责声明文案补齐八语；另有 22 个依赖错误码（`ERROR_CODES`；新增 `dep_signature_failed`、`dep_manifest_missing`、`dep_manifest_invalid`，删除 `dep_pin_mismatch`）八语模板，前端 `trError()` 优先按 `error_code` 翻译，中文界面保留后端中文原文；环境卡片八语都写明受管版本要更新须先删除再重新下载。
+7. **回归测试**：`tests/test_depinstall.py` 54 条离线用例（来源解析、PGP 成功/失败分支、WinGet 清单与 GitHub 摘要核对、下载校验/换源/重试/超限/重定向拒绝、解压预检、落位、回滚失败保留备份、取消、受管发现、缓存清理、Web 安装/卸载/令牌/占用/排队/幂等/`disclaimer_ack`）；`tests/test_openpgp.py` 6 条（真实 8.6.2 官方签名样本、篡改/缺签名/错指纹/Hash 头不符/坏 armor）；`tests/test_winget_manifest.py` 8 条（真实 WinGet Gyan.FFmpeg 9.1 清单、多安装项选择、错版本/错哈希/缺安装项/冲突）；`tests/test_dep_disclaimer.py` 4 条静态门禁（八语正文改查 Gyan.dev/OpenPGP/WinGet/checksums.txt，且不含 BtbN）+ `tests/ui_workflows.cjs` DOM 行为测试；`tests/test_i18n.py` 5 条（含 22 个依赖错误码八语与占位符）；`tests/test_log_i18n.py` 5 条；`tests/test_jobstore.py` 17 条（含错误码落盘）。本轮依赖相关定向 Python 用例共 **82** 条。新增官方 8.6.2 签名 checksums 与 WinGet Gyan.FFmpeg 9.1 installer 清单作为 `tests/fixtures/` fixture。
+
+**真实联网验收（临时 `RENPYSLIM_HOME` / 系统临时目录，不写用户数据目录；本轮在 Ren'Py OpenPGP 验签与 FFmpeg WinGet 清单核对落地后复验）**：
+
+- FFmpeg：解析到 Gyan.dev 9.1 完整构建 `ffmpeg-9.1-full_build.zip`（264,268,459 B；GitHub Release digest 与 WinGet 清单哈希一致，且清单内 x64 zip 安装项匹配同一 URL），本轮下载+解压+版本自检+落位耗时 **12.65s**；落位 `tools/ffmpeg`（`ffmpeg.exe` 231,078,400 B、`ffprobe.exe` 230,862,848 B、`LICENSE`/`README.txt`），版本自检通过。本机有 Defender CLI 但扫描在受限环境不可用（`dep_scan` 后 `dep_scan_skip`）；两个 exe 均实测读到 `ZoneId=3` 的 Mark-of-the-Web（HostUrl 为 GyanD 下载地址）；卸载成功。
+- Ren'Py SDK：解析到 8.6.2 官方 zip（164,555,105 B；renpy.org `checksums.txt` 通过内置公钥 OpenPGP 验签，SHA-256 与 GitHub Release 资产摘要一致），本轮耗时 **12.99s** 落位 `tools/sdk/renpy-8.6.2-sdk`；版本自检通过；抽查落位后的 `renpy.exe`/`python.exe` 等带 `ZoneId=3` 标记；卸载后只删该版本目录并清空受管根。
+- 门禁：`ruff --select F,E9` 通过、`node --check web/static/app.js` 与 `i18n.js` 通过、`node tests/ui_workflows.cjs` 通过、`python -m pip check` 通过；全量 `pytest tests -q` 为 **889 passed, 23 skipped, 1 warning, 0 failed**（收集 912 条；在最终代码上完整执行）。本功能定向 82 条通过；新增 `tests/test_openpgp.py`（6）与 `tests/test_winget_manifest.py`（8）。
+- **无头浏览器与系统无障碍验收（Chromium）**：真实页面（本地临时静态服务）+ Playwright 路由桩（SDK 下载 35% 进度/完成、FFmpeg `dep_checksum_failed`）；**25 项浏览器检查全部通过**，覆盖会话令牌、更新提示、新免责声明文案（Gyan.dev/OpenPGP/WinGet）、初始焦点/未勾选/禁用、ariaSnapshot 与 `Accessibility.getFullAXTree`、焦点陷阱、Esc 恢复焦点、390×640 小屏滚回正文顶部与卡片可滚动、勾选、35% 进度、受管状态/删除按钮、英文错误码翻译和 role=alert；页面无未捕获 JS 错误。另用离屏有头 Chromium + PowerShell UIAutomationClient 读取 Windows 系统无障碍树：环境卡片一键安装按钮、弹窗 Window/dialog 名称、CheckBox、Button 及确认按钮初始禁用 **3/3 通过**。证据见 [浏览器与 UIA 证据](evidence/2026-12-28-depinstall-ui/README.md)。
+- 限制：**真实 Windows Narrator 语音未启动**；本轮用 Windows UI Automation（读屏器消费的同一系统无障碍接口）验证角色、名称与禁用状态，并用 Chromium 无障碍树和实际键盘/焦点行为验证流程。FFmpeg 没有发布方签名，信任 Gyan 发布方 + WinGet 清单维护方两个来源；WinGet 未收录的新版需等待或手动安装；Ren'Py 公钥轮换时需要更新工具；Defender 扫描是 best-effort（不可用/出错会跳过），不能保证第三方软件绝对安全。
+
+### 2026-12-28 三席交叉审查
+
+对一键下载功能做了安全 / 逻辑鲁棒性 / 界面与文案三席独立只读审查（处置台账见
+[AUDIT-2026-12-28-DEPINSTALL-REVIEW.md](AUDIT-2026-12-28-DEPINSTALL-REVIEW.md)）。
+修复了 P1：弹窗初始焦点滚过正文、免责声明漏披露会运行下载包版本命令自检、
+FFmpeg 第三方 BtbN 构建被写成官方/双源；以及 P2：FFmpeg 磁盘峰值预检、回滚失败保留备份、
+安装/卸载竞态、刷新后接回安装任务、轮询重建环境卡丢焦点、安装历史标题硬编码、
+免责声明与 i18n 测试假绿。原残余项已在本轮清零：后端错误码/八语本地化、逐跳主机校验、固定哈希、
+Defender 扫描、Mark-of-the-Web、元数据/下载连接取消与换入后取消语义、受管 SDK 只删本版本、POSIX
+受管 SDK 过滤、更新需先删除提示都有代码与测试；无头 Chromium 实机验收 22 项通过。以上为上一轮记录：本轮已实现 Ren'Py OpenPGP 验签与 FFmpeg WinGet 清单核对，并用 Windows UIA 补了读屏器同源的系统无障碍验收；Narrator 语音仍未实机启动。
+
 ## 2026-12-28 图标/符号字体兼容修复（《青芽季遇》tabler-icons 现场）
 
 现场：v0.21.0 对《青芽季遇》工程跑 `optimize --mode project --preset balanced --no-cache` 时，

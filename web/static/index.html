@@ -774,6 +774,23 @@
   </div>
 </div>
 
+<!-- 依赖下载前免责声明弹窗（必须勾选确认才能继续） -->
+<div id="depdisclaimermodal" class="modal hidden" aria-hidden="true">
+  <div class="modal-backdrop" data-dep-disc-cancel></div>
+  <div class="modal-card modal-disclaimer" role="dialog" aria-modal="true" aria-labelledby="depdisclaimertitle" aria-describedby="depdisclaimerbody">
+    <h3 id="depdisclaimertitle" data-i18n="dep_disc_title">下载第三方软件前请阅读</h3>
+    <div id="depdisclaimerbody" class="modal-msg" data-i18n="dep_disc_body" tabindex="-1"></div>
+    <label class="disclaimer-check">
+      <input type="checkbox" id="depdisclaimercheck">
+      <span data-i18n="dep_disc_check">我已阅读并理解以上说明，仍要继续下载</span>
+    </label>
+    <div class="row modal-actions">
+      <button type="button" class="btn ghost" id="depdisclaimercancel" data-i18n="btn_cancel">取消</button>
+      <button type="button" class="btn primary" id="depdisclaimerok" data-i18n="dep_disc_confirm" disabled>同意并继续下载</button>
+    </div>
+  </div>
+</div>
+
 <!-- 文件夹打包为 .rpa 弹窗 -->
 <div id="packrpamodal" class="modal hidden" aria-hidden="true">
   <div class="modal-backdrop" onclick="closePackRpaModal()"></div>

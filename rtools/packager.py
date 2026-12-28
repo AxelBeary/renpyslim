@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Optional
@@ -162,7 +163,7 @@ def save_config(cfg: dict) -> None:
 
 
 def find_sdk(explicit: Optional[str] = None) -> Optional[str]:
-    """定位 Ren'Py SDK：用户指定 > 配置文件 > 常见安装位置。"""
+    """定位 Ren'Py SDK：用户指定 > 配置文件 > 一键安装的受管目录 > 常见安装位置。"""
     if explicit and sdk_mod.is_sdk_dir(explicit):
         _remember_sdk(explicit)
         return explicit
@@ -171,6 +172,11 @@ def find_sdk(explicit: Optional[str] = None) -> Optional[str]:
     remembered = cfg.get("sdk_path")
     if remembered and sdk_mod.is_sdk_dir(remembered):
         return remembered
+
+    # 一键安装的受管 SDK：只在用户没有显式指定 / 已记住可用 SDK 时才看，
+    # 不写回配置（删掉受管目录后不会留下指向幽灵路径的配置）。
+    for managed in _managed_sdk_candidates():
+        return managed
 
     # 常见位置按平台给：Windows 的老猜测列表在 POSIX 上毫无意义，
     # 反过来 Linux 的 ~/renpy 之类也不该塞进 Windows 的搜索顺序里。
@@ -194,6 +200,36 @@ def find_sdk(explicit: Optional[str] = None) -> Optional[str]:
             _remember_sdk(str(g))
             return str(g)
     return None
+
+
+def _managed_sdk_candidates() -> list[str]:
+    """扫描 toolpath.managed_sdk_root() 下当前平台真正可用的 SDK（按目录名排序）。
+
+    POSIX 上共享 home 可能带着 Windows 端下载的 SDK：那种目录里的 renpy.sh
+    往往没有执行位，直接返回会让“版本未知”的受管 SDK 压过本机原生 SDK。
+    """
+    root = toolpath.managed_sdk_root()
+    if not root.is_dir():
+        return []
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return []
+    found: list[str] = []
+    for child in children:
+        if child.is_dir() and _managed_sdk_usable(str(child)):
+            found.append(str(child))
+    return found
+
+
+def _managed_sdk_usable(path: str) -> bool:
+    if sys.platform == "win32":
+        return sdk_mod.is_sdk_dir(path)
+    try:
+        sdk_mod.require_launcher(path)
+        return True
+    except Exception:  # noqa: BLE001 - 不可执行的启动器在 POSIX 上直接跳过
+        return False
 
 
 def _remember_sdk(path: str) -> None:

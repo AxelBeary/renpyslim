@@ -65,6 +65,17 @@ rtools/            核心引擎（不依赖 Web/CLI，可独立调用与测试�
   verifier.py      官方 lint 验证（全分支 suspects 键、cp936 解码回退）
   rpa.py           RPA 封包读写（白名单反序列化，新旧格式自适应，改名替换重建）
   sdk.py           SDK 启动器解析（renpy.exe / renpy.sh 统一口径、执行位人话提示）
+  toolpath.py      外部工具统一发现（PATH → App Paths → 注册表 → 常见安装位）；
+                    受管目录 ~/.renpyslim/tools 也纳入 ffmpeg/ffprobe 查找
+  depinstall.py    设置页一键下载依赖（仅 Windows：Ren'Py SDK / FFmpeg）：
+                    内置白名单；Ren'Py 官方 checksums 的 OpenPGP 验签；
+                    FFmpeg 的 WinGet 安装清单哈希 + GitHub 摘要互核；逐跳主机校验
+                    + 体积上限 + 安全解压 + Defender 扫描（可用时）+ 版本自检
+                    + Mark-of-the-Web 后整体落位；结构化错误码；
+                    只装到工具数据目录，不改 PATH / 注册表
+  openpgp.py       极窄 OpenPGP clearsign 验签器（RSA + SHA-2，固定公钥指纹）
+  renpy_release.py 内嵌 Ren'Py 发布公钥/指纹与 checksums 校验入口
+  winget_manifest.py WinGet installer YAML 的窄解析器（只取校验所需字段）
   archives.py      zip/7z/RAR/tar 系解压（GBK 中文名还原、密码编码重试、安全解压）、
                    成品定位、回包（跟随输入格式）、zip/tar 执行位往返（POSIX）
   packager.py      SDK 发现、官方打包调度（平台非空/合法校验）、RPA 归档配置注入、用户配置
@@ -258,6 +269,73 @@ Web 侧另有两处平台分支，都在 `web/app.py`：`_local_path` 的 POSIX 
 **安全红线不因平台分层而改变**——工作副本、没变小不替换、引用门控、引擎目录保护
 （`renpy/`、`lib/`、`assets/x-renpy/`）四条的判定与实现与平台无关，
 POSIX 分支只是把"根"和"怎么调用外部程序"换了个写法，没有放宽任何一条。
+
+### 环境状态一键下载依赖（Windows，2026-12-28）
+
+设置页「环境状态」的**一键下载安装**只覆盖 Ren'Py SDK 与 FFmpeg 两项，仅 Windows 开放；
+7-Zip、Java 提供下载页（7-Zip 另有 winget 命令），oxipng、pngquant 只在环境统计里显示是否就绪，
+没有安装入口。边界与实现：
+
+- **免责声明门禁**：每次点击下载前弹出八语免责声明；初始焦点在正文且卡片滚回顶部、勾选默认
+  未选中、确认按钮默认禁用、焦点在弹窗内循环；Esc/遮罩/取消关闭并恢复原焦点。正文写明 SDK
+  来自 Ren'Py 官方、FFmpeg 来自 ffmpeg.org 清单里的第三方 Gyan.dev 构建、安装时会先在临时目录
+  运行下载包的版本命令确认可启动、不运行安装器。API 要求 `disclaimer_ack=true`，但这是调用方
+  自报的确认位，只防误调用，不能证明有人阅读；服务端不保存“弹窗已展示”的证据。
+- **入口与互斥**：`POST /api/env/install` 与 `/api/env/uninstall` 只收 `id ∈ {sdk, ffmpeg}`，
+  不接受 URL；写接口走同一套本机 Host/Origin 校验与会话令牌中间件。安装登记与卸载删除由
+  `_ENV_OP_LOCK` 互斥；同一依赖已有运行/排队中的安装任务时，安装接口返回既有 job id（不重复
+  排队）；`/api/env` 返回 `active_installs`，页面刷新/多标签后前端重新接上轮询。卸载在任何任务
+  运行或排队（含不入队的只读分析）时拒绝。
+- **来源与完整性（不靠本仓库逐版本 pin）**：
+  SDK 从 GitHub 官方 `renpy/renpy` Release API 取最新稳定版的 `renpy-<版本>-sdk.zip` 资产；
+  `renpy.org/dl/<版本>/checksums.txt` 先由 `openpgp.py` 用内置 Ren'Py 发布公钥验签（指纹固定，
+  来源见 `renpy_release.py`），再从签名保护的正文取 SDK 的 SHA-256。GitHub 资产摘要若存在也必须
+  一致；缺失不阻断，因为信任锚是签名。下载优先 renpy.org，失败退回 GitHub 资产地址。
+  FFmpeg 从 ffmpeg.org 下载页列出的第三方 Gyan.dev 构建（`GyanD/codexffmpeg` Release）取最新
+  稳定版 `ffmpeg-<版本>-full_build.zip`；哈希来自 `microsoft/winget-pkgs` 的 `Gyan.FFmpeg`
+  installer 清单（`winget_manifest.py` 的窄解析器），并且必须等于该 Release 的 GitHub 资产摘要。
+  两个来源不一致、清单结构不符或 GitHub 摘要缺失都拒绝。WinGet 清单由该仓库维护者随版本更新，
+  所以不用在本仓库登记每个版本；WinGet 尚未收录的新版会被明确拒绝（`dep_manifest_missing`），
+  不会静默装旧版。只有 Ren'Py 轮换签名公钥、WinGet 清单结构或发布路径变化时才需要改代码。
+  Ren'Py 信任其发布签名私钥；FFmpeg 信任发布方与 WinGet 清单维护方两个来源；没有绝对安全。
+  元数据与下载的每一跳跳转都由自定义 redirect handler 校验（不是只看最终 URL），只允许白名单
+  HTTPS 主机（api.github.com / raw.githubusercontent.com / github.com / GitHub 下载 CDN / renpy.org）；
+  元数据与暂时性下载失败自动重试一轮，重试退避和建立连接都可被取消。
+- **落位**：`~/.renpyslim/tools`（`RENPYSLIM_HOME` 可隔离）——`tools/ffmpeg/` 放
+  `ffmpeg.exe`/`ffprobe.exe`/许可文件，`tools/sdk/` 放版本目录。下载进同盘临时 staging →
+  SHA-256 校验 → `archives.extract_archive` 安全解压 → 本机有可用 Windows Defender 时扫描
+  （报威胁中止，扫描器不可用/出错则跳过并记 `dep_scan_skip`）→ 实际试跑版本命令 → 给最终
+  payload 的 exe/dll/pyd 等写 Mark-of-the-Web（`ZoneId=3`，写入失败只记日志不阻断）→ 旧目录
+  先改名备份、新目录换入（失败尽力改回旧目录）→ 清 staging；FFmpeg 的 exe 采用移动进 payload，
+  不再复制第二份。若换入失败且自动恢复旧目录也失败，错误文本会给出备份路径；`.old-*` 目录不再
+  按时间自动清理，留给用户手工恢复。取消/失败不会留下新的正式目录；若取消落在换入已完成的
+  瞬间，任务按成功（`done`）收尾，不能把已装好的依赖报成“已取消”。
+- **下载边界与校验**：单个包下载上限 600 MiB；下载前按压缩包 4 倍估算初始所需空间，解压前
+  读 zip 中央目录：条目数上限 6 万、解压后总量上限 2 GiB，并按解压后总量复核磁盘空间；解压后
+  版本自检输出必须包含源元数据里的版本号（FFmpeg 只接受稳定版本号；Gyan zip 的版本自检通过
+  后只保留 ffmpeg/ffprobe 与许可文件）。超 6 小时的残留 staging 自动清理。
+- **卸载范围**：FFmpeg 只删 `tools/ffmpeg`；SDK 安装时在 `tools/sdk` 根部写
+  `.renpyslim-sdk.json` 记录本次版本目录，卸载只删清单记录的目录和标记（旧布局无清单且
+  只有一个 SDK 目录时才删该目录），根下其他文件/目录保留，最后只在空目录时 `rmdir` 根；
+  拒绝符号链接/越界子目录。POSIX 上受管 SDK 候选用当前平台可执行的启动器校验（无执行位的
+  共享 Windows SDK 不会遮蔽原生 SDK）。
+- **任务与前端**：复用重任务队列（`kind=install`）与 `/api/job/{id}` 的进度、取消、历史；
+  预期失败（`DepInstallError`，网络/校验/磁盘/来源变化）只出人话错误，不写崩溃转储。安装历史
+  标题只存产品名，由任务历史的种类标签本地化；`DepInstallError` 带稳定 `code`（必要参数在
+  `params`），接口返回 `error_code`/`error_params`，任务对象与 `jobs.json` 同步保存，安装任务
+  取消使用 `dep_cancelled`。前端 `trError()` 用八语 `ERROR_CODES` 翻译；中文界面保留后端原文，
+  其他语言用模板，缺 code 时回退原文。下载轮询只原地更新进度文本/进度条/取消按钮，不重建
+  整块环境卡（避免焦点与点击丢失）；队列轮询发现其他标签页的安装任务出现/结束时会刷新环境
+  状态。
+- **发现**：`toolpath.find_ffmpeg/find_ffprobe` 的候选目录与 `packager.find_sdk()`
+  （`_managed_sdk_candidates()`，只读不写配置）纳入受管目录；装完后 Web 层清掉
+  `scanner` 的 ffprobe 缓存与 `audio_optimizer` 的编码器缓存，避免"灯亮了任务还说没有工具"。
+- **局限在界面写明**：仅 Windows、仅两项、下载与解压占用、网络访问 GitHub/renpy.org 可能慢、
+  最新稳定版不保证适配老工程、第三方软件不保证绝对安全无毒、不写 PATH/注册表、可删除
+  本工具下载的那份；已安装受管版本要更新须先删除再重新下载（卡片文案已注明）；下载失败
+  退回下载页，7-Zip/FFmpeg 另有 winget 命令。FFmpeg 依赖 WinGet 仓库已收录该版本，刚发布的新版
+  可能要等清单更新；Ren'Py 签名公钥轮换或 WinGet 清单格式变化时需要更新工具；Defender 扫描是
+  best-effort，失败/不可用会跳过。
 
 ## 4. 安全红线（修改任何代码前先读这里）
 

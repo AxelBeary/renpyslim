@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "web" / "static"
 RT = ROOT / "rtools"
-MODULES = ("pipeline.py", "apk.py", "font_tool.py")
+MODULES = ("pipeline.py", "apk.py", "font_tool.py", "depinstall.py")
 LANGS = ("zh", "en", "ru", "es", "pt", "tr", "de", "fr")
 
 _CALL = re.compile(r"p\.emit\(")

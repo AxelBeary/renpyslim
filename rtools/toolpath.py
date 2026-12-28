@@ -29,6 +29,29 @@ def _exe_name(stem: str) -> str:
     return stem + ".exe" if _is_windows() else stem
 
 
+# ---------------------------------------------------------------- 受管工具目录
+
+def data_home() -> Path:
+    """本工具的数据目录：RENPYSLIM_HOME（测试/便携隔离用）或 ~/.renpyslim。"""
+    env = os.environ.get("RENPYSLIM_HOME", "").strip()
+    return Path(env) if env else Path.home() / ".renpyslim"
+
+
+def managed_tools_dir() -> Path:
+    """本工具自己下载的依赖统一放这里：不写 PATH、不写注册表，删掉即还原。"""
+    return data_home() / "tools"
+
+
+def managed_ffmpeg_dir() -> Path:
+    """一键安装的 FFmpeg 目录（ffmpeg.exe / ffprobe.exe 直接放在这一层）。"""
+    return managed_tools_dir() / "ffmpeg"
+
+
+def managed_sdk_root() -> Path:
+    """一键安装的 Ren'Py SDK 根目录（其下每个子目录是一套 SDK）。"""
+    return managed_tools_dir() / "sdk"
+
+
 def _first_file(candidates: Iterable[Path]) -> Optional[str]:
     for path in candidates:
         if path.is_file():
@@ -177,27 +200,29 @@ def _winget_links() -> list[Path]:
 
 
 def find_ffmpeg() -> Optional[str]:
-    """找 ffmpeg：PATH → App Paths → 随程序携带的 bin → 常见安装位。"""
+    """找 ffmpeg：PATH → App Paths → 随程序携带的 bin → 受管目录 → 常见安装位。"""
     bundled = _bundled_bin_dirs()
+    managed = managed_ffmpeg_dir()
     return find_exe(
         ("ffmpeg",),
         app_path_entries=("ffmpeg.exe",),
-        windows_dirs=bundled + _winget_links() + [
+        windows_dirs=bundled + [managed] + _winget_links() + [
             Path(r"C:\ProgramData\chocolatey\bin"),
             Path(r"C:\ffmpeg\bin"),
         ],
-        unix_dirs=bundled + ["/opt/homebrew/bin", "/usr/local/bin"],
+        unix_dirs=bundled + [managed, "/opt/homebrew/bin", "/usr/local/bin"],
     )
 
 
 def find_ffprobe() -> Optional[str]:
     """找 ffprobe；找不到时退一步看 ffmpeg 旁边（两者同属一个发行包）。"""
     bundled = _bundled_bin_dirs()
+    managed = managed_ffmpeg_dir()
     hit = find_exe(
         ("ffprobe",),
         app_path_entries=("ffprobe.exe",),
-        windows_dirs=bundled,
-        unix_dirs=bundled,
+        windows_dirs=bundled + [managed],
+        unix_dirs=bundled + [managed],
     )
     if hit:
         return hit

@@ -1,0 +1,66 @@
+{
+  "title": "RenPySlim-UIA-1798450542325",
+  "checks": [
+    {
+      "name": "Windows UIA 能看到环境卡片的一键下载按钮",
+      "ok": true,
+      "detail": {
+        "controlType": "Button",
+        "name": "一键下载并安装 · Ren'Py SDK",
+        "enabled": true,
+        "offscreen": false,
+        "controlTypeId": 50000
+      }
+    },
+    {
+      "name": "Windows UIA 弹窗有可读名称/角色",
+      "ok": true,
+      "detail": {
+        "dialog": {
+          "controlType": "Window",
+          "name": "下载第三方软件前请阅读",
+          "enabled": true,
+          "offscreen": false,
+          "controlTypeId": 50032
+        },
+        "checkbox": {
+          "controlType": "CheckBox",
+          "name": "我已阅读并理解以上说明，仍要继续下载",
+          "enabled": true,
+          "offscreen": false,
+          "controlTypeId": 50002
+        },
+        "button": {
+          "controlType": "Button",
+          "name": "同意并继续下载",
+          "enabled": false,
+          "offscreen": false,
+          "controlTypeId": 50000
+        },
+        "cancel": {
+          "controlType": "Button",
+          "name": "取消",
+          "enabled": true,
+          "offscreen": false,
+          "controlTypeId": 50000
+        }
+      }
+    },
+    {
+      "name": "Windows UIA 确认按钮初始禁用",
+      "ok": true,
+      "detail": {
+        "controlType": "Button",
+        "name": "同意并继续下载",
+        "enabled": false,
+        "offscreen": false,
+        "controlTypeId": 50000
+      }
+    }
+  ],
+  "notes": [
+    "Chromium 以离屏的有头窗口运行并带 --force-renderer-accessibility；通过 PowerShell UIAutomationClient 读取；未启动 Narrator 语音。"
+  ],
+  "passed": 3,
+  "failed": 0
+}

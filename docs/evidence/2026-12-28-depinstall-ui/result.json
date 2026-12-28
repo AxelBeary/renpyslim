@@ -1,0 +1,142 @@
+{
+  "url": "http://127.0.0.1:53019",
+  "passed": 25,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "会话令牌已从地址栏移除",
+      "ok": true,
+      "detail": "http://127.0.0.1:53019/"
+    },
+    {
+      "name": "会话令牌已落到 sessionStorage",
+      "ok": true,
+      "detail": "present"
+    },
+    {
+      "name": "环境卡片显示更新需先删除的提示（中文）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "页面显示 SDK 一键下载入口",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "免责声明文案已更新为 Gyan.dev / OpenPGP / WinGet",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "弹窗初始焦点在免责声明正文",
+      "ok": true,
+      "detail": "depdisclaimerbody"
+    },
+    {
+      "name": "弹窗初始未勾选且确认按钮禁用",
+      "ok": true,
+      "detail": "{\"checked\":false,\"disabled\":true}"
+    },
+    {
+      "name": "无障碍树里弹窗有可读名称",
+      "ok": true,
+      "detail": "ariaSnapshot saved"
+    },
+    {
+      "name": "Chromium 完整无障碍树（Accessibility.getFullAXTree）含 dialog/checkbox/button",
+      "ok": true,
+      "detail": "{\"dialog\":true,\"checkbox\":true,\"buttonDisabled\":true}"
+    },
+    {
+      "name": "Tab 焦点陷阱留在弹窗内",
+      "ok": true,
+      "detail": "depdisclaimercheck,depdisclaimercancel,depdisclaimercheck,depdisclaimercancel,depdisclaimercheck"
+    },
+    {
+      "name": "Esc 关闭弹窗并把焦点还给安装按钮",
+      "ok": true,
+      "detail": "{\"id\":\"\",\"aria\":\"一键下载并安装 · Ren'Py SDK\"}"
+    },
+    {
+      "name": "小屏打开时弹窗滚回正文顶部",
+      "ok": true,
+      "detail": "{\"cardTop\":0,\"cardOverflow\":155,\"bodyTop\":0,\"bodyOverflow\":0,\"active\":\"depdisclaimerbody\"}"
+    },
+    {
+      "name": "小屏打开时焦点仍在正文",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "小屏下弹窗卡片确实可滚动（能滚到勾选框）",
+      "ok": true,
+      "detail": "{\"cardTop\":0,\"cardOverflow\":155,\"bodyTop\":0,\"bodyOverflow\":0,\"active\":\"depdisclaimerbody\"}"
+    },
+    {
+      "name": "复选框有可访问名称",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "勾选后确认按钮可用",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "下载进度文案显示 35%",
+      "ok": true,
+      "detail": "正在下载 Ren'Py SDK 8.6.2：35%"
+    },
+    {
+      "name": "安装完成后显示“由本工具下载”",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "安装完成后出现删除按钮（带 aria-label）",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "安装完成后 SDK 下载按钮消失",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "英文界面显示更新提示",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "英文界面显示 FFmpeg 一键下载入口",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "依赖失败从 error_code 翻译成英文（不出现中文原文）",
+      "ok": true,
+      "detail": "Download failed: SHA-256 verification failed: the downloaded file does not match the checksum published by the release; installation stopped. You can install manually from the download link below."
+    },
+    {
+      "name": "失败行是 role=alert",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "浏览器页面无未捕获 JS 错误",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "consoleErrors": [],
+  "screenshots": [
+    "01-env-card-zh-desktop.png",
+    "02a-disclaimer-mobile-top-zh.png",
+    "02-disclaimer-mobile-zh.png",
+    "03-progress-mobile-zh.png",
+    "04-sdk-installed-zh-desktop.png",
+    "05-error-en-desktop.png"
+  ],
+  "note": "真实页面 + 路由桩；免责声明为 OpenPGP + WinGet 信任链版本。"
+}

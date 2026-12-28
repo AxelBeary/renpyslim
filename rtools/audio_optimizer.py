@@ -46,6 +46,12 @@ def has_opus_encoder() -> bool:
     return "libopus" in _encoder_listing()
 
 
+def clear_encoder_cache() -> None:
+    """清掉 ffmpeg 编码器探测缓存：一键装好 FFmpeg 后必须调用，
+    否则进程内仍沿用安装前的空结果（界面显示就绪、任务却说没有 FFmpeg）。"""
+    _encoder_listing.cache_clear()
+
+
 def opus_bitrate_for_preset(preset_name: str,
                             override: Optional[int] = None,
                             channels: int = 0) -> int:

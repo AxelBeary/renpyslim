@@ -1,0 +1,150 @@
+{
+  "nodes": [
+    {
+      "role": "button",
+      "name": "智能工作台",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "RPA 封包箱",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "APK 瘦身",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "字体瘦身",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "任务历史",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "设置",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "退出",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "切换到暗色主题",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "dialog",
+      "name": "下载第三方软件前请阅读",
+      "properties": {
+        "modal": true,
+        "describedby": "depdisclaimerbody"
+      }
+    },
+    {
+      "role": "button",
+      "name": "部分缺失 2/4",
+      "properties": {
+        "invalid": "false",
+        "focusable": true,
+        "expanded": false
+      }
+    },
+    {
+      "role": "button",
+      "name": "浏览文件夹",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "保存",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "取消",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "同意并继续下载",
+      "properties": {
+        "disabled": true,
+        "invalid": "false"
+      }
+    },
+    {
+      "role": "button",
+      "name": "一键下载并安装 · Ren'Py SDK",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "一键下载并安装 · FFmpeg",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "button",
+      "name": "复制安装命令 · FFmpeg",
+      "properties": {
+        "invalid": "false",
+        "focusable": true
+      }
+    },
+    {
+      "role": "checkbox",
+      "name": "我已阅读并理解以上说明，仍要继续下载",
+      "properties": {
+        "invalid": "false",
+        "focusable": true,
+        "checked": "false"
+      }
+    }
+  ]
+}

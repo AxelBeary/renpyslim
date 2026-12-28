@@ -59,6 +59,19 @@ def test_start_finish_and_title_roundtrip(isolated_home):
     assert stored["jobs"][0]["status"] == "done"
 
 
+def test_error_code_and_params_roundtrip(isolated_home):
+    jobstore.record_start("dep", "install", title="FFmpeg")
+    jobstore.record_finish(
+        "dep", "error", error="中文兜底", error_code="dep_download_failed",
+        error_params={"detail": "HTTP 503"})
+    job = jobstore.list_jobs()[0]
+    assert job["error_code"] == "dep_download_failed"
+    assert job["error_params"] == {"detail": "HTTP 503"}
+    stored = _read_store(isolated_home)["jobs"][0]
+    assert stored["error_code"] == "dep_download_failed"
+    assert stored["error_params"] == {"detail": "HTTP 503"}
+
+
 def test_newest_first_and_limit(isolated_home, tick_clock):
     jobstore.record_start("old", "optimize")
     jobstore.record_start("new", "slimapk")

@@ -4,6 +4,7 @@
 任何一本字典漏键/页面新增 data-i18n 忘了翻译，这里立刻红。
 字典与语言注册表在 i18n.js，页面键仍从 index.html 读取。
 """
+import json
 import re
 from pathlib import Path
 
@@ -63,6 +64,28 @@ def _lang_block(src: str, lang: str) -> str:
     raise AssertionError(f"语言字典 {lang} 花括号不配对")
 
 
+def _js_object(src: str, marker: str):
+    """截取 marker 后的 JSON 兼容对象字面量（字符串感知括号配对）。"""
+    start = src.index(marker) + len(marker)
+    while start < len(src) and src[start].isspace():
+        start += 1
+    assert src[start] == "{", f"{marker} 后不是对象字面量"
+    depth = 0
+    i = start
+    while i < len(src):
+        c = src[i]
+        if c in _STR_CHARS:
+            i = _skip_string(src, i)
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return json.loads(src[start:i + 1])
+        i += 1
+    raise AssertionError(f"{marker} 对象花括号不配对")
+
+
 def _top_keys(block: str) -> set:
     """顶层键集合：逐字符扫描，仅取嵌套深度 1 处的 key:。
 
@@ -95,6 +118,97 @@ def _top_keys(block: str) -> set:
     return keys
 
 
+def _skip_space(text: str, i: int) -> int:
+    """跳过空白与 JS 注释（不跳过逗号）。"""
+    n = len(text)
+    while i < n:
+        if text[i].isspace():
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            break
+    return i
+
+
+def _read_key(text: str, i: int) -> tuple[str, int]:
+    if text[i] in _STR_CHARS:
+        end = _skip_string(text, i)
+        return text[i + 1:end], end + 1
+    j = i
+    while j < len(text) and (text[j].isalnum() or text[j] in "_$"):
+        j += 1
+    return text[i:j], j
+
+
+def _skip_value(text: str, i: int) -> int:
+    """跳过值，停在当前对象层的逗号或右花括号前。"""
+    n = len(text)
+    if i < n and text[i] in _STR_CHARS:
+        return _skip_string(text, i) + 1
+    depth = 0
+    while i < n:
+        c = text[i]
+        if c in _STR_CHARS:
+            i = _skip_string(text, i) + 1
+            continue
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c in "{[(":
+            depth += 1
+        elif c in "}])":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif c == "," and depth == 0:
+            return i
+        i += 1
+    return i
+
+
+def _key_paths(block: str, i: int, prefix: tuple[str, ...], out: set) -> int:
+    """递归扫描 JS 对象字面量，收集 'a.b' 形式的完整键路径。"""
+    assert block[i] == "{"
+    i += 1
+    n = len(block)
+    while True:
+        i = _skip_space(block, i)
+        if i >= n:
+            return i
+        if block[i] == ",":
+            i += 1
+            continue
+        if block[i] == "}":
+            return i + 1
+        key, i = _read_key(block, i)
+        assert key, f"无法解析键：{block[max(0, i - 20):i + 20]!r}"
+        i = _skip_space(block, i)
+        assert i < n and block[i] == ":", f"键 {key} 后缺少冒号"
+        i = _skip_space(block, i + 1)
+        path = prefix + (key,)
+        if i < n and block[i] == "{":
+            i = _key_paths(block, i, path, out)
+        else:
+            out.add(".".join(path))
+            i = _skip_value(block, i)
+
+
+def _all_key_paths(block: str) -> set:
+    out: set = set()
+    _key_paths(block, 0, (), out)
+    return out
+
+
 def test_all_language_dicts_have_identical_keys():
     src = _i18n_src()
     keysets = {lang: _top_keys(_lang_block(src, lang)) for lang in LANGS}
@@ -104,6 +218,19 @@ def test_all_language_dicts_have_identical_keys():
         extra = keysets[lang] - base
         assert not missing, f"{lang} 字典缺键：{sorted(missing)}"
         assert not extra, f"{lang} 字典多出键：{sorted(extra)}"
+
+
+def test_nested_language_keys_match_including_stages_and_q_kinds():
+    """顶层键相同还不够：嵌套对象（stages/q_kinds 等）缺键、改名也必须红。"""
+    src = _i18n_src()
+    keysets = {lang: _all_key_paths(_lang_block(src, lang)) for lang in LANGS}
+    base = keysets["zh"]
+    assert "stages.install" in base and "q_kinds.install" in base
+    for lang in LANGS[1:]:
+        missing = base - keysets[lang]
+        extra = keysets[lang] - base
+        assert not missing, f"{lang} 嵌套字典缺键：{sorted(missing)}"
+        assert not extra, f"{lang} 嵌套字典多出键：{sorted(extra)}"
 
 
 def test_every_page_i18n_key_is_translated():
@@ -122,3 +249,18 @@ def test_langs_registry_matches_dicts():
     assert registered == set(LANGS), \
         f"LANGS 注册表 {registered} 与测试预期 {set(LANGS)} 不一致；" \
         "新增语言请同步更新本测试的 LANGS 常量"
+
+
+def test_dependency_error_codes_cover_all_languages_and_placeholders():
+    data = _js_object(_i18n_src(), "const ERROR_CODES = ")
+    assert data
+    placeholder = re.compile(r"\{([A-Za-z_]\w*)\}")
+    for code, templates in data.items():
+        assert list(templates) == list(LANGS), f"{code} 语言键顺序/数量不对"
+        for lang in LANGS:
+            assert isinstance(templates[lang], str) and templates[lang].strip(), \
+                f"{code}.{lang} 为空"
+        first = set(placeholder.findall(templates["zh"]))
+        for lang in LANGS[1:]:
+            assert set(placeholder.findall(templates[lang])) == first, \
+                f"{code}.{lang} 占位符与 zh 不一致"

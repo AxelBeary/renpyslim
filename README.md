@@ -144,6 +144,18 @@ APK 页同样可以先点"扫描分析"：只读条目表给出可优化资源�
 瘦身前后的总字形、图标码位与私用区码位；删掉图标码位或保留字形骤减时会写入警告，
 图标字体也不会再收到“缺普通字母/标点”的误导提醒。
 
+### 环境依赖一键下载（Windows）
+
+设置 → 环境状态里，缺少 Ren'Py SDK 或 FFmpeg 时会多一个「一键下载并安装」按钮：
+
+- 仅 Windows 提供，目前只支持 **Ren'Py SDK** 与 **FFmpeg** 两项。Ren'Py SDK 取官方最新稳定版；FFmpeg 取 ffmpeg.org 下载页列出的第三方构建 Gyan.dev 的 Windows 完整构建（来自 GyanD/codexffmpeg Releases，不是 FFmpeg 项目官方发布）。Ren'Py SDK 下载约 160 MB，FFmpeg 约 260 MB，解压后还要再占数百 MB，需要联网，网络不畅时可能较慢。刚发布的 FFmpeg 新版要等 Microsoft WinGet 仓库收录后才能一键安装。
+- 文件装在工具自己的数据目录 `~/.renpyslim/tools`（可用环境变量 `RENPYSLIM_HOME` 调整），**不改系统 PATH、不写注册表、不需要管理员权限**；装好后环境灯立即刷新，也可以在本页点「删除」只移除工具下载的这一份（有任务运行/排队时不能删除，等它结束再试）。
+- 来源与完整性核对：**SDK** 的 Ren'Py 官网 `checksums.txt` 必须通过内置 Ren'Py 发布公钥的 OpenPGP 签名校验，按签名保护的 SHA-256 下载核对；GitHub Release 资产摘要若存在也必须一致。**FFmpeg** 用 GyanD/codexffmpeg Release 的完整构建，SHA-256 必须同时等于 GitHub 资产摘要和 Microsoft WinGet 仓库（`Gyan.FFmpeg`）安装清单中的哈希，下载后再逐字节校验。WinGet 清单由该仓库维护者随版本更新，本工具不再逐版本固定哈希；WinGet 尚未收录的新版会被明确拒绝并提示稍后重试。只有 Ren'Py 更换签名公钥时才需要更新本工具。下载、元数据和每一跳跳转都只允许白名单内的 HTTPS 主机。
+- 下载体积、压缩包条目数、解压后总量都有上限；下载前按压缩包 4 倍估算空间，解压前按 zip 实际总量复核。只接受 zip 压缩包；解压后先请本机 Windows Defender 扫描（报威胁即中止；扫描器不可用则跳过并在任务日志说明），再在临时目录实际运行版本命令（renpy.exe --version / ffmpeg.exe -version / ffprobe.exe -version）做自检，通过后给最终 exe/dll/pyd 写上系统下载来源标记（Mark-of-the-Web），才换入受管目录；不会运行下载包里的安装器。换入失败会尽力回滚旧目录；若自动恢复也失败，旧目录会留作备份并在错误里给出路径。失败或取消会自动清理临时目录；取消若恰好落在换入完成的瞬间，按已安装成功收尾，不会误报“已取消”。界面给出下载页，7-Zip/FFmpeg 还保留 winget 命令兜底。
+- 局限：**7-Zip、Java、oxipng、pngquant 仍需手动安装**；其中 7-Zip/Java 只给下载页，7-Zip 另有 winget 命令，oxipng/pngquant 只在环境统计里显示是否就绪（没有安装入口）。7-Zip 官方 Windows 包只有安装器，免安装的 Extra 精简版解不了 RAR；Java 装完还要在 Ren'Py 启动器里配好 Android SDK。SDK 只会下最新稳定版，老工程需要旧版本时请到 Ren'Py 官网下载后在设置里手动指定。已安装的受管版本没有单独的“更新”按钮，要更新时请先在本页删除再重新下载（环境卡片也写明了这一点）。FFmpeg 完整构建比旧的静态精简包更大；WinGet 仓库未收录新版时只能等待或从 ffmpeg.org 手动下载。信任边界：Ren'Py SDK 依赖其发布签名私钥，FFmpeg 依赖 Gyan 发布方与 WinGet 清单维护方两个来源；没有绝对安全，Windows Defender 扫描也是尽力而为（关闭/被策略禁用/出错会跳过）。
+
+**免责声明（下载前必须阅读并勾选确认）**：Ren'Py SDK 由 Ren'Py 官方项目提供；FFmpeg 使用 ffmpeg.org 下载页列出的第三方构建 Gyan.dev（来自 GyanD/codexffmpeg Releases）。两者都不是本工具开发或打包的，版权与许可以原作者为准。本工具会验证 Ren'Py 官网 checksums.txt 的 OpenPGP 签名并按其中 SHA-256 下载核对；FFmpeg 的包哈希同时与 GitHub Release 摘要和 Microsoft WinGet 仓库安装清单互核，然后才安全解压。安装时会实际运行下载来的版本命令做自检（renpy.exe --version / ffmpeg.exe -version / ffprobe.exe -version），通过后才放进工具数据目录；不运行下载包里的安装器。我们无法保证这些来源、下载链路或第三方软件本身绝对安全、无毒、可用或兼容你的环境；即使做了校验，也不能排除上游、FFmpeg 发布者或 WinGet 清单维护方被入侵、软件漏洞或杀毒软件误报的风险。下载和运行由你自行决定并承担风险，请保持杀毒软件开启；重要或商用环境建议先手动从官方页面或发布页下载并自行审查。每次点击下载都会弹出完整免责声明，必须勾选“我已阅读并理解以上说明”后才能继续；下载接口的 `disclaimer_ack` 只是调用方自报的确认位，不证明有人阅读。
+
 ### 运行保障
 
 - 执行中可随时点"停止任务"（已完成的部分保留）；任务失败自动落盘崩溃转储
@@ -157,7 +169,7 @@ APK 页同样可以先点"扫描分析"：只读条目表给出可优化资源�
 - **可访问性**：原生按钮导航与 aria 标签/状态播报、键盘焦点可见，
   尊重系统"减少动态效果"设置；亮色主题文字对比度按可读性标准调深
 - 有新版时界面会提示（对比 GitHub Releases）
-- 缺 FFmpeg / 7-Zip 时，界面会给出具体安装方法（winget 命令或下载地址）
+- 缺 SDK / FFmpeg 时，环境状态提供一键下载安装（仅 Windows，见上文「环境依赖一键下载」）；7-Zip 等给出 winget 命令或下载页，oxipng/pngquant 只显示是否就绪
 - 退出方式：右下角托盘图标右键 → 退出工具，或侧边栏左下角"退出工具"按钮
   （关浏览器页面不会停掉工具）
 
@@ -180,8 +192,8 @@ python cli.py history --limit 20                   # 查看任务历史（--clea
 | 依赖 | 用途 | 说明 |
 |---|---|---|
 | Python 3.11+ | 源码运行本工具所需的解释器版本 | 仅从源码运行时需要；发布的 exe 自带解释器，普通用户无此要求（由依赖下限决定，见 requirements.txt） |
-| Ren'Py SDK | 打包、APK 重映射脚本编译 | 一般自动找到；找不到在界面"设置"里指定 |
-| FFmpeg | 音频/视频优化 | 装到 PATH 或放入程序旁 bin 目录均可 |
+| Ren'Py SDK | 打包、APK 重映射脚本编译 | 一般自动找到；找不到在界面"设置"里指定，或在环境状态里一键下载最新稳定版（Windows） |
+| FFmpeg | 音频/视频优化 | 装到 PATH 或放入程序旁 bin 目录均可；也可在设置 → 环境状态里一键下载（Windows） |
 | Java/JDK | 安卓打包、APK 重签名 | 安卓打包首次需先在 Ren'Py 启动器完成安卓配置 |
 
 界面服务默认监听 127.0.0.1:52786（冷门端口），被占用时自动改用系统分配
@@ -193,6 +205,7 @@ python cli.py history --limit 20                   # 查看任务历史（--clea
 |---|---|
 | 工作副本 | 默认复制到副本再动刀，原件一个字节不动 |
 | 磁盘预检 | 复制副本、写强制备份、APK 解包/回写前先算空间（含 10% 余量），不足立即给人话错误 |
+| 一键下载依赖 | 只接受内置白名单的 SDK / FFmpeg 两项，不接受任意网址；SDK 用 OpenPGP 验证 renpy.org checksums 签名并按签名哈希下载核对（GitHub Release 摘要若存在须一致）；FFmpeg 用 GyanD/codexffmpeg Release 完整构建，哈希与 GitHub 摘要及 Microsoft WinGet 仓库安装清单互核；不再逐版本固定哈希（Ren'Py 换公钥时才需更新工具）；逐跳 HTTPS 主机白名单、下载与解压体积上限、解压前预检、Defender 扫描（可用时）、自检后写 Mark-of-the-Web 再落位；下载前必须阅读并勾选免责声明（API 确认位为调用方自报）；SDK 卸载只删本工具装的那个版本目录；只装到 `~/.renpyslim/tools`，不改 PATH / 注册表，失败或取消不留半成品 |
 | 平台校验 | 打包前校验平台清单非空且合法，失败不查 SDK、不建工作目录、不跑优化 |
 | 只读预分析 | APK 预分析只读 ZIP 条目表：不解包、不建工作目录、不改原包 |
 | 强制备份 | 勾选"直接修改原文件"时先生成完整备份压缩包（含存档） |

@@ -191,6 +191,7 @@ def _normalize(raw: Any) -> dict | None:
         return None
     pid = raw.get("pid")
     created = _as_number(raw.get("created"))
+    raw_params = raw.get("error_params")
     return {
         "id": str(raw.get("id")),
         "kind": str(raw.get("kind") or "unknown"),
@@ -202,6 +203,9 @@ def _normalize(raw: Any) -> dict | None:
         "pid": pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
         "summary": _clean_summary(raw.get("summary")),
         "error": str(raw["error"]) if raw.get("error") else None,
+        "error_code": str(raw["error_code"]) if raw.get("error_code") else None,
+        "error_params": (_clean_summary(raw_params)
+                         if isinstance(raw_params, dict) else {}),
     }
 
 
@@ -300,6 +304,8 @@ def record_start(job_id: str, kind: str, title: str = "",
         "pid": pid,
         "summary": {},
         "error": None,
+        "error_code": None,
+        "error_params": {},
     }
     with _LOCK, _file_lock():
         jobs = [job for job in _load_unlocked() if job["id"] != record["id"]]
@@ -337,7 +343,8 @@ def heartbeat(job_id: str, force: bool = False) -> bool:
 
 
 def record_finish(job_id: str, status: str, summary: Any = None,
-                  error: Any = None) -> dict:
+                  error: Any = None, error_code: Any = None,
+                  error_params: Any = None) -> dict:
     """登记任务结束。找不到开始记录时补一条，保证历史不断档。"""
     with _LOCK, _file_lock():
         jobs = _load_unlocked()
@@ -349,6 +356,10 @@ def record_finish(job_id: str, status: str, summary: Any = None,
                 job["heartbeat"] = now
                 job["summary"] = _clean_summary(summary)
                 job["error"] = str(error) if error else None
+                job["error_code"] = str(error_code) if error_code else None
+                job["error_params"] = (
+                    _clean_summary(error_params)
+                    if isinstance(error_params, dict) else {})
                 _save_unlocked(jobs)
                 return dict(job)
         now = time.time()
@@ -363,6 +374,9 @@ def record_finish(job_id: str, status: str, summary: Any = None,
             "pid": os.getpid(),
             "summary": _clean_summary(summary),
             "error": str(error) if error else None,
+            "error_code": str(error_code) if error_code else None,
+            "error_params": (_clean_summary(error_params)
+                             if isinstance(error_params, dict) else {}),
         }
         jobs.insert(0, record)
         _save_unlocked(jobs)

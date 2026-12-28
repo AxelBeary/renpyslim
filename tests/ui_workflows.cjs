@@ -8,6 +8,7 @@ const read = name => fs.readFileSync("web/static/" + name, "utf8");
 
 function element() {
   const classes = new Set();
+  const listeners = {};
   return {
     value: "", textContent: "", checked: false, style: { setProperty() {} },
     children: [], dataset: {}, attrs: {},
@@ -16,6 +17,11 @@ function element() {
     setAttribute(key, value) { this.attrs[key] = value; },
     removeAttribute() {}, focus() {}, scrollIntoView() {},
     querySelectorAll: () => [],
+    querySelector: () => null,
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    dispatch(type, ev = {}) {
+      for (const fn of listeners[type] || []) fn({ target: this, preventDefault() {}, ...ev });
+    },
     classList: {
       add: name => classes.add(name), remove: name => classes.delete(name),
       contains: name => classes.has(name),
@@ -185,6 +191,56 @@ async function checkWorkflows() {
   el("rpapreview").innerHTML = "new";
   await old;
   assert.equal(el("rpapreview").innerHTML, "new");
+
+  // 免责声明弹窗：打开复位，未勾选点确认无效，勾选后才启用，取消/确认都会关闭并
+  // resolve 对应结果。DOM 级行为由这里守，避免静态字符串测试假绿。
+  const dm = el("depdisclaimermodal");
+  const dchk = el("depdisclaimercheck");
+  const dok = el("depdisclaimerok");
+  dm.classList.add("hidden");
+  const dbody = el("depdisclaimerbody");
+  let bodyFocused = false;
+  dbody.focus = () => { bodyFocused = true; };
+  ctx.initDepDisclaimerBindings();
+  dchk.checked = true;
+  dok.disabled = false;
+  const p1 = ctx.depDisclaimerPromise();
+  assert.equal(dm.classList.contains("hidden"), false);
+  assert.equal(dchk.checked, false);
+  assert.equal(dok.disabled, true);
+  assert.equal(bodyFocused, true);
+  dok.dispatch("click");
+  assert.equal(dm.classList.contains("hidden"), false);
+  dchk.checked = true;
+  dchk.dispatch("change");
+  assert.equal(dok.disabled, false);
+  el("depdisclaimercancel").dispatch("click");
+  assert.equal(await p1, false);
+  assert.equal(dm.classList.contains("hidden"), true);
+  const p2 = ctx.depDisclaimerPromise();
+  assert.equal(dok.disabled, true);
+  assert.equal(dchk.checked, false);
+  dchk.checked = true;
+  dchk.dispatch("change");
+  dok.dispatch("click");
+  assert.equal(await p2, true);
+  assert.equal(dm.classList.contains("hidden"), true);
+
+  // 结构化依赖错误：中文保留后端原文，其他语言按 error_code 翻译。
+  run('LANG = "zh"');
+  assert.equal(ctx.trError({ code: "dep_checksum_failed", message: "后端中文原文" }),
+    "后端中文原文");
+  run('LANG = "en"');
+  const enErr = ctx.trError({ code: "dep_checksum_failed", message: "后端中文原文" });
+  assert.match(enErr, /SHA-256/);
+  assert.notEqual(enErr, "后端中文原文");
+  const diskErr = ctx.trError({
+    code: "dep_disk_full", params: { need: "1 MB", free: "2 MB" },
+  });
+  assert.match(diskErr, /1 MB/);
+  assert.match(diskErr, /2 MB/);
+  assert.equal(ctx.trError({ message: "无代码原文" }), "无代码原文");
+  run('LANG = "zh"');
 }
 
 checkWorkflows().catch(error => { console.error(error); process.exitCode = 1; });

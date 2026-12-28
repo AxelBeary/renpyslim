@@ -1,0 +1,498 @@
+{
+  "found": true,
+  "windowName": "RenPySlim-UIA-1798450542325 - Google Chrome for Testing",
+  "processId": 19772,
+  "controlCount": 70,
+  "controls": [
+    {
+      "controlType": "Pane",
+      "name": "RenPySlim-UIA-1798450542325 - Google Chrome for Testing",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50033
+    },
+    {
+      "controlType": "Button",
+      "name": "最小化",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "最大化",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "关闭",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "返回",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "前进",
+      "enabled": false,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "重新加载",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "查看网站信息",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Edit",
+      "name": "地址和搜索栏",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50004
+    },
+    {
+      "controlType": "Button",
+      "name": "为此标签页添加书签",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "Chromium",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Document",
+      "name": "RenPySlim-UIA-1798450542325",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50030
+    },
+    {
+      "controlType": "Hyperlink",
+      "name": "跳到主要内容",
+      "enabled": true,
+      "offscreen": true,
+      "controlTypeId": 50005
+    },
+    {
+      "controlType": "Text",
+      "name": "RenPySlim",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "v0.22.0",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "Ren'Py 瘦身打包工具箱",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "主工作台",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "智能工作台",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Text",
+      "name": "单项工具",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "RPA 封包箱",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "APK 瘦身",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "字体瘦身",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Text",
+      "name": "记录",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "任务历史",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "设置",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Text",
+      "name": "后台运行中 · 关页面不停工具",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "退出",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Text",
+      "name": "设置",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "部分缺失 2/4",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "切换到暗色主题",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Text",
+      "name": "Ren'Py SDK 位置",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "打包功能需要官方 SDK。一般会自动找到，找不到时在这里手动指定。",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Edit",
+      "name": "E:\\renpy",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50004
+    },
+    {
+      "controlType": "Button",
+      "name": "浏览文件夹",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "保存",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Text",
+      "name": "环境状态",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "✗",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "Ren'Py SDK · 未找到（打包不可用）",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "✗",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "FFmpeg · 未找到（音频优化不可用）",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "✓",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "Java · 就绪",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "✓",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "7-Zip · 就绪",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "○",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "oxipng · 可选加速（未装不影响使用）",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "○",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "pngquant · 可选加速（未装不影响使用）",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "一键下载仅支持 Windows，目前只提供 Ren'Py SDK 与 FFmpeg（下载各约 150–300 MB，解压后再占几百 MB，需联网；访问 GitHub / Ren'Py 官网的速度取决于网络环境）。文件会装到工具数据目录 C:\\\\Users\\\\tester\\\\.renpyslim\\\\tools，不改系统 PATH、不需要管理员权限，可随时在本页删除。SDK 下载的是官方最新稳定版，老工程需要旧版本时请到官网下载后在上面手动指定；7-Zip、Java 等仍需手动安装。下载失败时可改用下方下载链接或命令。要更新已安装的受管版本时，请先在本页删除再重新下载。每次下载前都会弹出免责声明，必须勾选确认后才能继续。",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Text",
+      "name": "缺少 Ren'Py SDK（打包不可用）：",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "一键下载并安装 · Ren'Py SDK",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Hyperlink",
+      "name": "打开下载页 · Ren'Py SDK",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50005
+    },
+    {
+      "controlType": "Text",
+      "name": "缺少 FFmpeg（无法压缩音视频）：",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "一键下载并安装 · FFmpeg",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "复制安装命令 · FFmpeg",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Hyperlink",
+      "name": "打开下载页 · FFmpeg",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50005
+    },
+    {
+      "controlType": "Text",
+      "name": "外观",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Hyperlink",
+      "name": "GitHub ↗",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50005
+    },
+    {
+      "controlType": "Text",
+      "name": "语言与亮暗随时可在右上角切换，选择会被记住；不手动选时亮暗跟随系统。",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Window",
+      "name": "下载第三方软件前请阅读",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50032
+    },
+    {
+      "controlType": "Text",
+      "name": "下载第三方软件前请阅读",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Group",
+      "name": "你即将下载第三方软件：Ren'Py SDK 来自 Ren'Py 官方渠道；FFmpeg 来自 ffmpeg.org 下载页列出的第三方构建 Gyan.dev（GyanD/codexffmpeg 发布页；不是 FFmpeg 项目官方发布）。 • 这些软件不是本工具开发或打包的，版权与许可归原作者；本工具只负责从上述公开渠道下载并放进工具数据目录。 • 本工具会验证 Ren'Py 官方 checksums.txt 的 OpenPGP 签名，并按签名保护的 SHA-256 核对 SDK；FFmpeg 的包哈希会同时与 GitHub 发布摘要和 Microsoft WinGet 仓库的安装清单互核，通过后才安全解压。 • 安装时会先在临时目录实际运行下载来的版本命令（renpy.exe --version / ffmpeg.exe -version / ffprobe.exe -version）确认能启动，通过后才放到正式目录；不会运行下载包里的安装器。OpenPGP 信任 Ren'Py 的发布签名公钥；FFmpeg 依赖发布方与 WinGet 清单维护方两个来源，仍不能保证上游绝不被入侵。 • 我们无法保证上述来源、下载链路或第三方软件本身绝对安全、无毒、可用或兼容你的环境；即使做了校验，也不能排除上游被入侵、软件存在漏洞或被杀毒软件误报的风险。 • 是否下载由你自行决定。请保持杀毒软件开启；在重要或商用环境，建议先手动从官方页面或发布页下载并自行审查。 • 本工具不改系统 PATH / 注册表、不需要管理员权限；下载内容可以在本页删除。继续即表示你已阅读并理解以上说明，并同意自行承担下载和运行第三方软件的风险。",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50026
+    },
+    {
+      "controlType": "Text",
+      "name": "你即将下载第三方软件：Ren'Py SDK 来自 Ren'Py 官方渠道；FFmpeg 来自 ffmpeg.org 下载页列出的第三方构建 Gyan.dev（GyanD/codexffmpeg 发布页；不是 FFmpeg 项目官方发布）。\n\n• 这些软件不是本工具开发或打包的，版权与许可归原作者；本工具只负责从上述公开渠道下载并放进工具数据目录。\n• 本工具会验证 Ren'Py 官方 checksums.txt 的 OpenPGP 签名，并按签名保护的 SHA-256 核对 SDK；FFmpeg 的包哈希会同时与 GitHub 发布摘要和 Microsoft WinGet 仓库的安装清单互核，通过后才安全解压。\n• 安装时会先在临时目录实际运行下载来的版本命令（renpy.exe --version / ffmpeg.exe -version / ffprobe.exe -version）确认能启动，通过后才放到正式目录；不会运行下载包里的安装器。OpenPGP 信任 Ren'Py 的发布签名公钥；FFmpeg 依赖发布方与 WinGet 清单维护方两个来源，仍不能保证上游绝不被入侵。\n• 我们无法保证上述来源、下载链路或第三方软件本身绝对安全、无毒、可用或兼容你的环境；即使做了校验，也不能排除上游被入侵、软件存在漏洞或被杀毒软件误报的风险。\n• 是否下载由你自行决定。请保持杀毒软件开启；在重要或商用环境，建议先手动从官方页面或发布页下载并自行审查。\n• 本工具不改系统 PATH / 注册表、不需要管理员权限；下载内容可以在本页删除。继续即表示你已阅读并理解以上说明，并同意自行承担下载和运行第三方软件的风险。",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "CheckBox",
+      "name": "我已阅读并理解以上说明，仍要继续下载",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50002
+    },
+    {
+      "controlType": "Text",
+      "name": "我已阅读并理解以上说明，仍要继续下载",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50020
+    },
+    {
+      "controlType": "Button",
+      "name": "取消",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "同意并继续下载",
+      "enabled": false,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "标签页搜索",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "关闭",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    },
+    {
+      "controlType": "Button",
+      "name": "新标签页",
+      "enabled": true,
+      "offscreen": false,
+      "controlTypeId": 50000
+    }
+  ]
+}

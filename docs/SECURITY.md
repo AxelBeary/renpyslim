@@ -36,6 +36,21 @@
 - 打开目录/定位文件走系统 Shell API：不拼命令行、不执行文件本身（v0.17.1）
 - 引擎目录保护（renpy/、lib/、assets/x-renpy/ 绝不写）
 - 隔离区只移不删
+- 一键下载 Ren'Py SDK / FFmpeg（仅 Windows）只接受内置 id 与白名单 HTTPS 主机；元数据、下载
+  和每一次跳转都按白名单校验。SDK 的信任根是内置的 Ren'Py 发布 OpenPGP 公钥：`renpy.org` 的
+  `checksums.txt` 必须验签通过，再按签名保护的 SHA-256 下载核对；GitHub Release 资产摘要若存在
+  也必须一致。PGP 验签能防 renpy.org / GitHub 传输或账号被单独篡改，防不了签名私钥本身失陷；
+  公钥轮换时需要更新工具（公钥与固定指纹在 `rtools/renpy_release.py`）。FFmpeg 没有发布方签名，
+  取 ffmpeg.org 下载页列出的第三方 Gyan.dev 构建（GyanD/codexffmpeg Release）；SHA-256 来自
+  Microsoft WinGet 仓库（microsoft/winget-pkgs）的 `Gyan.FFmpeg` 安装清单，并要求等于 GitHub 资产
+  摘要。WinGet 清单尚未收录的新版直接拒绝，不静默装旧版；本工具不再逐版本固定哈希。FFmpeg 的
+  信任根是 Gyan 发布渠道与 WinGet 清单维护方；两处同时被篡改，或系统受信根 CA 下的 TLS 代理
+  同时改写 GitHub 与 WinGet 清单源时仍可能被绕过。
+  下载内容会在临时目录被实际执行版本命令自检后才落位（不运行安装器）。可用时先调用 Windows
+  Defender 扫描（报毒即中止；扫描器不可用/出错则跳过），自检通过后给最终 exe/dll/pyd 写
+  Mark-of-the-Web 来源标记，再换入。这些措施都是提高门槛，不保证第三方软件绝对安全。
+- 一键下载前的免责声明弹窗与勾选是界面门禁；写接口的 `disclaimer_ack` 字段只是调用方自报的确认位，
+  有会话令牌的脚本可以直接设为 `true`，服务端无法证明有人看过弹窗
 - 写接口需要会话令牌（v0.19.0 起）：`main.py` 启动界面时生成一次性令牌，经 URL
   交给浏览器、落到 sessionStorage，写请求带 `X-RenPySlim-Token`；**只校验写操作**
   （GET 放行），令牌不打印到控制台/托盘提示。它防的是"同机其它进程冒充本页调接口"，

@@ -318,3 +318,32 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D46 | 图标/符号字体默认保护 | 按 cmap 的私用区/兼容表意符/符号占比识别图标/符号字体，或「经 displayable 的 font 属性引用且几乎不覆盖游戏文本」判定；默认跳过字体瘦身、保留全部字形；支持 `renpyslim.toml` 的 `exclude` 排除与 `--no-font-subset` 全局关闭；工程/成品/APK 同口径 | ✅ |
 | D47 | 字体瘦身诊断 | 报告/结果新增 `font_glyph_audit`（瘦身前后的总字形、图标/私用区码位）；删除 PUA/图标码位或保留字形骤减时写入 warnings；图标/符号字体不再报「缺普通字母/标点」的误导性警告 | ✅ |
 | D48 | 回归测试 | 新增 `tests/test_icon_fonts.py` 10 条：displayable `font` 属性引用 + `"\uf93f"` 转义 + 无 `.rpyc` 输入，断言输出字体保留图标码位；覆盖 `exclude`、`--no-font-subset`、PUA 删除/字形骤减告警、displayable 判定、APK/成品/独立字体工具路径；全量 814 passed / 23 skipped | ✅ |
+
+## 二十、2026-12-28 环境状态一键下载依赖（下个版本主项，未发布）
+
+> 说明：以下 D49–D59 为当日此前几轮的工作记录，其中逐版本固定哈希、未 pin 日志和 BtbN/checksums.sha256 口径已被本轮替换；当前信任模型见下一节以及 README/STATUS/ARCHITECTURE/SECURITY。
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| D49 | 受管依赖下载安装核心 | 新增 `rtools/depinstall.py`：白名单 `sdk` / `ffmpeg`；SDK 用 GitHub 官方 Release 资产 digest + renpy.org `checksums.txt` 双源交叉核对（不一致拒绝），FFmpeg 用 ffmpeg.org 列出的第三方 BtbN Release 资产 digest + 同 Release `checksums.sha256` 互核（同一发布方，非独立双源）；下载进同盘 staging → 校验 → 安全解压 → 版本自检 → 换入；失败/取消清理、回滚失败保留并告知备份路径 | ✅ |
+| D50 | 受管目录与发现/接口集成 | 只装到 `~/.renpyslim/tools`，不写 PATH/注册表；`toolpath` 纳入 managed FFmpeg，`packager.find_sdk` 只读扫描 managed SDK，装完清 ffprobe/编码器缓存；`POST /api/env/install`、`/api/env/uninstall`（令牌+本机校验），复用重任务队列 `kind=install`；`/api/env` 增加 `installable`/`tools_dir`/`environment.managed`/`active_installs`；同一依赖活动安装返回既有 job，刷新后前端接回轮询，安装登记与卸载删除互斥 | ✅ |
+| D51 | 设置页交互、免责声明与八语 | 缺 SDK / FFmpeg 显示一键下载、进度/取消、下载页与 winget 命令兜底；受管项显示“由本工具下载”与删除确认（检查全局任务忙闲）；每次下载弹出独立免责声明：初始焦点在正文、默认未勾选、确认禁用、焦点陷阱、Esc/遮罩取消；正文写明 SDK 官方来源、FFmpeg 第三方 BtbN 构建、安装时会运行下载包版本命令自检；下载轮询原地更新不重建环境卡；安装历史标题去中文化；5 个进度日志 code、任务种类、4 个免责声明文案与嵌套键补齐 8 语 | ✅ |
+| D52 | 安全与鲁棒性加固 | 下载/元数据仅允许白名单主机（含最终跳转主机）；单包下载上限 600 MiB；下载前按压缩包 4 倍估空间；暂时性失败重试一轮；zip 解压前条目数 ≤6 万、解压后 ≤2 GiB 并复核磁盘空间；版本自检输出须匹配源版本（master 快照例外）；只清理超 6 小时 staging，不按时间删 `.old-*`；FFmpeg exe 移动进 payload | ✅ |
+| D53 | 回归测试与真实联网验收 | `tests/test_depinstall.py` 40 条 + `tests/test_dep_disclaimer.py` 4 条离线用例全过，另有免责声明 Node DOM 行为测试与 i18n 嵌套键校验；真实下载验收 FFmpeg 9.1（205,918,044 B，18.0s）与 Ren'Py SDK 8.6.2（164,555,105 B，14.5s）均通过校验、落位与运行自检；全量 857 passed / 23 skipped / 2 failed（限制沙箱 `taskkill /T` 既有环境问题）/ 1 warning；ruff、node --check、pip check 通过 | ✅（待发版） |
+| D54 | 三席子代理交叉审查与修复 | sec/logic/ux 只读审计；已修 P1 三项（弹窗焦点、自检披露、FFmpeg 来源口径）与 P2（磁盘峰值、回滚备份、安装/卸载竞态、刷新恢复、轮询焦点、历史标题、测试假绿等）；残余（后端错误未本地化、中间跳转未逐跳校验、无 PGP/pin/MotW、无真实浏览器验证）记入 [审查台账](AUDIT-2026-12-28-DEPINSTALL-REVIEW.md) | ✅ |
+| D55 | 依赖错误码与八语本地化 | `DepInstallError` 带 `code`/`params`；安装/卸载接口返回 `error_code`/`error_params`，任务对象与 `jobs.json` 同步保存；前端 `trError()` 按 20 个 `ERROR_CODES` 翻译，中文保留后端原文；安装任务取消用 `dep_cancelled`。三条新日志（扫描开始/跳过、未 pin）也补齐八语 | ✅（待发版） |
+| D56 | 取消语义与跳转校验 | 解析来源、下载连接都可在连接/退避中立即取消；取消落在换入完成后按成功收尾；逐跳校验重定向（非白名单/非 HTTPS 在下一步前拒绝）；固定哈希 pin（SDK 8.6.2、FFmpeg 9.1），同版本不一致拒绝、新版本记未 pin。真实联网复验命中 pin（FFmpeg 10.97s、SDK 13.39s） | ✅（待发版） |
+| D57 | 扫描与来源标记 | 自检前可用 Windows Defender 扫描（报毒中止；不可用/出错则跳过）；自检后给最终 exe/dll/pyd 等写 Mark-of-the-Web（ZoneId=3）；真实联网落位的 FFmpeg/ffprobe 与 SDK 可执行文件均读到标记；沙箱内 Defender 不可用按设计跳过 | ✅（待发版） |
+| D58 | SDK 卸载范围、POSIX 过滤与更新提示 | 安装写 `.renpyslim-sdk.json`，卸载只删本版本目录与标记、保留其他内容；无清单旧布局仅唯一 SDK 目录时可删；POSIX 受管候选跳过不可执行启动器；八语环境卡写明更新需先删除再重新下载 | ✅（待发版） |
+| D59 | 无头浏览器验收与最终门禁 | Chromium 无头实测真实页面 22/22 通过（焦点/勾选/禁用、无障碍树、焦点陷阱、Esc 恢复、小屏滚动、下载进度、受管态、英文错误码），证据见 [浏览器验收](evidence/2026-12-28-depinstall-ui/README.md)；定向 86 条；全量 **875 passed / 23 skipped / 1 warning / 0 failed**（收集 898 条，本轮完整执行）；ruff、node --check、node tests/ui_workflows.cjs、pip check 通过。读屏器实机与 PGP 验签仍是明确边界 | ✅（待发版） |
+
+## 二十一、2026-12-28 依赖校验免维护整改（同版本，未发布）
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| D60 | Ren'Py SDK OpenPGP 验签 | 新增 `rtools/openpgp.py`（窄范围、fail-closed 的 clearsign 验签器：RSA + SHA-256/512、强制固定公钥指纹与签名签发者）和 `rtools/renpy_release.py`（内嵌 Ren'Py 发布公钥，指纹 `FAFD149844CD47EA464BA5C810B3CD3B7EB31D66`）。SDK 现在先验证 `renpy.org` checksums.txt 的 PGP 签名，再按签名保护的 SHA-256 下载核对；GitHub Release 摘要若存在必须一致，缺失不阻断（信任锚是签名）。新增 `dep_signature_failed` 错误码。 | ✅ |
+| D61 | FFmpeg 切换到 Gyan.dev + WinGet 清单 | FFmpeg 改取 ffmpeg.org 列出的 Gyan.dev 完整构建（`GyanD/codexffmpeg` Release 的 `ffmpeg-<版本>-full_build.zip`，稳定数字版本）；哈希必须同时等于 GitHub 资产摘要与 `microsoft/winget-pkgs` 的 `Gyan.FFmpeg` installer 清单哈希。新增 `rtools/winget_manifest.py` 窄解析器（不引入 PyYAML），逐项校验 PackageVersion、x64、zip、安装 URL 与 SHA-256；清单未收录/结构不符分别报 `dep_manifest_missing`/`dep_manifest_invalid`。 | ✅ |
+| D62 | 移除逐版本 pin 并同步错误码/文案 | 删除 `_PINNED_SHA256`、`_verify_pinned_hash`、`dep_pin_mismatch`、`dep_unpinned` 与 master 静态回退；依赖进度日志 code 由 8 变 7，依赖错误码由 20 变 22。八语 `dep_disc_body` 改写为 Gyan.dev / OpenPGP / WinGet 口径，`env_install_limits` 下载体积估为 150–300 MB；旧 BtbN/checksums.sha256 文案已清除。 | ✅ |
+| D63 | 离线测试与真实联网复验 | 新增 `tests/test_openpgp.py` 6 条、`tests/test_winget_manifest.py` 8 条，更新/扩充 `tests/test_depinstall.py`（54 条）与免责声明/错误码测试；依赖相关定向共 82 条通过。真实联网（临时 HOME）：FFmpeg 9.1 完整构建 264,268,459 B，12.65s 安装并通过 WinGet/GitHub 双源核对、MotW、卸载；SDK 8.6.2 164,555,105 B，12.99s 安装并通过 PGP、MotW、卸载。Defender 在本机受限环境不可用，按设计跳过。 | ✅ |
+| D64 | 浏览器与系统无障碍复验 | 无头 Chromium 真实页面 25/25 通过（新免责声明文案、令牌、焦点/禁用、ariaSnapshot、完整 `Accessibility.getFullAXTree`、小屏滚动、进度、受管态、英文错误码、无 JS 错误）；另以离屏有头 Chromium + PowerShell UIAutomationClient 读取 Windows 系统无障碍树，3/3 通过（环境卡片按钮、弹窗 Window/dialog、CheckBox、Button 及初始禁用）。Windows Narrator 语音未启动；UIA 是读屏器消费的同一系统接口。 | ✅ |
+| D65 | 文档与门禁 | README/STATUS/ARCHITECTURE/SECURITY/审查台账/证据 README 已写入新信任模型与边界；全量 **889 passed, 23 skipped, 1 warning, 0 failed**（收集 912 条），ruff F/E9、node --check、node tests/ui_workflows.cjs、pip check 全部通过。 | ✅（待发版） |

@@ -1090,6 +1090,10 @@ th.sortable:hover { color: var(--text); }
   animation: modalPop .22s var(--ease-out);
 }
 .modal-card.modal-wide { width: min(920px, 96vw); max-height: 92vh; overflow-y: auto; }
+.modal-card.modal-disclaimer { width: min(760px, 96vw); max-height: 92vh; overflow-y: auto; }
+.disclaimer-check { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 13px; line-height: 1.55; cursor: pointer; }
+.disclaimer-check input { flex: 0 0 auto; margin-top: 3px; }
+.modal-msg:focus { outline: none; }
 .modal-card h3 { font-family: var(--font-display); font-size: 16px; margin-bottom: 8px; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .modal-head h3 { margin: 0; font-size: 14.5px; word-break: break-all; }
