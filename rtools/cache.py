@@ -32,9 +32,9 @@ _PRUNE_LOCK = threading.Lock()
 _last_prune = [0.0]
 
 
-def _hash_file(path: str) -> Optional[str]:
+def _hash_file(path: str, *, max_mb: Optional[int] = None) -> Optional[str]:
     try:
-        if os.path.getsize(path) > MAX_CACHEABLE_MB * 1048576:
+        if max_mb is not None and os.path.getsize(path) > max_mb * 1048576:
             return None
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -45,8 +45,12 @@ def _hash_file(path: str) -> Optional[str]:
         return None
 
 
-hash_file = _hash_file   # 对外别名：流水线在处理前先算好哈希，
-# 避免原地替换后拿不到原件哈希
+hash_file = _hash_file   # 对外别名：直接算文件 SHA-256（不受缓存体积上限限制）
+
+
+def hash_for_cache(path: str) -> Optional[str]:
+    """流水线查缓存专用：超过 MAX_CACHEABLE_MB 的大文件直接返回 None，省掉全量读盘哈希。"""
+    return _hash_file(path, max_mb=MAX_CACHEABLE_MB)
 
 
 def _entry_path(file_hash: str, action_key: str) -> Path:

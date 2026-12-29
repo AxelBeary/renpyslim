@@ -493,7 +493,10 @@ def _apply_ast_protections(
 ) -> tuple[set[str], list[str], list[str]]:
     """扫描 Live2D/Spine 与动态脚本模板，返回 (受保护图片集合, 图片模板通配, 音频模板通配)。"""
     patterns = ast_scanner.scan_script_patterns(game_dir)
-    protected_textures = set(patterns.get("protected_textures") or [])
+    if "protected_textures" in patterns:
+        protected_textures = set(patterns.get("protected_textures") or [])
+    else:
+        protected_textures = ast_scanner.find_protected_external_textures(game_dir)
     if protected_textures:
         report.warnings.append(
             f"检测到 {len(protected_textures)} 个 Live2D/Spine 纹理（清单文件引用），"
@@ -1169,7 +1172,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
             def _img_hash() -> Optional[str]:
                 nonlocal _hash_done, _cached_h
                 if not _hash_done:
-                    _cached_h = cache.hash_file(a.path) if options.use_cache else None
+                    _cached_h = cache.hash_for_cache(a.path) if options.use_cache else None
                     _hash_done = True
                 return _cached_h
 
@@ -1300,7 +1303,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                         out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
                                        "为避免覆盖已跳过格式转换。")
                         return out
-                    h = cache.hash_file(a.path) if options.use_cache else None
+                    h = cache.hash_for_cache(a.path) if options.use_cache else None
                     key = f"aud|{codec}|{target_br}|ch{channels}|v{int(voice_mode)}|to-{target_ext[1:]}"
                     hit = cache.lookup_hash(h, key) if h else None
                     if hit and cache.apply_cached(hit, new_path):
@@ -1338,7 +1341,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                     "vorbis" if a.ext == ".ogg" else "mp3")
                 re_br = (opus_bitrate_for_preset(options.preset, None, channels)
                          if a.ext == ".opus" else target_br)
-                h = cache.hash_file(a.path) if options.use_cache else None
+                h = cache.hash_for_cache(a.path) if options.use_cache else None
                 key = f"aud|{re_codec}|{re_br}|ch{channels}|v{int(voice_mode)}|re-{a.ext[1:]}"
                 hit = cache.lookup_hash(h, key) if h else None
                 if hit and cache.apply_cached(hit, a.path):
@@ -1373,7 +1376,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
         def job():
             out = {"records": [], "saved": 0, "rename": None, "warn": None,
                    "failed": False, "skipped": False}
-            h = cache.hash_file(a.path) if options.use_cache else None
+            h = cache.hash_for_cache(a.path) if options.use_cache else None
             key = f"vid|{options.preset}|{int(use_av1)}|{a.ext}"
             hit = cache.lookup_hash(h, key) if h else None
             if hit and cache.apply_cached(hit, a.path):
@@ -1820,7 +1823,7 @@ def _compress_step(a, out: dict, *, preset, options,
     的图不能拿扫描时的原始大小当基准，否则两头一起算会重复记账。"""
     img_q = quality if quality is not None else preset.image_quality
     pre = Path(a.path).stat().st_size
-    h = cache.hash_file(a.path) if options.use_cache else None
+    h = cache.hash_for_cache(a.path) if options.use_cache else None
     key = f"img|q{img_q}|same"
     hit = cache.lookup_hash(h, key) if h else None
     if hit and cache.apply_cached(hit, a.path):
@@ -2158,7 +2161,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                     re_br = (opus_bitrate_for_preset(options.preset, None, channels)
                              if a.ext == ".opus" else target_br)
                     # 同名同格式重编码，成品模式下安全（带增量缓存）
-                    h = cache.hash_file(a.path) if options.use_cache else None
+                    h = cache.hash_for_cache(a.path) if options.use_cache else None
                     key = f"aud|{re_codec}|{re_br}|ch{channels}|v{int(voice_mode)}|re-{a.ext[1:]}"
                     hit = cache.lookup_hash(h, key) if h else None
                     if hit and cache.apply_cached(hit, a.path):
