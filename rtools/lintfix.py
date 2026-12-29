@@ -101,7 +101,7 @@ def plan_repairs(issues: list[LintIssue], rename_map: dict[str, str],
         names_pool |= {str(n).replace("\\", "/") for n in asset_names}
     base_counts = _basename_counts(names_pool)
 
-    entries: list[tuple[str, str, list[str], list[str]]] = []
+    token_hits: dict[str, list[tuple[str, str, bool]]] = {}
     for raw_old, raw_new in rename_map.items():
         old = raw_old.replace("\\", "/")
         new = raw_new.replace("\\", "/")
@@ -113,7 +113,23 @@ def plan_repairs(issues: list[LintIssue], rename_map: dict[str, str],
         old_bare = old.rsplit("/", 1)[-1]
         if base_counts.get(old_bare, 0) == 1:
             old_variants.append(old_bare)
-        entries.append((old, new, old_variants, new_variants))
+        for v in new_variants:
+            token_hits.setdefault(v, []).append((old, new, True))
+        for v in old_variants:
+            token_hits.setdefault(v, []).append((old, new, False))
+
+    if not token_hits:
+        return []
+    sorted_tokens = sorted(token_hits.keys(), key=lambda k: (-len(k), k))
+    chunk_size = 2000
+    compiled_pats = [
+        re.compile(
+            _LEFT_GUARD
+            + "(" + "|".join(re.escape(k) for k in sorted_tokens[i:i + chunk_size]) + ")"
+            + _RIGHT_GUARD
+        )
+        for i in range(0, len(sorted_tokens), chunk_size)
+    ]
 
     planned: dict[str, Repair] = {}
     for issue in issues:
@@ -121,20 +137,19 @@ def plan_repairs(issues: list[LintIssue], rename_map: dict[str, str],
         if not issue.file or issue.line <= 0:
             continue
         text = issue.message
-        for old, new, old_variants, new_variants in entries:
-            hit_new = any(
-                v in text and re.search(_LEFT_GUARD + re.escape(v) + _RIGHT_GUARD, text)
-                for v in new_variants)
-            hit_old = any(
-                v in text and re.search(_LEFT_GUARD + re.escape(v) + _RIGHT_GUARD, text)
-                for v in old_variants)
-            if hit_new or hit_old:
-                prior = planned.get(new)
-                planned[new] = Repair(
-                    old=old, new=new,
-                    reason=(prior.reason + "；" + issue.raw) if prior else issue.raw,
-                    revert_refs=hit_new or bool(prior and prior.revert_refs),
-                )
+        matched_entries: dict[str, tuple[str, bool]] = {}
+        for pat in compiled_pats:
+            for m in pat.finditer(text):
+                for old, new, is_new in token_hits[m.group(1)]:
+                    prev = matched_entries.get(new)
+                    matched_entries[new] = (old, is_new or bool(prev and prev[1]))
+        for new, (old, hit_new) in matched_entries.items():
+            prior = planned.get(new)
+            planned[new] = Repair(
+                old=old, new=new,
+                reason=(prior.reason + "；" + issue.raw) if prior else issue.raw,
+                revert_refs=hit_new or bool(prior and prior.revert_refs),
+            )
     return list(planned.values())
 
 

@@ -14,12 +14,13 @@ import fnmatch
 import json
 import logging
 import os
+import queue
 import re
 import shutil
 import threading
 import time
 import uuid
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -807,27 +808,44 @@ def _run_jobs(p: Progress, stage: str, jobs: list,
 
     # 已并入 results 的 future（防重复记账）
     harvested: set = set()
+    completed_q: queue.SimpleQueue = queue.SimpleQueue()
     with ThreadPoolExecutor(max_workers=workers) as ex:
         # 每个 worker 复制一份当前 context，任务令牌才能跟着进入子线程，
         # 取消时按令牌筛选自己启动的外部进程（2026-11-27 交叉审计）。
-        futures = [ex.submit(contextvars.copy_context().run, fn)
-                   for _label, fn in jobs]
+        futures = []
+        for _label, fn in jobs:
+            fut = ex.submit(contextvars.copy_context().run, fn)
+            fut.add_done_callback(completed_q.put)
+            futures.append(fut)
+        remaining = len(futures)
         try:
-            # 第二波修复：旧版阻塞在 as_completed 上，单个长任务（视频可达 7200s）
-            # 没完成前根本轮不到取消检查；改为短超时轮询，
-            # 每段等待间隙都检查取消，取消生效延迟控制在秒级。
-            pending = set(futures)
-            while pending:
+            # 第二波修复 + 2026-12-29 O(N) 调度：
+            # 用 SimpleQueue + done_callback 替代 wait(pending, FIRST_COMPLETED)，
+            # 既保留 0.5s 短超时取消检查，又避免万级任务下每完成 1 个遍历整个 pending 集合。
+            while remaining > 0:
                 if cancel and cancel():
                     _collect_all()
                     raise PipelineCancelled(results)
-                done, pending = wait(pending, timeout=0.5,
-                                     return_when=FIRST_COMPLETED)
-                for fut in done:
-                    if fut in harvested:
-                        continue
+                try:
+                    fut = completed_q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                remaining -= 1
+                if fut not in harvested:
                     harvested.add(fut)
                     _harvest(fut)
+                while remaining > 0:
+                    if cancel and cancel():
+                        _collect_all()
+                        raise PipelineCancelled(results)
+                    try:
+                        fut = completed_q.get_nowait()
+                    except queue.Empty:
+                        break
+                    remaining -= 1
+                    if fut not in harvested:
+                        harvested.add(fut)
+                        _harvest(fut)
         except (PipelineCancelled, procutil.TaskCancelled) as e:
             # 取消收尾（issue #39）：无论信号来自轮询、某个 job 内部的
             # run_quiet 拦截，还是优化器落盘前的检查点，都按同一口径
