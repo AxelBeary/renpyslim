@@ -37,9 +37,37 @@ _TAR_SUFFIXES = (".tar.bz2", ".tar.gz", ".tar.xz", ".tbz2", ".tgz", ".tar")
 
 ARCHIVE_EXTS = {".zip", ".7z", ".rar", *_TAR_SUFFIXES}
 
+# 解压安全上限：防解压炸弹（zip/tar/7z/rar）把目标磁盘或内存撑爆。
+MAX_EXTRACT_ENTRIES = 200_000
+MAX_EXTRACT_BYTES = 32 * 1024 * 1024 * 1024  # 32 GiB
+
+# 已自带强压缩的媒体/归档格式：zip 回包与备份直接 ZIP_STORED，避免白耗 CPU。
+_PRECOMPRESSED_EXTS = frozenset({
+    ".webp", ".avif", ".jpg", ".jpeg", ".png", ".ogg", ".opus",
+    ".mp3", ".mp4", ".webm", ".mkv", ".m4a", ".rpa", ".zip", ".7z", ".woff2",
+})
+
 
 class ArchiveError(Exception):
     pass
+
+
+def _copy_stream_limited(fsrc, fdst, budget: list[int],
+                         chunk_size: int = 1024 * 1024) -> int:
+    """流式拷贝并按实际解压字节扣减预算，超限立即抛 ArchiveError（防 zip/tar 炸弹）。"""
+    written = 0
+    while True:
+        chunk = fsrc.read(chunk_size)
+        if not chunk:
+            break
+        n = len(chunk)
+        budget[0] -= n
+        if budget[0] < 0:
+            raise ArchiveError(
+                "压缩包解压后总体积超过安全上限（32 GiB），疑似解压炸弹，已中止解压。")
+        fdst.write(chunk)
+        written += n
+    return written
 
 
 def _archive_suffix(path: str) -> str:
@@ -214,6 +242,10 @@ def extract_archive(src: str, dest_dir: str,
                 try:
                     with zipfile.ZipFile(src) as zf:
                         infos = zf.infolist()
+                        if len(infos) > MAX_EXTRACT_ENTRIES:
+                            raise ArchiveError(
+                                f"压缩包条目数超过安全上限（{len(infos)} > "
+                                f"{MAX_EXTRACT_ENTRIES}），已中止解压。")
                         # 审核修复（中-18）：WinZip AES（compress_type=99）
                         # zipfile 不支持，明说而非误报"压缩包损坏"
                         if any(i.compress_type == 99 for i in infos):
@@ -237,9 +269,11 @@ def extract_archive(src: str, dest_dir: str,
                             return normalized
                         seen: dict[str, str] = {}
                         dest_real = os.path.realpath(dest_p)
+                        budget = [MAX_EXTRACT_BYTES]
                         for info in infos:
                             _repair_zip_name(info)
-                            if _member_output_path(dest_real, info.filename) is None:
+                            target_path = _member_output_path(dest_real, info.filename)
+                            if target_path is None:
                                 logger.warning(
                                     "压缩包路径穿越/非法条目，已跳过：'%s'",
                                     info.filename)
@@ -248,7 +282,9 @@ def extract_archive(src: str, dest_dir: str,
                             first = seen.get(norm)
                             if first is None:
                                 seen[norm] = info.filename
-                                _zip_extract_member(zf, info, dest_p, cand)
+                                _zip_extract_member(zf, info, dest_p, cand,
+                                                    target_path=target_path,
+                                                    budget=budget)
                                 continue
                             if info.is_dir():
                                 logger.warning(
@@ -261,13 +297,18 @@ def extract_archive(src: str, dest_dir: str,
                                 if _norm(cand_name) not in seen:
                                     break
                                 n += 1
+                            dup_target = _member_output_path(dest_real, cand_name)
+                            if dup_target is None:
+                                continue
                             dup_info = copy.copy(info)
                             dup_info.filename = cand_name
                             seen[_norm(cand_name)] = cand_name
                             logger.warning(
                                 "压缩包撞名：条目 '%s' 与已解压条目 '%s' 冲突，"
                                 "后到内容保留为 '%s'。", info.filename, first, cand_name)
-                            _zip_extract_member(zf, dup_info, dest_p, cand)
+                            _zip_extract_member(zf, dup_info, dest_p, cand,
+                                                target_path=dup_target,
+                                                budget=budget)
                     ok = True
                     break
                 except RuntimeError as e:
@@ -283,13 +324,23 @@ def extract_archive(src: str, dest_dir: str,
                     if z7.needs_password() and not password:
                         raise ArchiveError("这个 7z 压缩包有密码，请在高级选项里填写密码后重试。")
                     dest_real = os.path.realpath(dest_p)
-                    for finfo in z7.list():
+                    flist = z7.list()
+                    if len(flist) > MAX_EXTRACT_ENTRIES:
+                        raise ArchiveError(
+                            f"7z 压缩包条目数超过安全上限（{len(flist)} > "
+                            f"{MAX_EXTRACT_ENTRIES}），已中止解压。")
+                    total_uncompressed = 0
+                    for finfo in flist:
                         if getattr(finfo, "is_symlink", False):
                             raise ArchiveError(
                                 f"7z 压缩包包含不安全的符号链接条目：{finfo.filename}")
                         if _member_output_path(dest_real, finfo.filename) is None:
                             raise ArchiveError(
                                 f"7z 压缩包包含越界路径条目：{finfo.filename}")
+                        total_uncompressed += max(0, int(getattr(finfo, "uncompressed", 0) or 0))
+                        if total_uncompressed > MAX_EXTRACT_BYTES:
+                            raise ArchiveError(
+                                "7z 压缩包解压后总体积超过安全上限（32 GiB），已中止解压。")
                     z7.extractall(dest_p)
             except py7zr.PasswordRequired as exc:
                 raise ArchiveError("这个 7z 压缩包有密码，请在高级选项里填写密码后重试。") from exc
@@ -306,22 +357,43 @@ def extract_archive(src: str, dest_dir: str,
                     "RAR 格式不开源，需要电脑上安装免费的 7-Zip 才能解压。"
                     "下载地址：https://www.7-zip.org/（装完重新拖入即可；"
                     "也可以先用别的工具解压成文件夹，再选文件夹处理）。")
-            # 解压前先用 7z l -slt -- 预检条目路径与符号链接，并用 -- 防止文件名参数注入
+            # 解压前先用 7z l -slt -- 预检条目路径、链接与体积（fail-closed：预检失败直接拒绝）
             list_cmd = [exe7z, "l", "-slt", "-ba"]
             if password:
                 list_cmd.append(f"-p{password}")
             list_cmd.extend(["--", str(src_p)])
             lproc = run_quiet(list_cmd, capture_output=True, timeout=300)
-            if lproc.returncode == 0:
-                dest_real = os.path.realpath(dest_p)
-                cur_path = ""
-                for line in lproc.stdout.decode("utf-8", "replace").splitlines():
-                    if line.startswith("Path = "):
-                        cur_path = line[7:].strip()
-                        if cur_path and _member_output_path(dest_real, cur_path) is None:
-                            raise ArchiveError(f"RAR 压缩包包含越界路径条目：{cur_path}")
-                    elif line.startswith("Symbolic Link = ") and line[16:].strip():
-                        raise ArchiveError(f"RAR 压缩包包含不安全的符号链接条目：{cur_path}")
+            if lproc.returncode != 0:
+                lerr = (lproc.stderr or lproc.stdout or b"").decode("utf-8", "replace")[-500:]
+                if not password:
+                    raise ArchiveError(
+                        f"RAR 目录预检失败。如果这个压缩包有密码，请在高级选项里"
+                        f"填写后重试。（{lerr}）")
+                raise ArchiveError(f"RAR 目录预检失败（密码错误或文件损坏）：{lerr}")
+            dest_real = os.path.realpath(dest_p)
+            cur_path = ""
+            entry_count = 0
+            total_uncompressed = 0
+            for line in lproc.stdout.decode("utf-8", "replace").splitlines():
+                if line.startswith("Path = "):
+                    entry_count += 1
+                    if entry_count > MAX_EXTRACT_ENTRIES:
+                        raise ArchiveError(
+                            f"RAR 压缩包条目数超过安全上限（>{MAX_EXTRACT_ENTRIES}），已中止解压。")
+                    cur_path = line[7:].strip()
+                    if cur_path and _member_output_path(dest_real, cur_path) is None:
+                        raise ArchiveError(f"RAR 压缩包包含越界路径条目：{cur_path}")
+                elif line.startswith("Size = "):
+                    val = line[7:].strip()
+                    if val.isdigit():
+                        total_uncompressed += int(val)
+                        if total_uncompressed > MAX_EXTRACT_BYTES:
+                            raise ArchiveError(
+                                "RAR 压缩包解压后总体积超过安全上限（32 GiB），已中止解压。")
+                elif line.startswith("Symbolic Link = ") and line[16:].strip():
+                    raise ArchiveError(f"RAR 压缩包包含不安全的符号链接条目：{cur_path}")
+                elif line.startswith("Hard Link = ") and line[12:].strip():
+                    raise ArchiveError(f"RAR 压缩包包含不安全的硬链接条目：{cur_path}")
             cmd = [exe7z, "x", "-y", "-snl-", f"-o{dest_p}"]
             if password:
                 cmd.insert(2, f"-p{password}")
@@ -441,10 +513,6 @@ def _zip_write_file(zf: zipfile.ZipFile, filepath: str, arcname: Path) -> None:
     info = zipfile.ZipInfo.from_file(filepath, arcname)
     info.create_system = 3                  # 3 = Unix：权限位只在这套里有意义
     info.external_attr = _member_write_mode(os.stat(filepath)) << 16
-    _PRECOMPRESSED_EXTS = {
-        ".webp", ".avif", ".jpg", ".jpeg", ".png", ".ogg", ".opus",
-        ".mp3", ".mp4", ".webm", ".mkv", ".m4a", ".rpa", ".zip", ".7z", ".woff2",
-    }
     if Path(filepath).suffix.lower() in _PRECOMPRESSED_EXTS:
         info.compress_type = zipfile.ZIP_STORED
     else:
@@ -456,16 +524,20 @@ def _zip_write_file(zf: zipfile.ZipFile, filepath: str, arcname: Path) -> None:
     with open(filepath, "rb") as fsrc, zf.open(info, "w") as fdst:
         shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
 
-def _is_link_or_junction(entry: os.DirEntry) -> bool:
-    """判断目录项是否为符号链接 / junction（一律不跟随）。
+
+def is_link_or_junction(entry: os.DirEntry | str | os.PathLike) -> bool:
+    """判断路径或目录项是否为符号链接 / Windows junction（一律不跟随）。
 
     审核修复：旧版用 os.path.islink，在 Windows junction 上返回 False，
     且 entry.is_dir(follow_symlinks=False) 返回 True，防护形同虚设，
     junction 被递归穿入（成环时直接栈溢出）。现改用 os.lstat：
     S_ISLNK 覆盖普通符号链接；Windows 专属再查
-    FILE_ATTRIBUTE_REPARSE_POINT 覆盖 junction（需 hasattr 平台判断）。
+    FILE_ATTRIBUTE_REPARSE_POINT 覆盖 junction（Python 3.11+ 通用）。
     """
-    st = os.lstat(entry.path if hasattr(entry, 'path') else entry)
+    try:
+        st = os.lstat(entry.path if hasattr(entry, "path") else entry)
+    except OSError:
+        return False
     if stat.S_ISLNK(st.st_mode):
         return True
     if hasattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT"):
@@ -473,6 +545,9 @@ def _is_link_or_junction(entry: os.DirEntry) -> bool:
         if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return True
     return False
+
+
+_is_link_or_junction = is_link_or_junction
 
 
 def walk_tree(root: str | Path,
@@ -559,24 +634,41 @@ def _zip_member_mode(info: zipfile.ZipInfo) -> int:
 
 
 def _zip_extract_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo,
-                        dest_dir: Path, pwd: Optional[bytes]) -> None:
-    """解一个 zip 成员，并在 POSIX 上还原它的 Unix 权限位（Issue #41）。
+                        dest_dir: Path, pwd: Optional[bytes], *,
+                        target_path: Optional[str] = None,
+                        budget: Optional[list[int]] = None) -> None:
+    """解一个 zip 成员（按实际解压字节限流防炸弹），并在 POSIX 上还原权限位。
 
-    为什么自己包一层而不是直接 zf.extract：zipfile 只负责把内容写出来，
-    **不会**按 external_attr 还原权限位，解出来的脚本一律没有执行位
-    （Linux 发布包的 renpy.sh 因此跑不起来）。这里解完再补一次 chmod。
-
-    zf.extract 的返回值就是落盘路径，直接拿来当 chmod 目标；撞名改名的
-    条目传的是改过名的 info，路径自然跟着改，不需要额外算一遍。
-
-    **Windows 不还原**（Issue #41 的硬要求：zip 侧行为零变化）。平台判断
-    只写在这一处：tar 系的 _set_unix_mode 在 Windows 上仍会走一遍 os.chmod
-    （那是改动前就有的行为，0444 会真的设成只读），这里不能把两者搅在一起。
+    为什么自己流式写盘而不是直接 zf.extract：
+    1. zipfile 不按 external_attr 还原权限位（Linux 的 renpy.sh 需要执行位）；
+    2. zf.extract 不对实际解压流设上限，恶意 zip 可伪造小 file_size 头部
+       触发解压炸弹；流式拷贝按实际写入字节扣减 budget，超限立即中断并删残片。
+    3. 直接写到已通过 _member_output_path 校验的 target_path，避免路径归一化差异。
     """
-    member_path = zf.extract(info, dest_dir, pwd=pwd)
+    if target_path is None:
+        dest_real = os.path.realpath(dest_dir)
+        target_path = _member_output_path(dest_real, info.filename)
+        if target_path is None:
+            return
+    if info.is_dir():
+        os.makedirs(target_path, exist_ok=True)
+        return
+    parent = os.path.dirname(target_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    active_budget = budget if budget is not None else [MAX_EXTRACT_BYTES]
+    try:
+        with zf.open(info, "r", pwd=pwd) as fsrc, open(target_path, "wb") as fdst:
+            _copy_stream_limited(fsrc, fdst, active_budget)
+    except BaseException:
+        try:
+            os.unlink(target_path)
+        except OSError:
+            pass
+        raise
     if os.name != "posix":
         return
-    _set_unix_mode(member_path, _zip_member_mode(info), info.is_dir())
+    _set_unix_mode(target_path, _zip_member_mode(info), False)
 
 
 # ---------------------------------------------------------------------------
@@ -592,11 +684,11 @@ def _zip_extract_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo,
 # ---------------------------------------------------------------------------
 
 def _member_output_path(dest_real: str, name: str) -> Optional[str]:
-    """把 tar 成员名收敛成 dest_dir 内的落地路径；不安全返回 None。
+    """把压缩包成员名收敛成 dest_dir 内的落地路径；不安全返回 None。
 
     两道判据缺一不可：
-    1. 名字本身不是绝对路径（含 Windows 的 C:/ 与 UNC）、不带 ".."，
-       也不含 NUL——这些是路径穿越的典型写法；
+    1. 名字本身不是绝对路径（含 Windows 的 C:/ 与 UNC、盘符、Windows ADS 冒号）、
+       不带 ".."，也不含 NUL——这些是路径穿越的典型写法；
     2. 松手用 os.path.realpath 收敛后（解掉 "a/../b"、"./"、"//" 这些
        花样），结果必须仍在 dest_dir 之内。这里按路径分量比而不是
        str.startswith：否则 "dest_evil" 这种同前缀的兄弟目录会被放过去。
@@ -608,9 +700,15 @@ def _member_output_path(dest_real: str, name: str) -> Optional[str]:
     normalized = name.replace("\\", "/")
     if normalized.startswith("/") or os.path.isabs(normalized):
         return None
-    if ".." in normalized.split("/"):
+    segments = [seg for seg in normalized.split("/") if seg and seg != "."]
+    if not segments or any(seg == ".." for seg in segments):
         return None
-    target = os.path.realpath(os.path.join(dest_real, normalized))
+    # 跨平台拦截盘符（C:foo / C:/foo）；Windows 额外拦截任何冒号（NTFS ADS 隐藏流）
+    if len(segments[0]) >= 2 and segments[0][1] == ":":
+        return None
+    if os.name == "nt" and any(":" in seg for seg in segments):
+        return None
+    target = os.path.realpath(os.path.join(dest_real, *segments))
     if target != dest_real and not target.startswith(dest_real + os.sep):
         return None
     return target
@@ -638,7 +736,8 @@ def _tar_link_source(dest_real: str, member: tarfile.TarInfo,
 
 
 def _tar_write_link_as_file(tf: tarfile.TarFile, member: tarfile.TarInfo,
-                            member_path: str, dest_real: str) -> bool:
+                            member_path: str, dest_real: str, *,
+                            budget: Optional[list[int]] = None) -> bool:
     """把链接成员按普通文件写出（复制目标内容），返回是否写出。
 
     策略选择：**不创建链接，改为复制目标内容**，而不是一跳了之。
@@ -649,10 +748,11 @@ def _tar_write_link_as_file(tf: tarfile.TarFile, member: tarfile.TarInfo,
     - 官方 Linux 发布包里带链接是常态（发行流程里给解释器/库做软链），
       直接跳过会解出缺文件、跑不起来的半成品；复制能保住"能跑"，
       代价只是多占一份空间；
-    - 硬链接在 Windows 上还要额外权限，复制是唯一跨平台行为一致的选择。
+    - 硬链接在 Windows 上还要额外权限，复制是唯一跨平台行为一致的选择；
+    - 软链与硬链在第二趟时目标普通文件都已落盘在 dest_real 内的 source，
+      直接从磁盘复制而不回读 tar 压缩流，避免 .tar.bz2/.tar.xz 倒带重解压。
 
-    调用时机：由 _extract_tar 在**全部普通成员落盘之后**统一调用（见那里的
-    "两趟"说明）。目标仍不在包里时才告警跳过——宁可缺这一项，也不去猜内容。
+    调用时机：由 _extract_tar 在**全部普通成员落盘之后**统一调用。
     """
     source = _tar_link_source(dest_real, member, member_path)
     if source is None:
@@ -660,21 +760,18 @@ def _tar_write_link_as_file(tf: tarfile.TarFile, member: tarfile.TarInfo,
                        "（或目标为空），已跳过：绝不跟随包外路径读写。",
                        member.name, member.linkname)
         return False
+    active_budget = budget if budget is not None else [MAX_EXTRACT_BYTES]
     try:
-        if member.issym():
-            if not os.path.isfile(source):
-                raise OSError("目标不是已解压出来的普通文件")
-            with open(source, "rb") as fsrc, open(member_path, "wb") as fdst:
-                shutil.copyfileobj(fsrc, fdst)
-        else:                       # 硬链接：内容就在包里的另一个成员
-            src_member = tf.getmember(member.linkname)
-            if not src_member.isreg():
-                raise OSError("硬链接目标不是普通文件")
-            fsrc = tf.extractfile(src_member)
-            if fsrc is None:
-                raise OSError("硬链接目标读不出内容")
-            with fsrc, open(member_path, "wb") as fdst:
-                shutil.copyfileobj(fsrc, fdst)
+        if not os.path.isfile(source) or is_link_or_junction(source):
+            raise OSError("目标不是已解压出来的普通文件")
+        with open(source, "rb") as fsrc, open(member_path, "wb") as fdst:
+            _copy_stream_limited(fsrc, fdst, active_budget)
+    except ArchiveError:
+        try:
+            os.unlink(member_path)
+        except OSError:
+            pass
+        raise
     except (OSError, KeyError, tarfile.TarError) as exc:
         logger.warning("tar 包里的链接 '%s' -> '%s' 没能还原内容（%s），"
                        "已跳过；需要时请从原始压缩包重新解压该文件。",
@@ -706,9 +803,15 @@ def _extract_tar(src: str, dest_dir: Path) -> None:
     # 第一趟：普通文件/目录落盘；链接成员记下来，等第二趟再还原
     # （tar 允许链接排在目标之前，边遍历边还原会丢掉这类条目）。
     pending_links: list[tuple[tarfile.TarInfo, str]] = []
+    budget = [MAX_EXTRACT_BYTES]
+    entry_count = 0
     with tarfile.open(src, "r:*") as tf:     # "r:*" 让标准库自己嗅探压缩方式
         supports_filter = hasattr(tarfile, "data_filter")
         for member in tf:
+            entry_count += 1
+            if entry_count > MAX_EXTRACT_ENTRIES:
+                raise ArchiveError(
+                    f"tar 压缩包条目数超过安全上限（>{MAX_EXTRACT_ENTRIES}），已中止解压。")
             raw_name = member.name
             if supports_filter:
                 try:
@@ -721,12 +824,19 @@ def _extract_tar(src: str, dest_dir: Path) -> None:
                 if filtered is None:         # 过滤器返回 None 表示整条跳过
                     continue
                 member = filtered
-            # 路径校验放在任何写盘动作之前：先判后动
-            member_path = _member_output_path(dest_real, raw_name)
-            if member_path is None:
+            # 路径校验放在任何写盘动作之前：原始名与 data_filter 后的名字都要过关
+            # （data_filter 会剥掉前导 / 继续解压，我们更严：绝对路径整条跳过）
+            safe_name = member.name
+            if _member_output_path(dest_real, raw_name) is None:
                 logger.warning(
                     "tar 包里的条目 '%s' 是绝对路径或会写到目标目录之外，"
                     "已跳过（不创建任何文件）。", raw_name)
+                continue
+            member_path = _member_output_path(dest_real, safe_name)
+            if member_path is None:
+                logger.warning(
+                    "tar 包里的条目 '%s' 是绝对路径或会写到目标目录之外，"
+                    "已跳过（不创建任何文件）。", safe_name)
                 continue
             try:
                 if member.isdir():
@@ -739,8 +849,15 @@ def _extract_tar(src: str, dest_dir: Path) -> None:
                     if fsrc is None:         # 空成员：照样落一个空文件
                         Path(member_path).write_bytes(b"")
                     else:
-                        with fsrc, open(member_path, "wb") as fdst:
-                            shutil.copyfileobj(fsrc, fdst)
+                        try:
+                            with fsrc, open(member_path, "wb") as fdst:
+                                _copy_stream_limited(fsrc, fdst, budget)
+                        except ArchiveError:
+                            try:
+                                os.unlink(member_path)
+                            except OSError:
+                                pass
+                            raise
                     _set_unix_mode(member_path, member.mode, False)
                 elif member.issym() or member.islnk():
                     # 只登记，第二趟再还原（此时目标一定已经落盘）
@@ -749,13 +866,14 @@ def _extract_tar(src: str, dest_dir: Path) -> None:
                     # 设备文件 / FIFO 等特殊条目：绝不按流打开（可能阻塞或
                     # 写坏系统）。3.12+ 的 data 过滤器已经拦过一次，3.11 兜底
                     logger.warning("tar 包里的条目 '%s' 是设备文件 / FIFO 等"
-                                   "特殊条目，已跳过。", raw_name)
+                                   "特殊条目，已跳过。", safe_name)
+            except ArchiveError:
+                raise
             except (OSError, tarfile.TarError) as exc:
                 logger.warning("tar 包里的条目 '%s' 解压失败（%s），已跳过。",
-                               raw_name, exc)
+                               safe_name, exc)
 
-        # 第二趟：还原链接成员。必须在同一个 tarfile 上下文里做——硬链接
-        # 还要回读包内容（tf.extractfile），出了 with 就拿不到句柄了。
+        # 第二趟：还原链接成员（全部从已落盘的目标文件复制，不倒带重解压压缩流）。
         for member, member_path in pending_links:
             parent = os.path.dirname(member_path)
             if parent:
@@ -766,7 +884,10 @@ def _extract_tar(src: str, dest_dir: Path) -> None:
                                    "已跳过。", member.name, exc)
                     continue
             try:
-                _tar_write_link_as_file(tf, member, member_path, dest_real)
+                _tar_write_link_as_file(tf, member, member_path, dest_real,
+                                        budget=budget)
+            except ArchiveError:
+                raise
             except (OSError, tarfile.TarError) as exc:
                 logger.warning("tar 包里的链接 '%s' 还原失败（%s），已跳过。",
                                member.name, exc)

@@ -35,7 +35,7 @@ from .video_optimizer import compress_video
 from .models import AssetKind, ChangeRecord, Progress
 from .config import OptimizeOptions
 from .refs import RefIndex
-from .utils import fmt_size as _fmt, find_suffix_clashes
+from .utils import fmt_size as _fmt, find_suffix_clashes, safe_join
 from . import ast_scanner
 from . import rpa
 
@@ -2495,7 +2495,8 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             p.emit("rpa", f"正在重建封包 {rpa_name}（替换 {len(repl)} 个文件）……",
                    code="rpa_rebuild",
                    params={"rpa": rpa_name, "n": len(repl)})
-            tmp_rpa = src_rpa.with_name(src_rpa.name + ".rtools.tmp")
+            tmp_rpa = src_rpa.with_name(
+                f"{src_rpa.name}.rtools.{uuid.uuid4().hex[:8]}.tmp")
             archive_replaced = False
             try:
                 replaced, total = rpa.rebuild_archive(str(src_rpa), str(tmp_rpa), repl)
@@ -2562,11 +2563,12 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         if options.delete_unreferenced and unreferenced:
             quarantine = working_p / "_rtools_quarantine"
             for rel in unreferenced:
-                src = working_p / rel
-                # 审核修复（高-5）：文件可能已被前序步骤动过，逐项防御
-                if not src.exists():
+                src = safe_join(working_p, rel)
+                dst = safe_join(quarantine, rel)
+                # 审核修复（高-5）：文件可能已被前序步骤动过，逐项防御并禁止跨越链接
+                if (src is None or dst is None or not src.exists()
+                        or archives.is_link_or_junction(src)):
                     continue
-                dst = quarantine / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     src.rename(dst)

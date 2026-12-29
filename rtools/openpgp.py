@@ -27,10 +27,12 @@ _BEGIN_SIGNATURE = "-----BEGIN PGP SIGNATURE-----"
 _END_SIGNATURE = "-----END PGP SIGNATURE-----"
 _SUBPACKET_ISSUER_FPR = 33
 _SUBPACKET_ISSUER_KEYID = 16
-# RFC 4880 §9.1：1=RSA Encrypt or Sign；2/3 是 RSA 的旧变体。
-_RSA_ALGOS = frozenset({1, 2, 3})
+# RFC 4880 §9.1：1=RSA Encrypt or Sign，3=RSA Sign-Only；2 是 Encrypt-Only 不得用于验签。
+_RSA_ALGOS = frozenset({1, 3})
 # RFC 4880 §9.4。
 _HASH_ALGOS = {8: "sha256", 10: "sha512"}
+# 本最小校验器理解并允许带 critical 位（0x80）的子包类型。
+_KNOWN_SUBPACKET_TYPES = frozenset({2, _SUBPACKET_ISSUER_KEYID, _SUBPACKET_ISSUER_FPR})
 # RFC 8017 PKCS#1 v1.5 DigestInfo 的 DER 前缀，后接哈希值。
 _DIGEST_INFO = {
     "sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
@@ -157,7 +159,7 @@ def _parse_public_key(text: str, expected_fingerprint: str) -> tuple[int, int]:
     body = next((packet for tag, packet in packets if tag == 6), None)
     _need(body is not None, "公钥块里没有公钥包")
     assert body is not None
-    _need(len(body) >= 6 and body[0] == 4, "只支持 v4 公钥")
+    _need(6 <= len(body) <= 65535 and body[0] == 4, "只支持 v4 公钥")
     _need(body[5] in _RSA_ALGOS, "固定公钥不是 RSA 算法")
     fpr = hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()
     _need(fpr == expected_fingerprint.replace(" ", "").upper(),
@@ -196,9 +198,13 @@ def _parse_signature(body: bytes, expected_fpr: str) -> tuple[str, bytes, int, i
     issuer_fpr: str | None = None
     issuer_keyid: bytes | None = None
     for st, sp in list(_subpackets(hashed)) + list(_subpackets(unhashed)):
-        if st == _SUBPACKET_ISSUER_FPR and len(sp) == 21 and sp[0] == 4:
+        is_critical = bool(st & 0x80)
+        sub_type = st & 0x7F
+        if is_critical and sub_type not in _KNOWN_SUBPACKET_TYPES:
+            raise OpenPGPError(f"签名包含不支持的关键子包类型：{sub_type}")
+        if sub_type == _SUBPACKET_ISSUER_FPR and len(sp) == 21 and sp[0] == 4:
             issuer_fpr = sp[1:].hex().upper()
-        elif st == _SUBPACKET_ISSUER_KEYID and len(sp) == 8:
+        elif sub_type == _SUBPACKET_ISSUER_KEYID and len(sp) == 8:
             issuer_keyid = sp
     expected = expected_fpr.replace(" ", "").upper()
     if issuer_fpr is not None:

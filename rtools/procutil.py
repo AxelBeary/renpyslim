@@ -143,21 +143,28 @@ def _kill_tree(proc) -> None:
     """
     try:
         if sys.platform == "win32":
+            sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+            tk_abs = os.path.join(sys_root, "System32", "taskkill.exe")
+            tk_exe = tk_abs if os.path.isfile(tk_abs) else "taskkill"
             subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                [tk_exe, "/T", "/F", "/PID", str(proc.pid)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=_NO_WINDOW, timeout=15)
-        elif proc.pid in _OWN_SESSION_PIDS:
-            # 直接子进程可能已退出、孙进程仍活着占着管道；poll() 非空
-            # 也不能提前返回，否则超时收尾会把管道一直挂住。
-            _kill_process_group(proc.pid)
-            # 组已经收掉，登记立刻摘除：留着等于让这条 pid 一直占着
-            # "我创建的会话"身份，pid 被系统复用后会错杀无关进程组。
-            _OWN_SESSION_PIDS.discard(proc.pid)
-        elif proc.poll() is not None:
-            return                      # 已经退出，无需再杀
         else:
-            proc.kill()
+            with _ACTIVE_LOCK:
+                is_own = proc.pid in _OWN_SESSION_PIDS
+            if is_own:
+                # 直接子进程可能已退出、孙进程仍活着占着管道；poll() 非空
+                # 也不能提前返回，否则超时收尾会把管道一直挂住。
+                _kill_process_group(proc.pid)
+                # 组已经收掉，登记立刻摘除：留着等于让这条 pid 一直占着
+                # "我创建的会话"身份，pid 被系统复用后会错杀无关进程组。
+                with _ACTIVE_LOCK:
+                    _OWN_SESSION_PIDS.discard(proc.pid)
+            elif proc.poll() is not None:
+                return                  # 已经退出，无需再杀
+            else:
+                proc.kill()
     except Exception:
         pass
 
@@ -251,6 +258,16 @@ def run_quiet(cmd, **kwargs) -> subprocess.CompletedProcess:
         kwargs.setdefault("stdout", subprocess.PIPE)
         kwargs.setdefault("stderr", subprocess.PIPE)
     kwargs.setdefault("stdin", subprocess.DEVNULL)
+    # 安全：会话令牌仅用于本进程 Web API 鉴权，绝不泄漏给外部子进程
+    # （SDK / 7-Zip / FFmpeg / 游戏脚本均可能读取环境变量）
+    raw_env = kwargs.get("env")
+    if raw_env is None:
+        if "RENPYSLIM_TOKEN" in os.environ:
+            kwargs["env"] = {k: v for k, v in os.environ.items()
+                             if k != "RENPYSLIM_TOKEN"}
+    elif "RENPYSLIM_TOKEN" in raw_env:
+        kwargs["env"] = {k: v for k, v in raw_env.items()
+                         if k != "RENPYSLIM_TOKEN"}
     own_session = False
     if sys.platform == "win32":
         kwargs.setdefault("creationflags", _NO_WINDOW)

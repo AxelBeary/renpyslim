@@ -79,32 +79,40 @@ class RefIndex:
         return counts
 
     def _load(self) -> None:
-        for p in self.game_dir.rglob("*"):
-            if not p.is_file():
-                continue
-            rel = p.relative_to(self.game_dir).as_posix()
-            if any(part in SKIP_DIRS for part in p.relative_to(self.game_dir).parts):
-                continue
-            if self._is_asset_name(rel):
-                self._asset_names.add(rel)
-            if p.suffix.lower() not in SCRIPT_EXTS:
-                continue
-            # 审核修复：本工具注入的重映射脚本内含大量旧文件名键，
-            # 进 RefIndex 会让"无引用判定/引用改写"全部误判，必须排除
-            if p.name == REMAP_SCRIPT_NAME:
-                continue
-            try:
-                raw = p.read_bytes()
-            except OSError:
-                continue
-            try:
-                text = raw.decode("utf-8")
-                enc = "utf-8"
-            except UnicodeDecodeError:
-                text = raw.decode("latin-1")
-                enc = "latin-1"
-            self.files[rel] = text.splitlines(keepends=True)
-            self.encodings[rel] = enc
+        import os
+        from .archives import is_link_or_junction
+
+        for dirpath, dirnames, filenames in os.walk(self.game_dir, followlinks=False):
+            dp = Path(dirpath)
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in SKIP_DIRS and not is_link_or_junction(dp / d)
+            ]
+            for fn in filenames:
+                p = dp / fn
+                if is_link_or_junction(p):
+                    continue
+                rel = p.relative_to(self.game_dir).as_posix()
+                if self._is_asset_name(rel):
+                    self._asset_names.add(rel)
+                if p.suffix.lower() not in SCRIPT_EXTS:
+                    continue
+                # 审核修复：本工具注入的重映射脚本内含大量旧文件名键，
+                # 进 RefIndex 会让"无引用判定/引用改写"全部误判，必须排除
+                if p.name == REMAP_SCRIPT_NAME:
+                    continue
+                try:
+                    raw = p.read_bytes()
+                except OSError:
+                    continue
+                try:
+                    text = raw.decode("utf-8")
+                    enc = "utf-8"
+                except UnicodeDecodeError:
+                    text = raw.decode("latin-1")
+                    enc = "latin-1"
+                self.files[rel] = text.splitlines(keepends=True)
+                self.encodings[rel] = enc
 
     def _variants(self, name: str,
                   basename_counts: dict[str, int] | None = None) -> list[str]:

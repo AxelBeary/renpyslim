@@ -125,24 +125,16 @@ def _video_audio_args(ext: str, path: str) -> list[str]:
     return ["-c:a", "copy"]
 
 
-_encoder_cache: dict = {}
-
-
 def encoder_available(name: str) -> bool:
-    """查本机 ffmpeg 是否带某个编码器（结果缓存）。"""
-    if name in _encoder_cache:
-        return _encoder_cache[name]
-    ffmpeg = find_ffmpeg()
-    ok = False
-    if ffmpeg:
-        try:
-            proc = run_quiet([ffmpeg, "-hide_banner", "-encoders"],
-                             capture_output=True, timeout=30)
-            ok = name in proc.stdout.decode("utf-8", "replace")
-        except Exception:
-            ok = False
-    _encoder_cache[name] = ok
-    return ok
+    """查本机 ffmpeg 是否带某个编码器（与 audio_optimizer 共用线程安全缓存）。"""
+    from . import audio_optimizer
+    return name in audio_optimizer._encoder_listing()
+
+
+def clear_encoder_cache() -> None:
+    """清理编码器探测缓存（与 audio_optimizer 共享同一缓存）。"""
+    from . import audio_optimizer
+    audio_optimizer.clear_encoder_cache()
 
 
 def compress_video(src: str, dst: str, preset: str = DEFAULT_PRESET,

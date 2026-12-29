@@ -90,6 +90,19 @@ def read_text_robust(path: Path) -> str:
     return raw.decode("utf-8", errors="ignore")
 
 
+_MAX_RPYC_BYTES = 32 * 1024 * 1024
+
+
+def _decompress_rpyc_bounded(data: bytes) -> bytes:
+    """带体积上限的 zlib 解压，防止畸形/恶意 .rpyc 触发解压炸弹 OOM。"""
+    import zlib
+    dc = zlib.decompressobj()
+    out = dc.decompress(data, _MAX_RPYC_BYTES + 1)
+    if len(out) > _MAX_RPYC_BYTES or dc.unconsumed_tail:
+        return b""
+    return out
+
+
 def read_rpyc_text(path: Path) -> str:
     """读取 .rpyc/.rpymc 里的文本内容。
 
@@ -100,7 +113,6 @@ def read_rpyc_text(path: Path) -> str:
     这里只做解压收集字符，不反序列化 pickle，无安全风险。
     """
     import struct
-    import zlib
     try:
         raw = path.read_bytes()
     except OSError:
@@ -114,13 +126,17 @@ def read_rpyc_text(path: Path) -> str:
             if slot == 0:
                 break
             try:
-                chunks.append(zlib.decompress(raw[start:start + length]))
+                decompressed = _decompress_rpyc_bounded(raw[start:start + length])
+                if decompressed:
+                    chunks.append(decompressed)
             except Exception:
                 pass
             pos += 12
     else:
         try:
-            chunks.append(zlib.decompress(raw))
+            decompressed = _decompress_rpyc_bounded(raw)
+            if decompressed:
+                chunks.append(decompressed)
         except Exception:
             return ""
 

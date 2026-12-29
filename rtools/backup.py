@@ -10,7 +10,7 @@ import uuid
 import zipfile
 from pathlib import Path
 
-from .archives import walk_tree
+from .archives import _PRECOMPRESSED_EXTS, is_link_or_junction, walk_tree
 from .utils import fmt_size
 
 logger = logging.getLogger(__name__)
@@ -83,9 +83,9 @@ def make_working_copy(project_dir: str, dest_root: str) -> str:
     src = Path(project_dir)
     src_real = src.resolve()
     dest_real = Path(dest_root).resolve()
-    if dest_real != src_real and src_real in dest_real.parents:
-        # 工作目录落在工程内部时，copytree 会把工作副本再复制进自己，
-        # 无限递归直到写满磁盘。
+    if dest_real == src_real or src_real in dest_real.parents:
+        # 工作目录等于输入工程或落在工程内部时，copytree 会把工作副本
+        # 放进工程自身并无限递归直到写满磁盘。
         raise BackupError(
             f"工作目录不能放在输入工程内部：{dest_root} 位于 {project_dir} 里。"
             "请改用工程外的目录（如 --work-root 指定别的路径）。")
@@ -98,39 +98,30 @@ def make_working_copy(project_dir: str, dest_root: str) -> str:
     skipped_links: list[str] = []
 
     def ignore(_dir, names):
-        keep = []
+        ignored: list[str] = []
         for name in names:
             if name in _COPY_SKIP:
+                ignored.append(name)
                 continue
             full = Path(_dir) / name
             # 符号链接 / 目录联接一律不复制：copytree 默认会跟随，
             # 把工程外的数据搬进工作副本（体积预检也没算它们），
             # 最终可能被打进交付包。扫描同样不跟链接，此处口径对齐。
             try:
-                if full.is_symlink() or _is_junction(full):
+                if is_link_or_junction(full):
                     skipped_links.append(str(full))
+                    ignored.append(name)
                     continue
             except OSError:
+                ignored.append(name)
                 continue
-            keep.append(name)
-        return [n for n in names if n not in keep]
+        return ignored
 
     shutil.copytree(src, dest, ignore=ignore, dirs_exist_ok=False)
     if skipped_links:
         logger.warning("工作副本跳过 %d 个符号链接/联接（不跟随、不复制）：%s",
                        len(skipped_links), skipped_links[:5])
     return str(dest)
-
-
-def _is_junction(path: Path) -> bool:
-    """Windows 目录联接（junction）；其他平台恒为 False。"""
-    checker = getattr(os.path, "isjunction", None)
-    if checker is None:
-        return False
-    try:
-        return bool(checker(path))
-    except OSError:
-        return False
 
 
 def make_backup_zip(target_dir: str, dest_zip: str) -> str:
@@ -153,8 +144,12 @@ def make_backup_zip(target_dir: str, dest_zip: str) -> str:
     tmp = out.with_name(f"{out.name}.{uuid.uuid4().hex}.tmp")
 
     def add_file(path: Path, rel: Path) -> None:
-        # rel 已带根目录名（walk_tree 的口径），解压出来是一个完整工程目录
-        zf.write(str(path), rel.as_posix())
+        # rel 已带根目录名（walk_tree 的口径），解压出来是一个完整工程目录；
+        # 已压缩媒体与封包直接 ZIP_STORED，避免无谓的二次 deflate 压缩耗时。
+        ctype = (zipfile.ZIP_STORED
+                 if path.suffix.lower() in _PRECOMPRESSED_EXTS
+                 else zipfile.ZIP_DEFLATED)
+        zf.write(str(path), rel.as_posix(), compress_type=ctype)
 
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED,

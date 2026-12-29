@@ -106,13 +106,21 @@ def _image_size(path: str) -> tuple[Optional[int], Optional[int]]:
 
 
 def iter_files(root: Path) -> Iterator[Path]:
-    """递归遍历目录，跳过缓存类目录。"""
-    for p in root.rglob("*"):
-        if not p.is_file():
-            continue
-        if any(part in SKIP_DIRS for part in p.relative_to(root).parts):
-            continue
-        yield p
+    """递归遍历目录，跳过缓存类目录与符号链接/Windows junction（不跟随）。"""
+    import os
+    from .archives import is_link_or_junction
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in SKIP_DIRS and not is_link_or_junction(dp / d)
+        ]
+        for fn in filenames:
+            p = dp / fn
+            if is_link_or_junction(p):
+                continue
+            yield p
 
 
 def scan_assets(root: str, probe: bool = True,

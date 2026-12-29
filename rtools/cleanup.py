@@ -138,14 +138,21 @@ def clean_junk(root: str) -> dict:
                     continue
         return total
 
-    # 目录垃圾：限已知安全位置且跳过符号链接/Windows Junction
+    # 目录垃圾：限已知安全位置且跳过符号链接/Windows Junction（含中间目录如 game/）
     for rel in _SAFE_JUNK_DIR_RELS:
-        p = root_p / rel
-        if not p.is_dir() or _is_link_or_junction(p):
+        parts = rel.split("/")
+        cur = root_p
+        unsafe = False
+        for seg in parts:
+            cur = cur / seg
+            if _is_link_or_junction(cur):
+                unsafe = True
+                break
+        if unsafe or not cur.is_dir():
             continue
         try:
-            freed += dir_size(p)
-            shutil.rmtree(p, ignore_errors=True)
+            freed += dir_size(cur)
+            shutil.rmtree(cur, ignore_errors=True)
             removed.append(rel + "/")
         except OSError:
             continue

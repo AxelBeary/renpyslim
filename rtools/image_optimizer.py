@@ -128,7 +128,7 @@ def optimize_image(src: str, dst: str, quality: int,
                     check_cancelled()
                     try:
                         run_quiet([oxipng, "-o", "4", "--strip", "safe",
-                                   "--quiet", str(tmp)],
+                                   "--quiet", "--", str(tmp)],
                                   capture_output=True, timeout=120)
                     except TaskCancelled:
                         raise
@@ -193,7 +193,7 @@ def quantize_png(src: str, dst: str, max_colors: int = 256) -> Optional[dict]:
             check_cancelled()
             proc = run_quiet(
                 [pq, "--quality=65-85", "--speed", "1", "--force",
-                 "--output", str(tmp), str(src_p)],
+                 "--output", str(tmp), "--", str(src_p)],
                 capture_output=True, timeout=120,
             )
             if proc.returncode == 0 and tmp.exists():

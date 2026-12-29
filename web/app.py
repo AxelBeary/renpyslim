@@ -730,6 +730,7 @@ class SlimApkReq(BaseModel):
     do_videos: bool = False
     png_quant: bool = False
     use_av1: bool = False
+    no_font_subset: bool = False
 
 
 class RpaInspectReq(BaseModel):
@@ -816,6 +817,7 @@ def _reset_dep_caches(dep_id: str) -> None:
         return
     try:
         from rtools import audio_optimizer
+        # video_optimizer.encoder_available 与 audio_optimizer 共用同一编码器缓存
         audio_optimizer.clear_encoder_cache()
         scanner.clear_tool_cache()
     except Exception:  # noqa: BLE001 - 清缓存失败不该影响安装结果
@@ -1248,14 +1250,21 @@ def api_history(request: Request, limit: int = jobstore.DEFAULT_LIMIT):
         _LOG.warning("读取任务历史失败：%s", exc, exc_info=True)
         return {"ok": True, "jobs": [],
                 "warning": "任务历史读取失败，本次按空历史显示。"}
-    # 普通 GET 仍可列历史，载入配置所需的源路径仅随当前会话返回。
+    # 普通 GET 仍可列历史，本机路径类字段仅随当前会话返回，避免泄露磁盘结构。
+    _HISTORY_PATH_FIELDS = frozenset({
+        "input_path", "output", "archive_output", "working_dir",
+        "destination", "changelog", "charlist",
+    })
     expected = _expected_token()
     if expected and not secrets.compare_digest(
             request.headers.get(_TOKEN_HEADER, "").encode(), expected.encode()):
         for job in jobs:
             summary = job.get("summary")
-            if isinstance(summary, dict) and "input_path" in summary:
-                job["summary"] = {k: v for k, v in summary.items() if k != "input_path"}
+            if isinstance(summary, dict) and any(k in summary for k in _HISTORY_PATH_FIELDS):
+                job["summary"] = {
+                    k: v for k, v in summary.items()
+                    if k not in _HISTORY_PATH_FIELDS
+                }
     return {"ok": True, "jobs": jobs}
 
 
@@ -1305,6 +1314,7 @@ _REVEAL_GRACE = 0.6
 # 仍在运行的文件管理器进程：留引用防止被 GC（Popen 对象析构会发警告），
 # 下次调用时顺手回收已经退出的，避免长期积累僵尸。
 _REAP: list = []
+_REAP_LOCK = threading.Lock()
 
 
 def _browse_try_acquire() -> Optional[int]:
@@ -1417,7 +1427,8 @@ def _browse_open_dialog(kind: str) -> str:
 def _open_in_desktop(target: Path, *, select: bool) -> None:
     """按平台打开文件管理器（Linux/macOS 分支）；失败抛 OSError。
 
-    - macOS：`open -R` 定位选中，`open` 打开目录。均走参数列表，不经 shell。
+    - macOS：`open -R` 定位选中，`open` 打开普通目录；`.app` 包在 macOS 上虽是
+      目录，但 `open Foo.app` 会直接启动应用，故统一用 `open -R` 在 Finder 中选中。
     - Linux：文件管理器没有统一的“定位选中”接口，退化为打开所在目录
       （select=True 时打开 target 的父目录）。优先按 $XDG_CURRENT_DESKTOP
       挑一个可用的文件管理器，其次 xdg-open，最后 gio open。
@@ -1427,8 +1438,8 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
     import subprocess
 
     if sys.platform == "darwin":
-        # open -R <file> 在 Finder 里选中；打开目录用 open <dir>
-        if select:
+        # open -R <file> 在 Finder 里选中；.app 捆绑包用 open 会直接启动应用，必须 -R
+        if select or target.suffix.lower() == ".app":
             subprocess.run(["open", "-R", str(target)], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=20)
@@ -1483,13 +1494,13 @@ def _open_in_desktop(target: Path, *, select: bool) -> None:
         # 卡死），只做一次很短的就绪确认：宽限期内自己退出了且非 0 → 换
         # 下一个候选；仍在跑或者干净退出（0）→ 认为已交接成功。
         # 先顺手回收上一批还在跑的（已退出的 reap，没退出的留着）
-        for old in list(_REAP):
-            if old.poll() is not None:
-                _REAP.remove(old)
+        with _REAP_LOCK:
+            _REAP[:] = [old for old in _REAP if old.poll() is None]
         try:
             rc = proc.wait(timeout=_REVEAL_GRACE)
         except subprocess.TimeoutExpired:
-            _REAP.append(proc)      # 仍在跑：登记待回收，别留僵尸
+            with _REAP_LOCK:
+                _REAP.append(proc)  # 仍在跑：登记待回收，别留僵尸
             return
         if rc == 0:
             return
@@ -1727,6 +1738,7 @@ def api_slimapk(req: SlimApkReq):
                           do_videos=req.do_videos,
                           png_quant=req.png_quant,
                           use_av1=req.use_av1,
+                          no_font_subset=req.no_font_subset,
                           progress=progress)
         r = dict(r)
         if r.get("keystore"):

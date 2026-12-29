@@ -42,6 +42,13 @@ class RpaError(Exception):
     pass
 
 
+def _safe_bytes(*args, **kwargs) -> bytes:
+    """受限 bytes 构造：拒绝 bytes(int) 防止恶意 pickle 分配巨额零字节导致 OOM。"""
+    if args and isinstance(args[0], int):
+        raise RpaError("封包索引含不安全的 bytes(int) 分配")
+    return bytes(*args, **kwargs)
+
+
 class _SafeUnpickler(pickle.Unpickler):
     """受限反序列化：RPA 索引只应包含基础数据类型。
 
@@ -53,10 +60,12 @@ class _SafeUnpickler(pickle.Unpickler):
     _SAFE_GLOBALS = {
         (mod, name)
         for mod in ("builtins", "__builtin__")
-        for name in ("dict", "list", "tuple", "str", "int", "bytes", "bool", "float")
+        for name in ("dict", "list", "tuple", "str", "int", "bool", "float")
     }
 
     def find_class(self, module: str, name: str):
+        if module in ("builtins", "__builtin__") and name == "bytes":
+            return _safe_bytes
         if (module, name) in self._SAFE_GLOBALS:
             return super().find_class(module, name)
         # pickle 协议 2 用 _codecs.encode 构造 bytes，纯函数无副作用，放行
@@ -67,7 +76,6 @@ class _SafeUnpickler(pickle.Unpickler):
 
 
 def _loads_safe(raw: bytes):
-    import io
     return _SafeUnpickler(io.BytesIO(raw)).load()
 
 
@@ -87,7 +95,7 @@ class RpaArchive:
             raise
 
     def _read_index(self) -> None:
-        header = self._f.readline().strip().decode("ascii", "replace")
+        header = self._f.readline(256).strip().decode("ascii", "replace")
         parts = header.split(" ")
         if len(parts) >= 2 and parts[0] in ("RPA-2.0", "RPA-3.0"):
             self.version = parts[0]
@@ -115,10 +123,12 @@ class RpaArchive:
         file_size = self._f.tell()
         if offset < 0 or offset > file_size:
             raise RpaError(f"封包索引偏移越界：{self.path}")
+        _MAX_INDEX_BYTES = 64 * 1024 * 1024
         self._f.seek(offset)
-        raw = self._f.read()
+        raw = self._f.read(_MAX_INDEX_BYTES + 1)
+        if len(raw) > _MAX_INDEX_BYTES:
+            raise RpaError(f"封包压缩索引体积超限（>64MB）：{self.path}")
         try:
-            _MAX_INDEX_BYTES = 64 * 1024 * 1024
             _dc = zlib.decompressobj()
             _unpacked = _dc.decompress(raw, _MAX_INDEX_BYTES + 1)
             if len(_unpacked) > _MAX_INDEX_BYTES or _dc.unconsumed_tail:
@@ -151,8 +161,10 @@ class RpaArchive:
                 for seg in value:
                     if len(seg) == 3:
                         off, length, prefix = seg
-                        if not isinstance(prefix, bytes):
+                        if isinstance(prefix, (bytes, bytearray)):
                             prefix = bytes(prefix)
+                        else:
+                            raise RpaError(f"封包条目前缀类型异常：{name}")
                     elif len(seg) == 2:
                         off, length = seg
                         prefix = b""

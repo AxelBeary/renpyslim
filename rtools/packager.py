@@ -13,7 +13,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -147,19 +149,30 @@ def remove_archive_config(project_dir: str) -> None:
         pass
 
 
+_CONFIG_LOCK = threading.Lock()
+
+
 def load_config() -> dict:
-    if CONFIG_FILE.exists():
-        try:
-            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+    with _CONFIG_LOCK:
+        if CONFIG_FILE.exists():
+            try:
+                return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                pass
     return {}
 
 
 def save_config(cfg: dict) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2),
+    with _CONFIG_LOCK:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG_FILE.with_name(f"{CONFIG_FILE.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2),
                            encoding="utf-8")
+            os.replace(tmp, CONFIG_FILE)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 def find_sdk(explicit: Optional[str] = None) -> Optional[str]:
