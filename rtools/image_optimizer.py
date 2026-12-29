@@ -70,8 +70,10 @@ def optimize_image(src: str, dst: str, quality: int,
 
             if convert_webp and ext in (".png", ".jpg", ".jpeg"):
                 if ext == ".png":
-                    out = (im.convert("RGBA") if has_effective_alpha(im)
-                           else im.convert("RGB"))
+                    if has_effective_alpha(im):
+                        out = im if im.mode == "RGBA" else im.convert("RGBA")
+                    else:
+                        out = im if im.mode == "RGB" else im.convert("RGB")
                 else:
                     out = im if im.mode == "RGB" else im.convert("RGB")
                 out.save(tmp, "WEBP", quality=quality, method=6)
@@ -249,6 +251,9 @@ def has_effective_alpha(im: "Image.Image") -> bool:
     """判断图片是否真的包含透明像素（全 255 假透明返回 False，可安全剥离 Alpha 省体积与显存）。"""
     if im.mode in ("RGB", "L", "1", "CMYK"):
         return False
+    if im.mode in ("RGBA", "LA", "RGBa", "La"):
+        lo, _hi = im.getchannel("A").getextrema()
+        return lo < 255
     rgba = im.convert("RGBA")
     alpha = rgba.getchannel("A")
     lo, _hi = alpha.getextrema()

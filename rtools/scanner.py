@@ -105,6 +105,61 @@ def _image_size(path: str) -> tuple[Optional[int], Optional[int]]:
         return None, None
 
 
+def _image_size_bytes(data: bytes) -> tuple[Optional[int], Optional[int]]:
+    import io
+    try:
+        from PIL import Image
+        install_pillow_guard()
+        with Image.open(io.BytesIO(data)) as im:
+            return im.width, im.height
+    except Exception:
+        return None, None
+
+
+def _ogg_nominal_bitrate_kbps(header: bytes) -> Optional[int]:
+    """从 Ogg Vorbis 识别头直接读标称码率（kbps），无需落盘或起 ffprobe。"""
+    import struct
+    idx = header.find(b"\x01vorbis")
+    if idx < 0 or idx + 24 > len(header):
+        return None
+    try:
+        version, _ch, _sr, _bmax, bnom = struct.unpack_from("<IBIii", header, idx + 7)
+    except struct.error:
+        return None
+    if version == 0 and bnom > 0:
+        return bnom // 1000
+    return None
+
+
+def _probe_media_batch(infos: list[AssetInfo],
+                       cancel: Optional[Callable[[], bool]] = None) -> None:
+    """对多条音频/视频并发执行 ffprobe，减少数百次外部进程串行等待。"""
+    targets = [info for info in infos
+               if info.path and info.kind in (AssetKind.AUDIO, AssetKind.VIDEO)]
+    if not targets or not find_ffprobe():
+        return
+    if len(targets) == 1:
+        if cancel and cancel():
+            raise ScanCancelled()
+        targets[0].duration, targets[0].bitrate = _probe_media(targets[0].path)
+        return
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    max_workers = min(8, os.cpu_count() or 4, len(targets))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [(info, pool.submit(_probe_media, info.path)) for info in targets]
+        for info, fut in futs:
+            if cancel and cancel():
+                for _, f in futs:
+                    f.cancel()
+                raise ScanCancelled()
+            try:
+                info.duration, info.bitrate = fut.result()
+            except Exception:
+                info.duration, info.bitrate = None, None
+
+
 def iter_files(root: Path) -> Iterator[Path]:
     """递归遍历目录，跳过缓存类目录与符号链接/Windows junction（不跟随）。"""
     import os
@@ -148,25 +203,94 @@ def scan_assets(root: str, probe: bool = True,
         except OSError:
             continue
         info = AssetInfo(path=str(p), rel=rel, kind=kind, size=size)
-        if probe:
-            if kind == AssetKind.IMAGE:
-                info.width, info.height = _image_size(str(p))
-            elif kind in (AssetKind.AUDIO, AssetKind.VIDEO):
-                info.duration, info.bitrate = _probe_media(str(p))
+        if probe and kind == AssetKind.IMAGE:
+            info.width, info.height = _image_size(str(p))
         results.append(info)
+    if probe:
+        _probe_media_batch(results, cancel=cancel)
     return results
+
+
+def scan_rpa_metadata(root: str, probe: bool = True,
+                      progress: ScanProgress = None,
+                      cancel: Optional[Callable[[], bool]] = None
+                      ) -> tuple[list[AssetInfo], bool]:
+    """零落盘只读扫描 RPA 封包元数据（供只读分析用，绝不把 GB 级封包解出到磁盘）。
+
+    返回 (资产列表, 封包内是否含 .rpyc/.rpymc 编译脚本)。
+    图片尺寸直接从内存读头部探测，OGG 码率直接解析 Vorbis 识别头。
+    """
+    root_p = Path(root)
+    rpa_files = [p for p in iter_files(root_p) if p.suffix.lower() == ".rpa"]
+    archives: list[tuple[Path, rpa.RpaArchive]] = []
+    plan: list[tuple[Path, rpa.RpaArchive, str]] = []
+    has_rpyc = False
+    try:
+        for p in rpa_files:
+            try:
+                arc = rpa.RpaArchive(str(p))
+            except rpa.RpaError:
+                continue
+            archives.append((p, arc))
+            for name in arc.names():
+                ext = Path(name).suffix.lower()
+                if ext in (".rpyc", ".rpymc"):
+                    has_rpyc = True
+                if kind_of(ext) != AssetKind.OTHER:
+                    plan.append((p, arc, name))
+
+        total = len(plan)
+        step = _progress_step(total)
+        results: list[AssetInfo] = []
+        for i, (p, arc, name) in enumerate(plan, start=1):
+            if cancel and cancel():
+                raise ScanCancelled()
+            if progress and (i % step == 1 or i == total):
+                progress(i, total, f"{p.stem}/{name}")
+            ext = Path(name).suffix.lower()
+            kind = kind_of(ext)
+            sz = arc.size(name)
+            info = AssetInfo(
+                path="", rel=name, kind=kind, size=sz,
+                in_rpa=True, rpa_name=p.name,
+            )
+            if probe:
+                if kind == AssetKind.IMAGE:
+                    try:
+                        hdr = arc.read_prefix(name, 65536)
+                        w, h = _image_size_bytes(hdr)
+                        if w is None and sz <= 8 * 1024 * 1024:
+                            w, h = _image_size_bytes(arc.read(name))
+                        info.width, info.height = w, h
+                    except rpa.RpaError:
+                        pass
+                elif kind == AssetKind.AUDIO and ext == ".ogg":
+                    try:
+                        info.bitrate = _ogg_nominal_bitrate_kbps(
+                            arc.read_prefix(name, 256))
+                    except rpa.RpaError:
+                        pass
+            results.append(info)
+        return results, has_rpyc
+    finally:
+        for _, arc in archives:
+            arc.close()
 
 
 def scan_rpa_assets(root: str, extract_dir: str, probe: bool = True,
                     progress: ScanProgress = None,
                     cancel: Optional[Callable[[], bool]] = None,
-                    extract_scripts: bool = False) -> list[AssetInfo]:
+                    extract_scripts: bool = False,
+                    extract_filter: Optional[Callable[[str, AssetKind, int], bool]] = None,
+                    ) -> list[AssetInfo]:
     """扫描成品目录内的 RPA 封包，把封包里的资源解出到 extract_dir 并登记。
 
     返回的 AssetInfo.rel 使用封包内路径（即游戏内引用路径）。
     extract_scripts=True 时一并解出脚本/文本条目（不登记为资源）：
     成品模式字符集提取需要它们，否则脚本封在 rpa 里时扫不到
     实际使用字符，字体会被剃成保底集。（审核修复）
+    extract_filter 可按 (rel, kind, size) 选择性跳过本次不会优化的条目
+    （如未开启视频压缩时跳过 GB 级视频解盘），未解出条目仍按元数据登记。
     """
     root_p = Path(root)
     extract_p = Path(extract_dir)
@@ -206,6 +330,25 @@ def scan_rpa_assets(root: str, extract_dir: str, probe: bool = True,
                 progress(i, total, f"{p.stem}/{name}")
             ext = Path(name).suffix.lower()
             kind = kind_of(ext)
+            sz = arc.size(name)
+            if extract_filter is not None and not extract_filter(name, kind, sz):
+                # 本次流程不会处理的条目（例如未开启视频压缩时的视频）跳过落盘，
+                # 只按元数据登记以保留完整分析报告与总大小统计。
+                info = AssetInfo(
+                    path="", rel=name, kind=kind, size=sz,
+                    in_rpa=True, rpa_name=p.name,
+                )
+                if probe and kind == AssetKind.IMAGE:
+                    try:
+                        hdr = arc.read_prefix(name, 65536)
+                        w, h = _image_size_bytes(hdr)
+                        if w is None and sz <= 8 * 1024 * 1024:
+                            w, h = _image_size_bytes(arc.read(name))
+                        info.width, info.height = w, h
+                    except rpa.RpaError:
+                        pass
+                results.append(info)
+                continue
             # 审核修复：封包内路径来自不可信输入，净化后再落盘（防 zip-slip）
             out = safe_join(extract_p / p.stem, name)
             if out is None:
@@ -220,15 +363,11 @@ def scan_rpa_assets(root: str, extract_dir: str, probe: bool = True,
                 size=out.stat().st_size,
                 in_rpa=True, rpa_name=p.name,
             )
-            if probe:
-                if kind == AssetKind.IMAGE:
-                    info.width, info.height = _image_size(str(out))
-                elif kind in (AssetKind.AUDIO, AssetKind.VIDEO):
-                    # 审核修复（中-19）：封包内音频也得探码率，否则成品
-                    # 模式降码率判断（依赖 a.bitrate）对音频绝大多数
-                    # 封在 rpa 里的主体场景永远失效（文件已解出，成本可控）
-                    info.duration, info.bitrate = _probe_media(str(out))
+            if probe and kind == AssetKind.IMAGE:
+                info.width, info.height = _image_size(str(out))
             results.append(info)
+        if probe:
+            _probe_media_batch(results, cancel=cancel)
         return results
     finally:
         for _, arc in archives:

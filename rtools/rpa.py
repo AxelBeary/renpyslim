@@ -195,6 +195,60 @@ class RpaArchive:
     def size(self, name: str) -> int:
         return sum(length for _, length, _ in self._entries[name])
 
+    def iter_chunks(self, name: str, chunk_size: int = 1024 * 1024):
+        """流式按块读取封包内单个文件（避免大视频/大资源整块读进内存）。"""
+        if name not in self._entries:
+            raise RpaError(f"封包内不存在文件：{name}")
+        for off, length, prefix in self._entries[name]:
+            if off < 0 or length < len(prefix):
+                raise RpaError(f"封包条目数据异常：{name}")
+            if prefix:
+                yield prefix
+            self._f.seek(off + len(prefix))
+            remaining = length - len(prefix)
+            read_so_far = 0
+            while remaining > 0:
+                chunk = self._f.read(min(chunk_size, remaining))
+                if not chunk:
+                    raise RpaError(
+                        f"封包数据被截断：{name} 期望长度 {length}，"
+                        f"实际只读到 {len(prefix) + read_so_far}")
+                read_so_far += len(chunk)
+                remaining -= len(chunk)
+                yield chunk
+
+    def read_prefix(self, name: str, max_bytes: int) -> bytes:
+        """只读封包内文件的前 max_bytes 字节（用于图片头嗅探与文本截断预览）。"""
+        if name not in self._entries:
+            raise RpaError(f"封包内不存在文件：{name}")
+        if max_bytes <= 0:
+            return b""
+        out: list[bytes] = []
+        need = max_bytes
+        for off, length, prefix in self._entries[name]:
+            if off < 0 or length < len(prefix):
+                raise RpaError(f"封包条目数据异常：{name}")
+            if prefix:
+                take = prefix[:need]
+                out.append(take)
+                need -= len(take)
+                if need <= 0:
+                    break
+            body_len = length - len(prefix)
+            to_read = min(body_len, need)
+            if to_read > 0:
+                self._f.seek(off + len(prefix))
+                body = self._f.read(to_read)
+                if len(body) != to_read:
+                    raise RpaError(
+                        f"封包数据被截断：{name} 期望读取 {to_read}，"
+                        f"实际只读到 {len(body)}")
+                out.append(body)
+                need -= len(body)
+                if need <= 0:
+                    break
+        return b"".join(out)
+
     def read(self, name: str) -> bytes:
         """读取封包内一个文件的完整内容。"""
         if name not in self._entries:
@@ -220,7 +274,13 @@ class RpaArchive:
     def extract(self, name: str, dest: str) -> None:
         out = Path(dest)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(self.read(name))
+        with open(out, "wb") as dst_f:
+            for chunk in self.iter_chunks(name):
+                dst_f.write(chunk)
+
+    def _first_offset(self, name: str) -> int:
+        segs = self._entries.get(name)
+        return segs[0][0] if segs else 0
 
     def close(self) -> None:
         try:
@@ -249,27 +309,74 @@ class RpaWriter:
         self._f.write(HEADER_PLACEHOLDER)
         self._entries: Dict[str, Entry] = {}
         self._blob_index: Dict[tuple[int, str], tuple[int, int]] = {}
+        self._seen_sizes: set[int] = set()
         self.dedup_saved_bytes: int = 0
 
     def add(self, name: str, data: bytes) -> None:
         name = name.replace("\\", "/")
         size = len(data)
+        digest = None
         if self._dedup and size > 0:
             digest = hashlib.sha256(data).hexdigest()
-            hit = self._blob_index.get((size, digest))
-            if hit is not None:
-                off_hit, len_hit = hit
-                self._entries[name] = [(off_hit ^ self.key, len_hit ^ self.key, b"")]
-                self.dedup_saved_bytes += size
-                return
+            if size in self._seen_sizes:
+                hit = self._blob_index.get((size, digest))
+                if hit is not None:
+                    off_hit, len_hit = hit
+                    self._entries[name] = [(off_hit ^ self.key, len_hit ^ self.key, b"")]
+                    self.dedup_saved_bytes += size
+                    return
         # 官方在每个文件前写一段填充，这里保持一致，提高互操作性
         self._f.write(b"Made with Ren'Py.")
         offset = self._f.tell()
         self._f.write(data)
-        if self._dedup and size > 0:
+        if self._dedup and size > 0 and digest is not None:
             self._blob_index[(size, digest)] = (offset, size)
+            self._seen_sizes.add(size)
         # 官方现行格式：偏移、长度都异或，前缀为空
         self._entries[name] = [(offset ^ self.key, size ^ self.key, b"")]
+
+    def add_stream(self, name: str, chunks_factory, size_hint: Optional[int] = None) -> None:
+        """流式写入条目（单趟边读边算 SHA-256，仅当存在同体积候选时才先哈希判重）。"""
+        name = name.replace("\\", "/")
+        if self._dedup and size_hint and size_hint > 0 and size_hint in self._seen_sizes:
+            h = hashlib.sha256()
+            hashed_len = 0
+            for chunk in chunks_factory():
+                h.update(chunk)
+                hashed_len += len(chunk)
+            digest = h.hexdigest()
+            hit = self._blob_index.get((hashed_len, digest))
+            if hit is not None:
+                off_hit, len_hit = hit
+                self._entries[name] = [(off_hit ^ self.key, len_hit ^ self.key, b"")]
+                self.dedup_saved_bytes += hashed_len
+                return
+            self._f.write(b"Made with Ren'Py.")
+            offset = self._f.tell()
+            written = 0
+            for chunk in chunks_factory():
+                self._f.write(chunk)
+                written += len(chunk)
+            if written > 0 and written == hashed_len:
+                self._blob_index[(written, digest)] = (offset, written)
+                self._seen_sizes.add(written)
+            self._entries[name] = [(offset ^ self.key, written ^ self.key, b"")]
+            return
+
+        # 体积唯一（或关闭去重）：单趟流式读盘同时写封包并计算哈希，省一半 I/O
+        self._f.write(b"Made with Ren'Py.")
+        offset = self._f.tell()
+        h = hashlib.sha256() if self._dedup else None
+        written = 0
+        for chunk in chunks_factory():
+            self._f.write(chunk)
+            if h is not None:
+                h.update(chunk)
+            written += len(chunk)
+        if h is not None and written > 0:
+            self._blob_index[(written, h.hexdigest())] = (offset, written)
+            self._seen_sizes.add(written)
+        self._entries[name] = [(offset ^ self.key, written ^ self.key, b"")]
 
     def add_file(self, name: str, src: str) -> None:
         """按文件内容写条目，索引长度以**实际写入字节数**为准。
@@ -284,8 +391,9 @@ class RpaWriter:
         name = name.replace("\\", "/")
         p = Path(src)
         size_hint = p.stat().st_size
-        digest = None
-        if self._dedup and size_hint > 0:
+        # 仅当目标封包里已存在同体积内容块时，才先哈希判重；
+        # 绝大多数体积唯一的文件直接单趟边写边算 SHA-256，减少 50% 磁盘读取。
+        if self._dedup and size_hint > 0 and size_hint in self._seen_sizes:
             h = hashlib.sha256()
             with open(p, "rb") as fh:
                 for chunk in iter(lambda: fh.read(1024 * 1024), b""):
@@ -297,23 +405,38 @@ class RpaWriter:
                 self._entries[name] = [(off_hit ^ self.key, len_hit ^ self.key, b"")]
                 self.dedup_saved_bytes += size_hint
                 return
+            self._f.write(b"Made with Ren'Py.")
+            offset = self._f.tell()
+            written = 0
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    self._f.write(chunk)
+                    written += len(chunk)
+            if written != size_hint:
+                logger.warning("%s 在写入封包期间大小发生变化（stat %d -> 实写 %d），"
+                               "索引按实际写入长度记录。", src, size_hint, written)
+            if written > 0 and written == size_hint:
+                self._blob_index[(written, digest)] = (offset, written)
+                self._seen_sizes.add(written)
+            self._entries[name] = [(offset ^ self.key, written ^ self.key, b"")]
+            return
+
         self._f.write(b"Made with Ren'Py.")
         offset = self._f.tell()
+        h = hashlib.sha256() if (self._dedup and size_hint > 0) else None
         written = 0
         with open(p, "rb") as fh:
             for chunk in iter(lambda: fh.read(1024 * 1024), b""):
                 self._f.write(chunk)
+                if h is not None:
+                    h.update(chunk)
                 written += len(chunk)
         if written != size_hint:
-            # 不失败：写进去的就是写进去的，以实际字节为准，但那说明
-            # 源文件在读取期间变过，要留下痕迹（否则体积/去重统计会对不上）
             logger.warning("%s 在写入封包期间大小发生变化（stat %d -> 实写 %d），"
                            "索引按实际写入长度记录。", src, size_hint, written)
-        # 去重索引只在"哈希与长度来自同一份内容"时才可登记：
-        # 文件变过的话 digest 对应的已经不是这 written 个字节，登记就会把
-        # 后续同内容文件错误地指向一段被改过的数据。
-        if self._dedup and written > 0 and digest and written == size_hint:
-            self._blob_index[(written, digest)] = (offset, written)
+        if h is not None and written > 0:
+            self._blob_index[(written, h.hexdigest())] = (offset, written)
+            self._seen_sizes.add(written)
         self._entries[name] = [(offset ^ self.key, written ^ self.key, b"")]
 
     def close(self) -> None:
@@ -352,7 +475,9 @@ def rebuild_archive(src_rpa: str, dest_rpa: str,
     writer = RpaWriter(dest_rpa, key=arc.key if arc.version == "RPA-3.0" else 0)
     try:
         try:
-            for name in arc.names():
+            # 按源封包物理偏移顺序流式读取，避免大包随机 seek 与整块占内存
+            ordered = sorted(arc._entries.keys(), key=arc._first_offset)
+            for name in ordered:
                 total += 1
                 if name in replacements:
                     val = replacements[name]
@@ -363,7 +488,10 @@ def rebuild_archive(src_rpa: str, dest_rpa: str,
                         writer.add_file(name, val)
                     replaced += 1
                 else:
-                    writer.add(name, arc.read(name))
+                    writer.add_stream(
+                        name, lambda n=name: arc.iter_chunks(n),
+                        size_hint=arc.size(name),
+                    )
             writer.close()
         except Exception:
             writer.abort()
@@ -421,17 +549,19 @@ def inspect_archive(path: str) -> dict:
                     size_groups.setdefault(sz, []).append(name)
 
         dup_names: set[str] = set()
-        # 只对同大小且跨不同偏移块的条目做字节读取与 SHA-256，大文件设上限 64MB
+        # 只对同大小且跨不同偏移块的条目做流式 SHA-256，大文件设上限 64MB
         for sz, group in size_groups.items():
             if len(group) < 2 or sz > 64 * 1024 * 1024:
                 continue
             seen_hashes: dict[str, str] = {}
             for name in group:
                 try:
-                    data = arc.read(name)
+                    h = hashlib.sha256()
+                    for chunk in arc.iter_chunks(name):
+                        h.update(chunk)
                 except RpaError:
                     continue
-                digest = hashlib.sha256(data).hexdigest()
+                digest = h.hexdigest()
                 if digest in seen_hashes:
                     dup_names.add(name)
                     dedup_potential_bytes += sz
@@ -486,53 +616,55 @@ def preview_archive_entry(
     """从 RPA 封包纯内存预览单个条目（图片 Data URI 或文本片段，不落盘）。"""
     ext = Path(entry_name).suffix.lower()
     with RpaArchive(rpa_path) as arc:
-        sz = arc.size(entry_name) if entry_name in arc._entries else 0
-        if ext in _PREVIEW_IMAGE_MIMES and sz > max_image_bytes:
+        if entry_name not in arc._entries:
+            raise RpaError(f"封包内不存在文件：{entry_name}")
+        sz = arc.size(entry_name)
+        if ext in _PREVIEW_IMAGE_MIMES:
+            if sz > max_image_bytes:
+                return {
+                    "kind": "too_large",
+                    "name": entry_name,
+                    "size": sz,
+                    "limit": max_image_bytes,
+                }
+            data = arc.read(entry_name)
+        elif ext in _PREVIEW_TEXT_EXTS:
+            # 文本预览只读前 max_text_bytes + 1 字节，不把几十 MB 文本整块读入内存
+            data = arc.read_prefix(entry_name, max_text_bytes + 1)
             return {
-                "kind": "too_large",
+                "kind": "text",
                 "name": entry_name,
                 "size": sz,
-                "limit": max_image_bytes,
+                "text": data[:max_text_bytes].decode("utf-8", "replace"),
+                "truncated": sz > max_text_bytes or len(data) > max_text_bytes,
             }
-        data = arc.read(entry_name)
+        else:
+            # 二进制条目直接从索引返回体积，零字节读取（防预览大视频触发 OOM）
+            return {
+                "kind": "binary",
+                "name": entry_name,
+                "size": sz,
+                "ext": ext,
+            }
 
-    if ext in _PREVIEW_IMAGE_MIMES:
-        w = h = None
-        try:
-            from PIL import Image
-            install_pillow_guard()
-            with Image.open(io.BytesIO(data)) as im:
-                w, h = im.size
-        except Exception:
-            pass
-        mime = _PREVIEW_IMAGE_MIMES[ext]
-        b64 = base64.b64encode(data).decode("ascii")
-        return {
-            "kind": "image",
-            "name": entry_name,
-            "size": len(data),
-            "width": w,
-            "height": h,
-            "mime": mime,
-            "data_uri": f"data:{mime};base64,{b64}",
-        }
-
-    if ext in _PREVIEW_TEXT_EXTS:
-        truncated = len(data) > max_text_bytes
-        snippet = data[:max_text_bytes].decode("utf-8", "replace")
-        return {
-            "kind": "text",
-            "name": entry_name,
-            "size": len(data),
-            "text": snippet,
-            "truncated": truncated,
-        }
-
+    w = h = None
+    try:
+        from PIL import Image
+        install_pillow_guard()
+        with Image.open(io.BytesIO(data)) as im:
+            w, h = im.size
+    except Exception:
+        pass
+    mime = _PREVIEW_IMAGE_MIMES[ext]
+    b64 = base64.b64encode(data).decode("ascii")
     return {
-        "kind": "binary",
+        "kind": "image",
         "name": entry_name,
         "size": len(data),
-        "ext": ext,
+        "width": w,
+        "height": h,
+        "mime": mime,
+        "data_uri": f"data:{mime};base64,{b64}",
     }
 
 
@@ -559,16 +691,16 @@ def extract_archive_entries(
         if filter_glob:
             targets = [n for n in targets if fnmatch.fnmatch(n, filter_glob)]
 
+        # 按物理偏移顺序流式写出，减少随机 seek 与峰值内存
+        targets.sort(key=arc._first_offset)
         for name in targets:
             out_path = utils.safe_join(dest_p, name)
             if out_path is None:
                 skipped_unsafe.append(name)
                 continue
-            data = arc.read(name)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_bytes(data)
+            arc.extract(name, str(out_path))
             extracted += 1
-            total_bytes += len(data)
+            total_bytes += arc.size(name)
 
     return {
         "output_dir": str(dest_p),
@@ -652,10 +784,13 @@ def dedup_repack(src_rpa: str, dest_rpa: Optional[str] = None) -> dict:
     writer: Optional[RpaWriter] = None
     try:
         key = arc.key if (arc.version == "RPA-3.0" and arc.key) else OFFICIAL_KEY
-        names = arc.names()
+        ordered = sorted(arc._entries.keys(), key=arc._first_offset)
         writer = RpaWriter(str(tmp_p), key=key, dedup=True)
-        for name in names:
-            writer.add(name, arc.read(name))
+        for name in ordered:
+            writer.add_stream(
+                name, lambda n=name: arc.iter_chunks(n),
+                size_hint=arc.size(name),
+            )
         writer.close()
         dedup_saved = writer.dedup_saved_bytes
     except BaseException:
@@ -675,5 +810,5 @@ def dedup_repack(src_rpa: str, dest_rpa: Optional[str] = None) -> dict:
         "new_size": new_size,
         "saved_bytes": max(0, old_size - new_size),
         "dedup_saved_bytes": dedup_saved,
-        "total_files": len(names),
+        "total_files": len(ordered),
     }

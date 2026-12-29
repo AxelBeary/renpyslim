@@ -33,8 +33,10 @@ _last_prune = [0.0]
 
 
 def _hash_file(path: str) -> Optional[str]:
-    h = hashlib.sha256()
     try:
+        if os.path.getsize(path) > MAX_CACHEABLE_MB * 1048576:
+            return None
+        h = hashlib.sha256()
         with open(path, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
@@ -63,6 +65,7 @@ def lookup_hash(file_hash: str, action_key: str) -> Optional[str]:
             logger.debug("缓存条目超限（> %dMB），按未命中处理：%s",
                          MAX_CACHEABLE_MB, str(entry))
             return None
+        os.utime(entry, None)  # LRU：刷新命中时间，避免热条目被淘汰
     except OSError:
         return None
     return str(entry)
@@ -83,6 +86,9 @@ def store_hash(file_hash: str, action_key: str, optimized: str) -> None:
     tmp: Optional[Path] = None
     try:
         entry = _entry_path(file_hash, action_key)
+        if entry.exists():
+            os.utime(entry, None)
+            return
         entry.parent.mkdir(parents=True, exist_ok=True)
         # 原子写入：tmp 名带随机后缀（审核修复）——并发写同一条目时
         # 各用各的 tmp，避免一方 copyfile 中途被另一方 replace 掉

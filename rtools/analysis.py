@@ -114,30 +114,28 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
 def _analyze_dist(path: Path, progress, extract_scripts: bool, *,
                   max_image_dim: int = 0,
                   videos: bool = False) -> AnalysisReport:
-    """成品模式：散落资源 + 封包内资源，全程只读。
+    """成品模式：散落资源 + 封包内资源，全程只读且零封包落盘。
 
-    分析必须只读：解包封包用临时目录，用完立即清理。
-    extract_scripts 与优化执行路径保持一致（中-25：分析口径与执行口径
-    不一致是潜伏地雷）。
+    封包内资源直接从 RPA 索引与头部字节流分析（不再把 GB 级封包解出到临时目录）；
+    同时检查封包内是否含 .rpyc/.rpymc，避免全封包成品误报“未找到编译脚本”。
     """
+    del extract_scripts  # 只读分析不落盘解包，保留参数签名兼容既有调用方
     scan_log = lambda i, t, n: progress("scan", f"扫描资源 {i}/{t}：{n}",
                                         "scan_progress",
                                         {"i": i, "total": t, "name": n})
-    work = Path(tempfile.mkdtemp(prefix="rtools_analyze_"))
-    try:
-        loose = scanner.scan_assets(str(path), probe=True, progress=scan_log,
-                                    cancel=_cancel_of(progress))
-        packed = scanner.scan_rpa_assets(str(path), str(work), probe=True,
-                                         progress=scan_log,
-                                         cancel=_cancel_of(progress),
-                                         extract_scripts=extract_scripts)
-        report = analyzer.analyze(loose + packed, str(path), "dist",
-                                  max_image_dim=max_image_dim, videos=videos)
-        report.languages = charset.detect_languages(str(path))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    # 防误用：目录里找不到编译脚本，很可能选错了目录
-    if not any(f.suffix.lower() == ".rpyc" for f in path.rglob("*.rpyc")):
+    loose = scanner.scan_assets(str(path), probe=True, progress=scan_log,
+                                cancel=_cancel_of(progress))
+    packed, has_rpyc_in_rpa = scanner.scan_rpa_metadata(
+        str(path), probe=True, progress=scan_log, cancel=_cancel_of(progress))
+    report = analyzer.analyze(loose + packed, str(path), "dist",
+                              max_image_dim=max_image_dim, videos=videos)
+    report.languages = charset.detect_languages(str(path))
+    # 防误用：散文件与 RPA 封包里都找不到编译脚本，很可能选错了目录
+    has_loose_rpyc = any(
+        f.suffix.lower() in (".rpyc", ".rpymc")
+        for f in scanner.iter_files(path)
+    )
+    if not has_loose_rpyc and not has_rpyc_in_rpa:
         report.warnings.insert(
             0, "这个目录里没找到 .rpyc 编译脚本，看起来不像已打包的成品。"
                "请确认选的是解压后含 exe 和 game 文件夹的那个目录；"

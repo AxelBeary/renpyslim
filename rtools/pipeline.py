@@ -492,8 +492,7 @@ def _apply_ast_protections(
 ) -> tuple[set[str], list[str], list[str]]:
     """扫描 Live2D/Spine 与动态脚本模板，返回 (受保护图片集合, 图片模板通配, 音频模板通配)。"""
     patterns = ast_scanner.scan_script_patterns(game_dir)
-    protected_textures = set(ast_scanner.find_protected_external_textures(game_dir))
-    protected_textures.update(patterns.get("protected_textures") or [])
+    protected_textures = set(patterns.get("protected_textures") or [])
     if protected_textures:
         report.warnings.append(
             f"检测到 {len(protected_textures)} 个 Live2D/Spine 纹理（清单文件引用），"
@@ -1145,9 +1144,20 @@ def run_project(project_dir: str, options: OptimizeOptions,
             if a.size < min_bytes:
                 return out
             current_size = a.size - out["saved"]
+            # 同一张图在不同分支（quant -> webp -> same）间复用一次 SHA-256，避免重复读盘
+            _hash_done = False
+            _cached_h: Optional[str] = None
+
+            def _img_hash() -> Optional[str]:
+                nonlocal _hash_done, _cached_h
+                if not _hash_done:
+                    _cached_h = cache.hash_file(a.path) if options.use_cache else None
+                    _hash_done = True
+                return _cached_h
+
             # 实验性深度压缩（有损量化）：成功即收工，失败落到常规路径
             if options.png_quant and a.ext == ".png" and a.size >= 64 * 1024 and not is_protected:
-                h = cache.hash_file(a.path) if options.use_cache else None
+                h = _img_hash()
                 hit = cache.lookup_hash(h, "img|quant256") if h else None
                 if hit and cache.apply_cached(hit, a.path):
                     new = Path(a.path).stat().st_size
@@ -1185,7 +1195,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                         out["warn"] = (f"{a.rel}：换格式目标 {new_rel} 已存在，"
                                        "为避免覆盖已降级为原地压缩。")
                     else:
-                        h = cache.hash_file(a.path) if options.use_cache else None
+                        h = _img_hash()
                         key = f"img|q{img_q}|webp"
                         hit = cache.lookup_hash(h, key) if h else None
                         if hit and cache.apply_cached(hit, new_path):
@@ -1216,7 +1226,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
             if out["records"]:
                 return out  # 已按当前画质重编码并缩放，无需再做同名有损压缩。
             # 常规/兜底：原地压缩
-            h = cache.hash_file(a.path) if options.use_cache else None
+            h = _img_hash()
             key = f"img|q{img_q}|same"
             hit = cache.lookup_hash(h, key) if h else None
             if hit and cache.apply_cached(hit, a.path):
@@ -1416,26 +1426,30 @@ def run_project(project_dir: str, options: OptimizeOptions,
         return saved - before
 
     # 审核修复：换后缀转换的同名撞车预检（foo.png 与 foo.jpg 都会
-    # 变 foo.webp，并行转换会互覆）；撞车项降级为原地压缩
+    # 变 foo.webp，并行转换会互覆）；并入全部既有资产名防遮蔽现存文件
+    all_proj_rels = [a.rel for a in assets]
     clash_webp = find_suffix_clashes(
         [a.rel for a in todo_images if a.ext in (".png", ".jpg", ".jpeg")],
-        ".webp")
+        ".webp", existing=all_proj_rels)
     clash_ogg = find_suffix_clashes(
         [a.rel for a in todo_audio if a.ext in (".wav", ".mp3", ".flac", ".m4a")],
-        ".ogg")
+        ".ogg", existing=all_proj_rels)
     clash_opus = find_suffix_clashes(
         [a.rel for a in todo_audio
          if a.ext in (".wav", ".mp3", ".flac", ".m4a", ".ogg")],
-        ".opus")
+        ".opus", existing=all_proj_rels)
 
     # 记账唯一入口：成功与取消/异常两条路径都经 flush_view.absorb()
     # 转发到 _aggregate，谁都不会漏账，也不会被并两次（issue #39）。
     flush_view.with_aggregate(_aggregate)
 
-    def _run_batch(jobs, kind):
+    def _run_batch(jobs, kind, *, workers_cap: Optional[int] = None):
+        w_ov = getattr(options, "workers", None)
+        if workers_cap is not None:
+            w_ov = min(w_ov, workers_cap) if w_ov else workers_cap
         return _run_jobs_or_flush(
             p, "optimize", jobs, cancel, flush_view.with_kind(kind),
-            workers_override=getattr(options, "workers", None))
+            workers_override=w_ov)
 
     if options.do_images:
         jobs = [_safe_job("image", _img_job(a)) for a in todo_images
@@ -1470,7 +1484,9 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 report.warnings.append(_av1_enabled_warning(av1_source))
             jobs = [_safe_job("video", _vid_job(a)) for a in todo_videos
                     if a.ext in (".mp4", ".webm", ".ogv", ".mkv")]
-            _run_batch(jobs, "video")
+            from . import video_optimizer as _vo
+            vid_cap = max(1, (os.cpu_count() or 4) // max(1, _vo._V_THREADS))
+            _run_batch(jobs, "video", workers_cap=vid_cap)
 
     if font_subset_on:
         def _font_job(a):
@@ -1820,8 +1836,14 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
              work_root: str, output_dir: str,
              progress: Progress | None = None,
              cancel: Callable[[], bool] | None = None,
-             sdk: str | None = None) -> dict:
-    """对一个已打包的 Ren'Py 成品做安全瘦身。不改文件名、不换格式。"""
+             sdk: str | None = None,
+             *,
+             _owned_working_dir: bool = False) -> dict:
+    """对一个已打包的 Ren'Py 成品做安全瘦身。不改文件名、不换格式。
+
+    _owned_working_dir=True 仅由 run_dist_smart 传入：输入来自刚解压出的
+    临时目录（原始压缩包原封不动），直接就地优化，跳过整份成品的二次拷贝。
+    """
     p = progress or Progress()
     records: list[ChangeRecord] = []
     preset = options.preset_obj()
@@ -1831,7 +1853,9 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     project_cfg = _load_rules(dist_dir, options)
 
     # --- 第 1 步：工作副本 ---
-    if options.in_place:
+    if _owned_working_dir:
+        working = dist_dir
+    elif options.in_place:
         p.emit("backup", "直接修改原成品模式：正在生成强制备份压缩包……",
                code="backup_start")
         zip_path = str(dist_p.parent /
@@ -1856,11 +1880,36 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         params={"i": i, "total": t, "name": n})
     loose = scanner.scan_assets(working, probe=True, progress=scan_log,
                                 cancel=cancel)
+    has_any_max_dim = bool(
+        getattr(options, "max_image_dim", 0)
+        or any(getattr(r, "max_image_dim", None) for r in project_cfg.rules)
+    )
+    min_img_bytes = preset.min_size_kb * 1024
+
+    def _rpa_should_extract(rel_name: str, kind: AssetKind, sz: int) -> bool:
+        """只把本轮确实需要处理的封包条目解出到磁盘，跳过未启用类别（如 GB 级视频）。"""
+        ext = Path(rel_name).suffix.lower()
+        if kind == AssetKind.VIDEO:
+            return bool(options.do_videos and ext in (".mp4", ".webm", ".ogv", ".mkv"))
+        if kind == AssetKind.FONT:
+            return bool(not options.no_font_subset and ext in (".ttf", ".otf")
+                        and sz >= 256 * 1024)
+        if kind == AssetKind.IMAGE:
+            if not options.do_images or ext in (".gif", ".bmp", ".avif"):
+                return False
+            if sz < min_img_bytes and not has_any_max_dim:
+                return False
+            return True
+        if kind == AssetKind.AUDIO:
+            return bool(options.do_audio)
+        return False
+
     # extract_scripts=True（审核修复）：一并解出封包内脚本，供字符集
     # 提取扫描，否则标准成品（无源码、脚本封 rpa）字体会被剃成保底集
     packed = scanner.scan_rpa_assets(working, str(extract_dir), probe=True,
                                      progress=scan_log, cancel=cancel,
-                                     extract_scripts=True)
+                                     extract_scripts=True,
+                                     extract_filter=_rpa_should_extract)
     all_assets = loose + packed
     report = analyzer.analyze(all_assets, root=working, mode="dist")
 
@@ -1982,6 +2031,8 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             out = {"records": [], "saved": 0, "rename": None, "remap": None,
                    "rpa": None, "failed": None, "skipped": None, "warn": None,
                    "kind": _DIST_KIND.get(a.kind, "other")}
+            if not a.path:
+                return out
             # 脚本引用用的是相对 game/ 的路径，换算一下再查
             try:
                 game_rel = Path(a.rel).relative_to("game").as_posix()
@@ -2020,6 +2071,10 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                                  clash_webp=clash_webp, game_dir=game_dir_p,
                                  protected_textures=protected_textures,
                                  quality=img_q, is_protected=is_protected):
+                    return out
+
+                if out["records"]:
+                    # 已按当前画质降采样重编码，不再叠加第二次同名有损压缩（与工程模式对齐）
                     return out
 
                 # ④ 兜底：同名压缩
@@ -2472,9 +2527,14 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             records.extend(ref_index.rewrite(rename_map))
 
         # --- 第 5 步：重建含优化内容的 RPA 封包 ---
+        rpa_by_name: dict[str, list[Path]] = {}
+        if rpa_replacements:
+            for cand_p in scanner.iter_files(working_p):
+                if cand_p.suffix.lower() == ".rpa":
+                    rpa_by_name.setdefault(cand_p.name, []).append(cand_p)
         for rpa_name, repl in rpa_replacements.items():
             _check_cancel(cancel)
-            rpa_files = list(working_p.rglob(rpa_name))
+            rpa_files = rpa_by_name.get(rpa_name, [])
             if not rpa_files:
                 # 原包已不在工作副本，资产收益与记录都不可能落地，整体丢弃。
                 rpa_ledger.discard(rpa_name)
@@ -2581,7 +2641,7 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
         # 审核修复：in_place 时绝不能清——JUNK_DIRS 含 saves，而玩家存档不可再生；
         # 与工程模式（第 5.5 步）保持一致的保护策略。
         junk = {"freed_bytes": 0, "removed": []}
-        if options.in_place:
+        if options.in_place and not _owned_working_dir:
             report.warnings.append(
                 "直接修改原件模式下跳过了垃圾清理（为保护你的存档和缓存）。")
         else:
@@ -2750,7 +2810,7 @@ def run_dist_smart(path: str, options: OptimizeOptions,
            code="unpack_done", params={"name": Path(dist_root).name})
 
     result = run_dist(dist_root, options, work_root, output_dir, p,
-                      cancel=cancel, sdk=sdk)
+                      cancel=cancel, sdk=sdk, _owned_working_dir=True)
 
     # 第二波：run_dist 之后的收尾步骤（改名/回包）同样尊重取消
     _check_cancel(cancel)
@@ -2760,8 +2820,8 @@ def run_dist_smart(path: str, options: OptimizeOptions,
     proper_name = Path(dist_root).name
     work_root_p = Path(work_root)
     wd = Path(result["working_dir"])
-    if wd.name != proper_name:
-        target = wd.parent / proper_name
+    if wd.parent != work_root_p or wd.name != proper_name:
+        target = work_root_p / proper_name
         # 安全修复（2026-11-27）：proper_name 取自压缩包内容，不可信，
         # 绝不能无条件 rmtree。幂等修复（2026-11-28 评审阻断 3）：也不能
         # 一律让位——那样同名输入重跑会得到 MyGame-2，交付目录名开始漂移。
