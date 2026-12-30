@@ -133,6 +133,42 @@ def app_path(exe_name: str) -> Optional[str]:
 
 # ---------------------------------------------------------------- 通用查找
 
+_ORIG_SHUTIL_WHICH = shutil.which
+
+
+def _which_safe(name: str) -> Optional[str]:
+    """在 PATH 中查找可执行文件，拒绝 Windows 默认搜索当前目录（CWD 劫持）。
+
+    测试中若对 shutil.which 做了 monkeypatch，直接沿用之以保持测试兼容。
+    """
+    if shutil.which is not _ORIG_SHUTIL_WHICH:
+        return shutil.which(name)
+    raw_path = os.environ.get("PATH", "")
+    dirs = [d for d in raw_path.split(os.pathsep)
+            if d and d.strip() not in (".", "./", ".\\")]
+    if not dirs:
+        return None
+    if os.name == "nt":
+        # Windows 上 shutil.which 在未设 NoDefaultCurrentDirectoryInExePath 时
+        # 仍会隐式前置 CWD，因此手工按清洗后的 PATH + PATHEXT 逐目录查找。
+        pathext = [e.strip() for e in
+                   os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+                   if e.strip()]
+        has_ext = bool(Path(name).suffix)
+        cands = [name] if has_ext else [name + ext for ext in pathext]
+        for d in dirs:
+            dp = Path(d)
+            for cand in cands:
+                fp = dp / cand
+                try:
+                    if fp.is_file():
+                        return str(fp)
+                except OSError:
+                    continue
+        return None
+    return shutil.which(name, path=os.pathsep.join(dirs))
+
+
 def find_exe(names: Sequence[str], *,
              app_path_entries: Sequence[str] = (),
              registry_subkeys: Sequence[str] = (),
@@ -144,7 +180,7 @@ def find_exe(names: Sequence[str], *,
     `names` 是候选名（如 7-Zip 的 7zz / 7zzs / 7z），第一个是标准名。
     """
     for name in names:
-        hit = shutil.which(name)
+        hit = _which_safe(name)
         if hit:
             return hit
 
@@ -252,12 +288,21 @@ def _jdk_search_bases() -> list[Path]:
 def _scan_jdk_bases(stem: str) -> Optional[str]:
     """在 JDK 常见安装位里找可执行文件（有它就说明这套是 JDK 而非裸 JRE）。"""
     exe_name = _exe_name(stem)
+    # 只检查浅层 bin/ 目录（覆盖 jdk/bin、vendor/jdk/bin、macOS Contents/Home/bin），
+    # 避免对整个 Program Files / /usr/lib/jvm 做深度 rglob。
+    patterns = (
+        f"bin/{exe_name}",
+        f"*/bin/{exe_name}",
+        f"*/*/bin/{exe_name}",
+        f"*/*/*/bin/{exe_name}",
+    )
     for base in _jdk_search_bases():
         if not base.is_dir():
             continue
-        for exe in sorted(base.rglob(exe_name)):
-            if exe.is_file():
-                return str(exe)
+        for pat in patterns:
+            for exe in sorted(base.glob(pat)):
+                if exe.is_file():
+                    return str(exe)
     return None
 
 

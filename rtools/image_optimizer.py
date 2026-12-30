@@ -70,8 +70,10 @@ def optimize_image(src: str, dst: str, quality: int,
 
             if convert_webp and ext in (".png", ".jpg", ".jpeg"):
                 if ext == ".png":
-                    out = (im.convert("RGBA") if has_effective_alpha(im)
-                           else im.convert("RGB"))
+                    if has_effective_alpha(im):
+                        out = im if im.mode == "RGBA" else im.convert("RGBA")
+                    else:
+                        out = im if im.mode == "RGB" else im.convert("RGB")
                 else:
                     out = im if im.mode == "RGB" else im.convert("RGB")
                 out.save(tmp, "WEBP", quality=quality, method=6)
@@ -128,7 +130,7 @@ def optimize_image(src: str, dst: str, quality: int,
                     check_cancelled()
                     try:
                         run_quiet([oxipng, "-o", "4", "--strip", "safe",
-                                   "--quiet", str(tmp)],
+                                   "--quiet", "--", str(tmp)],
                                   capture_output=True, timeout=120)
                     except TaskCancelled:
                         raise
@@ -193,7 +195,7 @@ def quantize_png(src: str, dst: str, max_colors: int = 256) -> Optional[dict]:
             check_cancelled()
             proc = run_quiet(
                 [pq, "--quality=65-85", "--speed", "1", "--force",
-                 "--output", str(tmp), str(src_p)],
+                 "--output", str(tmp), "--", str(src_p)],
                 capture_output=True, timeout=120,
             )
             if proc.returncode == 0 and tmp.exists():
@@ -249,6 +251,9 @@ def has_effective_alpha(im: "Image.Image") -> bool:
     """判断图片是否真的包含透明像素（全 255 假透明返回 False，可安全剥离 Alpha 省体积与显存）。"""
     if im.mode in ("RGB", "L", "1", "CMYK"):
         return False
+    if im.mode in ("RGBA", "LA", "RGBa", "La"):
+        lo, _hi = im.getchannel("A").getextrema()
+        return lo < 255
     rgba = im.convert("RGBA")
     alpha = rgba.getchannel("A")
     lo, _hi = alpha.getextrema()

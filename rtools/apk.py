@@ -19,6 +19,7 @@ import shutil
 import string
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -29,6 +30,7 @@ from . import font_guard
 from . import remap as remap_mod
 from . import sdk as sdk_mod
 from . import toolpath
+from .archives import _PRECOMPRESSED_EXTS
 from .audio_optimizer import convert_audio, find_ffmpeg, reencode_audio
 from .backup import BackupError, ensure_free_space
 from .config import PRESETS, DEFAULT_PRESET, CharsetOptions
@@ -334,7 +336,7 @@ def _extract_charset_from_apk(extract_root: Path,
                 text = charset_mod.decode_script_escapes(text)
         else:
             continue
-        chars.update(c for c in text if charset_mod.is_text_char(c))
+        chars.update(c for c in set(text) if charset_mod.is_text_char(c))
     chars.update(opts.base_text())
     chars.discard("\x00")
     return chars
@@ -486,7 +488,9 @@ def slim_apk(apk_path: str, preset_name: str,
         except BackupError as e:
             raise ApkError(str(e)) from e
 
-        # 1. 提取可优化目标
+        # 1. 提取可优化目标（只解出本轮会处理或扫描的条目，跳过不处理的视频/小字体等）
+        info_by_name = {i.filename: i for i in zf.infolist()}
+        all_game_media: list[str] = []
         targets = []
         script_entries = []   # x-game 内脚本/文本：只供字符集提取，不参与优化
         for name in names:
@@ -498,13 +502,24 @@ def slim_apk(apk_path: str, preset_name: str,
             # assets/licenses/logo.png 之类的包资源也改写，可能弄坏 APK。
             if not name.startswith(X_GAME_PREFIX):
                 continue
-            if kind_of(Path(name).suffix.lower()) == AssetKind.OTHER:
+            suf = Path(name).suffix.lower()
+            k_ent = kind_of(suf)
+            if k_ent == AssetKind.OTHER:
                 # 审核修复：rpyc/rpy/txt 属 OTHER 以前从不解出，字符集扫空，
                 # 中文字体被剃成保底集（文字变方框）
-                if name.startswith(X_GAME_PREFIX) and \
-                        Path(name).suffix.lower() in (".rpyc", ".rpymc",
-                                                      ".rpy", ".txt"):
+                if suf in (".rpyc", ".rpymc", ".rpy", ".txt"):
                     script_entries.append(name)
+                continue
+            all_game_media.append(name)
+            # 跳过明确不会被本轮处理的条目，避免无谓把几百 MB 视频/小字体解出到磁盘
+            ent_size = info_by_name[name].file_size if name in info_by_name else 0
+            if k_ent == AssetKind.VIDEO and not do_videos:
+                continue
+            if k_ent == AssetKind.FONT and (
+                no_font_subset or suf not in (".ttf", ".otf") or ent_size < 256 * 1024
+            ):
+                continue
+            if k_ent == AssetKind.IMAGE and suf == ".gif":
                 continue
             targets.append(name)
         p.emit("apk", f"APK 共 {len(names)} 个条目，可优化资源 {len(targets)} 个",
@@ -522,8 +537,8 @@ def slim_apk(apk_path: str, preset_name: str,
                 continue
             out.parent.mkdir(parents=True, exist_ok=True)
             try:
-                with zf.open(name) as src_f:
-                    out.write_bytes(src_f.read())
+                with zf.open(name) as src_f, open(out, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f, 1024 * 1024)
             except (OSError, KeyError, RuntimeError,
                     zipfile.BadZipFile) as e:
                 # 审核修复（中-11）：解出失败也得移出 targets，否则
@@ -540,14 +555,15 @@ def slim_apk(apk_path: str, preset_name: str,
         p.emit("apk", f"从 APK 内脚本提取到 {len(chars)} 个字符",
                code="apk_charset", params={"n": len(chars)})
 
-        # 3. 逐个同名优化（支持降采样/量化/视频重编，开了 remap_convert 则图/音先试换格式）
+        # 3. 并行逐个优化（支持降采样/量化/视频重编，开了 remap_convert 则图/音先试换格式）
         x_game_dir = work / "assets" / "x-game"
         protected_textures = _apk_protected_textures(x_game_dir)
         if protected_textures:
             warnings.append(
                 f"检测到 {len(protected_textures)} 个 Live2D/Spine 纹理，"
                 "已保护不改名、不缩放。")
-        if do_videos and not find_ffmpeg():
+        has_ffmpeg = bool(find_ffmpeg())
+        if do_videos and not has_ffmpeg:
             warnings.append("未找到 FFmpeg，APK 内视频压缩已跳过。")
         av1_ok = _apk_av1_allowed(x_game_dir, use_av1, warnings) if do_videos else False
 
@@ -578,9 +594,9 @@ def slim_apk(apk_path: str, preset_name: str,
         pending_remap = []   # (旧条目, 新条目名, 本地新文件, 节省字节, 资产类型)
         # 审核修复：预检同名撞车——foo.png 与 foo.jpg 都会变 foo.webp，
         # 撞车项不转换（降级同名压缩），避免互覆丢文件
-        # 审核修复（中-33）：参照集合并入全部资源名，转换目标与
+        # 审核修复（中-33）：参照集合并入全部资源名（含未解出条目），转换目标与
         # 现存资源同名（如 foo.png 撞上已有的 foo.webp）也拦截
-        all_game_rels = [r for r in (apk_entry_to_game_rel(n) for n in targets)
+        all_game_rels = [r for r in (apk_entry_to_game_rel(n) for n in all_game_media)
                          if r]
         clash_webp = find_suffix_clashes(
             [r for r in all_game_rels
@@ -590,15 +606,21 @@ def slim_apk(apk_path: str, preset_name: str,
             [r for r in all_game_rels
              if Path(r).suffix.lower() in (".wav", ".mp3", ".flac", ".m4a")],
             ".ogg", existing=all_game_rels)
-        for i, name in enumerate(targets, start=1):
-            if i % 10 == 1 or i == len(targets):
-                p.emit("apk", f"瘦身 {i}/{len(targets)}：{name}",
-                       code="apk_progress",
-                       params={"i": i, "total": len(targets), "name": name})
+
+        def _opt_target(name: str) -> dict:
+            item_out: dict = {
+                "name": name,
+                "saved": 0,
+                "saved_kind": {},
+                "changes": 0,
+                "changed": False,
+                "pending_remap": None,
+                "warnings": [],
+            }
             f = work / name
             # 审核修复（中-11）：双保险，文件不在直接跳过
             if not f.exists():
-                continue
+                return item_out
             ext = f.suffix.lower()
             k_asset = kind_of(ext)
             size_before = f.stat().st_size
@@ -617,14 +639,15 @@ def slim_apk(apk_path: str, preset_name: str,
                     if dres and dres.get("ok"):
                         new_sz = f.stat().st_size
                         gained = size_before - new_sz
-                        saved += gained
-                        saved_by_kind["image"] += gained
-                        changes += 1
-                        changed.add(name)
+                        item_out["saved"] += gained
+                        item_out["saved_kind"]["image"] = (
+                            item_out["saved_kind"].get("image", 0) + gained)
+                        item_out["changes"] += 1
+                        item_out["changed"] = True
                         size_before = new_sz
                         downscaled_here = True
                 except Exception as e:
-                    warnings.append(f"{name}：缩放失败，保留原尺寸（{e}）")
+                    item_out["warnings"].append(f"{name}：缩放失败，保留原尺寸（{e}）")
 
             # 3.2 实验性：PNG 有损量化深度压缩
             if (png_quant and k_asset == AssetKind.IMAGE and ext == ".png"
@@ -634,14 +657,16 @@ def slim_apk(apk_path: str, preset_name: str,
                     if qres:
                         gained = size_before - f.stat().st_size
                         if gained > 0:
-                            saved += gained
-                            saved_by_kind["image"] += gained
+                            item_out["saved"] += gained
+                            item_out["saved_kind"]["image"] = (
+                                item_out["saved_kind"].get("image", 0) + gained)
                             if not downscaled_here:
-                                changes += 1
-                            changed.add(name)
-                            continue
+                                item_out["changes"] += 1
+                            item_out["changed"] = True
+                            return item_out
                 except Exception as e:
-                    warnings.append(f"{name}：PNG 量化失败，改走常规压缩（{e}）")
+                    item_out["warnings"].append(
+                        f"{name}：PNG 量化失败，改走常规压缩（{e}）")
 
             # 3.3 实验性：图片转 WebP / 音频转 OGG + 运行时重映射（不改引用，安全）
             if (remap_usable and game_rel and not is_prot
@@ -657,8 +682,8 @@ def slim_apk(apk_path: str, preset_name: str,
                     new_rel = Path(game_rel).with_suffix(new_suffix).as_posix()
                     clash = clash_webp if new_suffix == ".webp" else clash_ogg
                     if new_rel in clash:
-                        warnings.append(f"{name}：换格式目标与另一资源撞名，"
-                                        "已降级为同名压缩。")
+                        item_out["warnings"].append(
+                            f"{name}：换格式目标与另一资源撞名，已降级为同名压缩。")
                         new_suffix = None
                 if new_suffix:
                     new_rel = Path(game_rel).with_suffix(new_suffix).as_posix()
@@ -675,13 +700,14 @@ def slim_apk(apk_path: str, preset_name: str,
                             res = convert_audio(str(f), str(new_local),
                                                 preset.audio_bitrate_k)
                     except Exception as e:
-                        warnings.append(f"{name}：换格式失败，保留原样（{e}）")
+                        item_out["warnings"].append(
+                            f"{name}：换格式失败，保留原样（{e}）")
                     if res:
                         k_name = "image" if new_suffix == ".webp" else "audio"
-                        pending_remap.append((name, new_entry, new_local,
-                                              size_before - res["new_size"],
-                                              k_name))
-                        continue
+                        item_out["pending_remap"] = (
+                            name, new_entry, new_local,
+                            size_before - res["new_size"], k_name)
+                        return item_out
                     # 转换失败落到同名压缩
             res = None
             try:
@@ -693,11 +719,11 @@ def slim_apk(apk_path: str, preset_name: str,
                     res = reencode_audio(str(f), str(f), preset.audio_bitrate_k)
                 elif (do_videos and k_asset == AssetKind.VIDEO
                       and ext in (".mp4", ".webm", ".mkv", ".ogv")
-                      and find_ffmpeg()):
+                      and has_ffmpeg):
                     res = compress_video(str(f), str(f), preset_name,
                                          use_av1=av1_ok)
                     if not res and res.get("reason"):
-                        warnings.append(f"{name}：{res['reason']}")
+                        item_out["warnings"].append(f"{name}：{res['reason']}")
                 elif k_asset == AssetKind.FONT and ext in (".ttf", ".otf") \
                         and size_before >= 256 * 1024:
                     if no_font_subset:
@@ -706,24 +732,54 @@ def slim_apk(apk_path: str, preset_name: str,
                         is_icon, reason, prof = font_guard.classify_font(
                             str(f), rel=game_rel or "", scanned_chars=chars)
                         if is_icon:
-                            warnings.append(
+                            item_out["warnings"].append(
                                 font_guard.preserve_warning(name, reason, prof))
                             res = None
                         else:
                             res = subset_font(str(f), str(f), chars)
-                            warnings.extend(
+                            item_out["warnings"].extend(
                                 font_guard.subset_result_warnings(name, res))
             except Exception as e:
-                warnings.append(f"{name}：优化失败，保留原样（{e}）")
+                item_out["warnings"].append(f"{name}：优化失败，保留原样（{e}）")
             if res:
                 gained = size_before - f.stat().st_size
                 if gained > 0:
-                    saved += gained
+                    item_out["saved"] += gained
                     k_name = k_asset.value if k_asset.value in saved_by_kind else "other"
-                    saved_by_kind[k_name] += gained
+                    item_out["saved_kind"][k_name] = (
+                        item_out["saved_kind"].get(k_name, 0) + gained)
                     if not downscaled_here:
-                        changes += 1
-                    changed.add(name)
+                        item_out["changes"] += 1
+                    item_out["changed"] = True
+            return item_out
+
+        def _merge_item(i: int, item_out: dict) -> None:
+            nonlocal saved, changes
+            name = item_out["name"]
+            if i % 10 == 1 or i == len(targets):
+                p.emit("apk", f"瘦身 {i}/{len(targets)}：{name}",
+                       code="apk_progress",
+                       params={"i": i, "total": len(targets), "name": name})
+            saved += item_out["saved"]
+            changes += item_out["changes"]
+            for k_name, v in item_out["saved_kind"].items():
+                saved_by_kind[k_name] = saved_by_kind.get(k_name, 0) + v
+            if item_out["changed"]:
+                changed.add(name)
+            if item_out["pending_remap"] is not None:
+                pending_remap.append(item_out["pending_remap"])
+            if item_out["warnings"]:
+                warnings.extend(item_out["warnings"])
+
+        if len(targets) > 1:
+            max_workers = min(8, os.cpu_count() or 4, len(targets))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futs = [pool.submit(_opt_target, name) for name in targets]
+                for i, fut in enumerate(futs, start=1):
+                    _merge_item(i, fut.result())
+        else:
+            for i, name in enumerate(targets, start=1):
+                _merge_item(i, _opt_target(name))
 
         # 3.5 重映射落地：编译脚本成功才生效，失败则原图原样保留
         converted: set[str] = set()
@@ -759,7 +815,7 @@ def slim_apk(apk_path: str, preset_name: str,
             warnings.append(f"重映射脚本编译失败，{len(pending_remap)} 个资源"
                             "未转换，已原样保留。")
 
-        # 4. 重打包：未改动条目逐字节保留，改动条目用新内容
+        # 4. 流式重打包：未改动条目保持原压缩方式，已压缩媒体使用 ZIP_STORED
         p.emit("apk", f"重新打包（替换 {changes} 个条目）……",
                code="apk_repack", params={"n": changes})
         out_apk = work / "slim-unsigned.apk"
@@ -788,24 +844,47 @@ def slim_apk(apk_path: str, preset_name: str,
                 if info.filename in converted:
                     continue
                 if info.filename in changed:
-                    data = (work / info.filename).read_bytes()
                     new_info = zipfile.ZipInfo(info.filename,
                                                date_time=info.date_time)
-                    new_info.compress_type = zipfile.ZIP_DEFLATED
-                    out_zf.writestr(new_info, data)
+                    ext_i = Path(info.filename).suffix.lower()
+                    new_info.compress_type = (
+                        zipfile.ZIP_STORED if ext_i in _PRECOMPRESSED_EXTS
+                        else zipfile.ZIP_DEFLATED)
+                    with open(work / info.filename, "rb") as fsrc, \
+                            out_zf.open(new_info, "w") as fdst:
+                        shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
                 else:
-                    # 审核修复（中-16）：优先读 work 下已解出的文件，
-                    # 消除大 APK 全量二次解压的重复开销
+                    # 审核修复（中-16）：优先流式读 work 下已解出的文件，
+                    # 消除大 APK 全量二次解压与峰值内存膨胀
+                    out_info = zipfile.ZipInfo(info.filename,
+                                               date_time=info.date_time)
+                    out_info.compress_type = info.compress_type
+                    out_info.external_attr = info.external_attr
+                    out_info.create_system = info.create_system
                     if info.filename in extracted_names:
-                        data = (work / info.filename).read_bytes()
+                        with open(work / info.filename, "rb") as fsrc, \
+                                out_zf.open(out_info, "w") as fdst:
+                            shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
                     else:
-                        data = zf.read(info.filename)
-                    out_zf.writestr(info, data)
+                        with zf.open(info) as fsrc, \
+                                out_zf.open(out_info, "w") as fdst:
+                            shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
             # 新增条目：WebP 新图 + 重映射脚本（原清单里没有，循环后追加）
             for new_entry, local in new_entries.items():
-                out_zf.writestr(new_entry, local.read_bytes())
+                ninfo = zipfile.ZipInfo(new_entry)
+                ninfo.compress_type = (
+                    zipfile.ZIP_STORED
+                    if Path(new_entry).suffix.lower() in _PRECOMPRESSED_EXTS
+                    else zipfile.ZIP_DEFLATED)
+                with open(local, "rb") as fsrc, out_zf.open(ninfo, "w") as fdst:
+                    shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
             if remap_rpyc and rpyc_entry_name:
                 out_zf.writestr(rpyc_entry_name, remap_rpyc)
+
+        # 重打包完成即刻释放解出的资源目录，降低后续 zipalign/apksigner 磁盘峰值
+        zf.close()
+        zf = None
+        shutil.rmtree(work / "assets", ignore_errors=True)
 
         # 5. 对齐
         zipalign, apksigner = find_build_tools(sdk) if sdk else (None, None)
@@ -824,7 +903,9 @@ def slim_apk(apk_path: str, preset_name: str,
                     aligned.unlink(missing_ok=True)
                 except Exception:
                     aligned.unlink(missing_ok=True)
-        if not aligned.exists():
+        if aligned.exists():
+            out_apk.unlink(missing_ok=True)
+        else:
             aligned = out_apk
             if zipalign:
                 warnings.append("zipalign 对齐失败，产出未对齐的包（可安装，性能略差）。")
@@ -898,7 +979,8 @@ def slim_apk(apk_path: str, preset_name: str,
                     proc = None
                     warnings.append(f"签名工具调用异常（{e}），产出未签名的包。")
                 if proc is not None and proc.returncode == 0 and tmp_signed.exists():
-                    shutil.copyfile(tmp_signed, final_real)
+                    shutil.move(str(tmp_signed), str(final_real))
+                    aligned.unlink(missing_ok=True)
                     signed = True
                     if keystore_info:
                         warnings.append(
@@ -909,7 +991,7 @@ def slim_apk(apk_path: str, preset_name: str,
                            if proc is not None else "")
                     warnings.append(f"重签名失败（钥匙或密码不对？）：{err}")
         if not signed:
-            shutil.copyfile(aligned, final_real)
+            shutil.move(str(aligned), str(final_real))
             warnings.append(
                 "产出为未签名 APK（未提供 keystore/密码，或签名失败）。"
                 "未签名的 APK 无法直接安装；可加 --gen-key 自动生成新钥匙重跑。")

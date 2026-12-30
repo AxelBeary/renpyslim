@@ -90,6 +90,19 @@ def read_text_robust(path: Path) -> str:
     return raw.decode("utf-8", errors="ignore")
 
 
+_MAX_RPYC_BYTES = 32 * 1024 * 1024
+
+
+def _decompress_rpyc_bounded(data: bytes) -> bytes:
+    """带体积上限的 zlib 解压，防止畸形/恶意 .rpyc 触发解压炸弹 OOM。"""
+    import zlib
+    dc = zlib.decompressobj()
+    out = dc.decompress(data, _MAX_RPYC_BYTES + 1)
+    if len(out) > _MAX_RPYC_BYTES or dc.unconsumed_tail:
+        return b""
+    return out
+
+
 def read_rpyc_text(path: Path) -> str:
     """读取 .rpyc/.rpymc 里的文本内容。
 
@@ -100,7 +113,6 @@ def read_rpyc_text(path: Path) -> str:
     这里只做解压收集字符，不反序列化 pickle，无安全风险。
     """
     import struct
-    import zlib
     try:
         raw = path.read_bytes()
     except OSError:
@@ -114,13 +126,17 @@ def read_rpyc_text(path: Path) -> str:
             if slot == 0:
                 break
             try:
-                chunks.append(zlib.decompress(raw[start:start + length]))
+                decompressed = _decompress_rpyc_bounded(raw[start:start + length])
+                if decompressed:
+                    chunks.append(decompressed)
             except Exception:
                 pass
             pos += 12
     else:
         try:
-            chunks.append(zlib.decompress(raw))
+            decompressed = _decompress_rpyc_bounded(raw)
+            if decompressed:
+                chunks.append(decompressed)
         except Exception:
             return ""
 
@@ -349,11 +365,20 @@ def _parse_font_spans(text: str) -> tuple[dict, set]:
     {{ 与 [[ 是转义的字面括号，不构成标签/插值开头；[插值] 处的字面字符
     运行时不显示，跳过并污染栈顶字体。返回 (字体键->字符集, 污染键集)。
     """
+    if "{font" not in text:
+        return {}, set()
     tag_map: dict[str, set] = {}
     tainted: set[str] = set()
     stack: list[str] = []
     i, n = 0, len(text)
     while i < n:
+        if not stack:
+            # 栈外正文不归属任何字体，用 C 级 find 跳到下一个 '{' 或 '['
+            nb = text.find("{", i)
+            if nb < 0:
+                break
+            nk = text.find("[", i, nb)
+            i = nk if nk >= 0 else nb
         c = text[i]
         if c == "{":
             if i + 1 < n and text[i + 1] == "{":
@@ -430,7 +455,7 @@ def scan_charset_tables(root: str) -> tuple:
             # 编译产物含 pickle 操作码等不可打印字节，只收可打印字符，
             # 与成品模式口径保持一致，不给字体瘦身引入垃圾字形需求
             buckets.setdefault(lang, set()).update(
-                c for c in text if is_text_char(c))
+                c for c in set(text) if is_text_char(c))
             decoded = text
         else:
             text = read_text_robust(p)
@@ -443,7 +468,7 @@ def scan_charset_tables(root: str) -> tuple:
                 decoded = decode_script_escapes(text)
                 if decoded is not text:
                     buckets.setdefault(lang, set()).update(
-                        c for c in decoded if is_text_char(c))
+                        c for c in set(decoded) if is_text_char(c))
             else:
                 decoded = text
         # 行内 {font=…} 标签：标签栈解析归属 + 插值污染标记同一遍完成；
@@ -530,7 +555,7 @@ def extract_charset_dist(root: str, options: CharsetOptions
                 text = decode_script_escapes(text)
         else:
             continue
-        chars.update(c for c in text if is_text_char(c))
+        chars.update(c for c in set(text) if is_text_char(c))
 
     # 引擎内置界面用字强制保留（菜单/按键帮助等的默认文案未经翻译时
     # 直接上屏，丢了引擎目录扫描就得在这里兜住）
@@ -561,7 +586,7 @@ def _engine_safety_chars(root_p: Path) -> set[str]:
             continue
         suffix = p.suffix.lower()
         if suffix in (".rpyc", ".rpymc"):
-            got.update(c for c in read_rpyc_text(p) if is_text_char(c))
+            got.update(c for c in set(read_rpyc_text(p)) if is_text_char(c))
         elif suffix in TEXT_EXTS:
             got.update(read_text_robust(p))
     return got

@@ -116,6 +116,23 @@ function uiNode(tag, className, ...children) {
   return el;
 }
 
+function debounce(fn, ms) {
+  let timer = null;
+  return function (...args) {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; fn.apply(this, args); }, ms);
+  };
+}
+
+function appendLogBatch(el, text) {
+  if (!el || !text) return;
+  if (typeof document.createTextNode === "function" && typeof el.append === "function") {
+    el.append(document.createTextNode(text));
+  } else {
+    el.textContent += text;
+  }
+}
+
 function showMessage(target, kind, message, hint) {
   const box = uiNode("div", "box " + kind, message || "");
   if (hint) box.append(uiNode("br"), hint);
@@ -2013,12 +2030,16 @@ async function pollJob(gen) {
   }
   const log = document.getElementById("log");
   const nearBottom = (log.scrollHeight - log.scrollTop - log.clientHeight) < 36;
-  for (const l of d.logs) {
-    const translated = trLog(l);
-    log.textContent += `[${t("stages")[l.stage] || l.stage}] ${translated}\n`;
-    LOGIDX++;
-    tickProgress(l.message);
-    updateRunStepper(l.stage);
+  if (d.logs && d.logs.length) {
+    const lines = [];
+    for (const l of d.logs) {
+      const translated = trLog(l);
+      lines.push(`[${t("stages")[l.stage] || l.stage}] ${translated}\n`);
+      LOGIDX++;
+      tickProgress(l.message);
+      updateRunStepper(l.stage);
+    }
+    appendLogBatch(log, lines.join(""));
   }
   if (nearBottom) log.scrollTop = log.scrollHeight;
   if (d.status === "running") {
@@ -2375,9 +2396,13 @@ async function pollFontSlim(gen) {
     return;
   }
   const logEl = document.getElementById("fslog");
-  for (const l of d.logs) {
-    FS_IDX++;
-    if (logEl) logEl.textContent += `[${t("stages")[l.stage] || l.stage}] ${trLog(l)}\n`;
+  if (d.logs && d.logs.length) {
+    const lines = [];
+    for (const l of d.logs) {
+      FS_IDX++;
+      lines.push(`[${t("stages")[l.stage] || l.stage}] ${trLog(l)}\n`);
+    }
+    appendLogBatch(logEl, lines.join(""));
   }
   if (d.status === "running" || d.status === "queued") {
     setTimeout(() => pollFontSlim(gen), 500);
@@ -2957,6 +2982,19 @@ function renderRpaTable() {
   if (selBtn) selBtn.disabled = RPA_SELECTED.size === 0;
 }
 
+function updateRpaSelectionUI() {
+  if (!RPA_ARCHIVE) return;
+  const selInfo = document.getElementById("rpaselinfo");
+  const selBtn = document.getElementById("rpaextselbtn");
+  if (selInfo) selInfo.textContent = `${RPA_SELECTED.size} / ${RPA_ARCHIVE.total_files}`;
+  if (selBtn) selBtn.disabled = RPA_SELECTED.size === 0;
+  const chkAll = document.getElementById("rpachkall");
+  if (chkAll) {
+    const rows = rpaVisibleEntries().slice(0, RPA_ROW_LIMIT);
+    chkAll.checked = rows.length > 0 && rows.every(e => RPA_SELECTED.has(e.name));
+  }
+}
+
 function rpaSelectVisible(selectAll) {
   for (const e of rpaVisibleEntries().slice(0, RPA_ROW_LIMIT)) {
     if (selectAll) RPA_SELECTED.add(e.name);
@@ -2984,7 +3022,14 @@ async function extractSingleRpaEntry(name) {
 async function previewRpaEntry(name) {
   if (!RPA_ARCHIVE || !name) return;
   RPA_ACTIVE_ENTRY = name;
-  renderRpaTable();
+  const rpaTable = document.getElementById("rpatable");
+  if (rpaTable && typeof rpaTable.querySelectorAll === "function") {
+    rpaTable.querySelectorAll("tr[data-rpa-entry]").forEach(tr => {
+      tr.classList.toggle("sel", tr.getAttribute("data-rpa-entry") === name);
+    });
+  } else {
+    renderRpaTable();
+  }
   const pv = document.getElementById("rpapreview");
   if (pv) pv.innerHTML = `<div class="note">${esc(t("prev_loading"))}</div>`;
   const archive = RPA_ARCHIVE;
@@ -3409,12 +3454,13 @@ function initBindings() {
   }
   const qSlider = document.getElementById("opt_quality");
   if (qSlider) {
+    const debouncedCustomMod = debounce(markCustomModified, 100);
     qSlider.addEventListener("input", () => {
       const v = Number(qSlider.value);
       document.getElementById("opt_q_val").textContent = v;
       document.getElementById("preset").value = v <= 74 ? "aggressive" : (v <= 89 ? "balanced" : "conservative");
       IMAGE_QUALITY_OVERRIDE = v;
-      markCustomModified();
+      debouncedCustomMod();
     });
   }
   const dimInp = document.getElementById("opt_max_dim");
@@ -3458,7 +3504,7 @@ function initBindings() {
 
   // 报告筛选
   const rSearch = document.getElementById("reportsearch");
-  if (rSearch) rSearch.addEventListener("input", () => { if (REPORT) renderReport(REPORT.report, REPORT.mode); });
+  if (rSearch) rSearch.addEventListener("input", debounce(() => { if (REPORT) renderReport(REPORT.report, REPORT.mode); }, 150));
   const rChips = document.getElementById("reportkindchips");
   if (rChips) {
     rChips.addEventListener("click", e => {
@@ -3472,7 +3518,7 @@ function initBindings() {
 
   // RPA 筛选、排序、全选可见与行预览
   const rpaSearch = document.getElementById("rpasearch");
-  if (rpaSearch) rpaSearch.addEventListener("input", renderRpaTable);
+  if (rpaSearch) rpaSearch.addEventListener("input", debounce(renderRpaTable, 150));
   const rpaChips = document.getElementById("rpakindchips");
   if (rpaChips) {
     rpaChips.addEventListener("click", e => {
@@ -3491,7 +3537,7 @@ function initBindings() {
       if (!chk) return;
       const name = chk.getAttribute("data-rpa-chk");
       if (chk.checked) RPA_SELECTED.add(name); else RPA_SELECTED.delete(name);
-      renderRpaTable();
+      updateRpaSelectionUI();
     });
     rpaTable.addEventListener("click", e => {
       const th = e.target.closest("th[data-rpasort]");

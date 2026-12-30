@@ -51,7 +51,8 @@ import rtools
 # 窗口版 exe 没有自己的控制台，命令行用户/自动化脚本敲 --version、
 # --help 或 cli 子命令时，必须先分流到无头 CLI，否则会被当成"要打开的工程路径"。
 CLI_SUBCOMMANDS = frozenset({
-    "env", "analyze", "optimize", "full", "slimapk", "slimfont", "history", "package",
+    "env", "analyze", "optimize", "full", "slimapk", "slimfont", "rpa",
+    "history", "package",
 })
 INFO_FLAGS = frozenset({"--version", "-V", "--help", "-h"})
 

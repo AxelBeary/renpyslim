@@ -138,14 +138,21 @@ def clean_junk(root: str) -> dict:
                     continue
         return total
 
-    # 目录垃圾：限已知安全位置且跳过符号链接/Windows Junction
+    # 目录垃圾：限已知安全位置且跳过符号链接/Windows Junction（含中间目录如 game/）
     for rel in _SAFE_JUNK_DIR_RELS:
-        p = root_p / rel
-        if not p.is_dir() or _is_link_or_junction(p):
+        parts = rel.split("/")
+        cur = root_p
+        unsafe = False
+        for seg in parts:
+            cur = cur / seg
+            if _is_link_or_junction(cur):
+                unsafe = True
+                break
+        if unsafe or not cur.is_dir():
             continue
         try:
-            freed += dir_size(p)
-            shutil.rmtree(p, ignore_errors=True)
+            freed += dir_size(cur)
+            shutil.rmtree(cur, ignore_errors=True)
             removed.append(rel + "/")
         except OSError:
             continue
@@ -181,6 +188,10 @@ def find_unused_assets(assets: list[AssetInfo], ref_index) -> list[str]:
     """
     game_dir = getattr(ref_index, "game_dir", None)
     compiled = _compiled_script_text(Path(game_dir)) if game_dir else None
+    # 循环外一次性降小写，避免每个资产重复对几十 MB 脚本做 join().lower()
+    compiled_lower = compiled.lower() if compiled is not None else None
+    blob_lower = (ref_index._blob_text().lower()
+                  if hasattr(ref_index, "_blob_text") else None)
     unused = []
     for a in assets:
         if a.kind not in (AssetKind.AUDIO, AssetKind.VIDEO, AssetKind.FONT):
@@ -190,14 +201,13 @@ def find_unused_assets(assets: list[AssetInfo], ref_index) -> list[str]:
         # 大小写盲区兜底：Windows 文件系统不区分大小写，脚本写
         # Fonts/A.ttf 而磁盘是 fonts/a.ttf 时不算无引用（防误隔离）。
         # 子串口径比守卫正则宽松，但只影响“跳过隔离”判定，方向保守安全。
-        if _ref_index_find_ci(ref_index, a.rel):
+        if _ref_index_find_ci(ref_index, a.rel, blob_lower=blob_lower):
             continue
-        if compiled is not None:
+        if compiled_lower is not None:
             # 完整相对路径与裸文件名两种写法都查（与 RefIndex._variants 同口径），
             # 同样忽略大小写。
             rel_norm = a.rel.replace("\\", "/")
             bare = rel_norm.rsplit("/", 1)[-1]
-            compiled_lower = compiled.lower()
             if (rel_norm.lower() in compiled_lower
                     or bare.lower() in compiled_lower):
                 continue
@@ -205,13 +215,19 @@ def find_unused_assets(assets: list[AssetInfo], ref_index) -> list[str]:
     return sorted(unused)
 
 
-def _ref_index_find_ci(ref_index, rel_name: str) -> bool:
+def _ref_index_find_ci(ref_index, rel_name: str, *,
+                       blob_lower: str | None = None) -> bool:
     """大小写不敏感的引用检索（仅限“无引用判定”这种保守用途）。"""
-    rel = rel_name.replace("\\", "/")
-    bare = rel.rsplit("/", 1)[-1]
+    rel_l = rel_name.replace("\\", "/").lower()
+    bare_l = rel_l.rsplit("/", 1)[-1]
+    if blob_lower is not None:
+        return rel_l in blob_lower or bare_l in blob_lower
+    if hasattr(ref_index, "_blob_text"):
+        bl = ref_index._blob_text().lower()
+        return rel_l in bl or bare_l in bl
     for lines in ref_index.files.values():
         joined = "".join(lines).lower()
-        if rel.lower() in joined or bare.lower() in joined:
+        if rel_l in joined or bare_l in joined:
             return True
     return False
 
@@ -312,25 +328,40 @@ def quarantine_files(root: str, rels: list[str]) -> list[str]:
 
 def find_duplicates(assets: list[AssetInfo],
                     max_size_mb: int = 50) -> list[dict]:
-    """按内容指纹找重复资源：先按体积粗筛，再算 MD5 精确分组。
+    """按内容指纹找重复资源：先按体积粗筛，再按前 4KB 预筛，最后流式 MD5 精确分组。
 
     只返回确实重复的组：{hash, size, files:[相对路径...]}。
     """
     by_size: dict[int, list[AssetInfo]] = {}
     for a in assets:
-        if a.size and a.size <= max_size_mb * 1048576:
+        if a.size and a.path and a.size <= max_size_mb * 1048576:
             by_size.setdefault(a.size, []).append(a)
 
     by_hash: dict[str, list[AssetInfo]] = {}
     for group in by_size.values():
         if len(group) < 2:
             continue
+        by_head: dict[bytes, list[AssetInfo]] = {}
         for a in group:
             try:
-                h = hashlib.md5(Path(a.path).read_bytes()).hexdigest()
+                with open(a.path, "rb") as fh:
+                    head = fh.read(4096)
             except OSError:
                 continue
-            by_hash.setdefault(h, []).append(a)
+            by_head.setdefault(head, []).append(a)
+        for sub in by_head.values():
+            if len(sub) < 2:
+                continue
+            for a in sub:
+                try:
+                    md5 = hashlib.md5()
+                    with open(a.path, "rb") as fh:
+                        for chunk in iter(lambda: fh.read(1 << 20), b""):
+                            md5.update(chunk)
+                    h = md5.hexdigest()
+                except OSError:
+                    continue
+                by_hash.setdefault(h, []).append(a)
 
     return [
         {"hash": h, "size": group[0].size,

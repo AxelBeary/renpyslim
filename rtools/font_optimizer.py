@@ -1,6 +1,7 @@
 """字体瘦身：基于字符集做子集化（fontTools subset）。"""
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 from fontTools import subset
@@ -49,7 +50,7 @@ def subset_font_object(font: TTFont, dst: str, chars: set[str]) -> dict:
     """
     dst_p = Path(dst)
     dst_p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst_p.with_name(dst_p.name + ".rtools.tmp")
+    tmp = dst_p.with_name(f"{dst_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp")
 
     text = "".join(sorted(chars)) or " "
     expected = _expected_keep(font, chars)
@@ -92,7 +93,7 @@ def subset_font(src: str, dst: str, chars: set[str]) -> dict:
     src_p, dst_p = Path(src), Path(dst)
     old_size = src_p.stat().st_size
     dst_p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst_p.with_name(dst_p.name + ".rtools.tmp")
+    tmp = dst_p.with_name(f"{dst_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp")
 
     # fontTools 的 text 参数直接吃字符串；空字符集会导致字体失效，保底兜住
     text = "".join(sorted(chars)) or " "

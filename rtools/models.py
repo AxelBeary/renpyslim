@@ -63,7 +63,7 @@ class AssetInfo:
 
     @property
     def ext(self) -> str:
-        return Path(self.path).suffix.lower()
+        return Path(self.path or self.rel).suffix.lower()
 
 
 @dataclass

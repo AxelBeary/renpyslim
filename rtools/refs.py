@@ -55,8 +55,12 @@ class RefIndex:
         self._basename_counts = self._count_basenames(self._asset_names)
         # 全部脚本文本并成一份，find() 先用它做 C 级子串预筛（2026-12-10：
         # KSRE 308 个脚本 50MB，逐行正则扫一遍要 1.9 秒，1897 张图就是 2 小时；
-        # 绝大多数资产根本没被引用，先问一句「文本里有这个名字吗」就够了）
-        self._blob: str = ""
+        # 绝大多数资产根本没被引用，先问一句「文本里有这个名字吗」就够了）。
+        # 在初始化阶段同步建好每文件拼接缓存与全量 _blob，避免多线程并行查引用竞态。
+        self._file_texts: dict[str, str] = {
+            frel: "".join(lines) for frel, lines in self.files.items()
+        }
+        self._blob: str = "\n".join(self._file_texts.values())
 
     @staticmethod
     def _normalize(name: str) -> str:
@@ -79,32 +83,40 @@ class RefIndex:
         return counts
 
     def _load(self) -> None:
-        for p in self.game_dir.rglob("*"):
-            if not p.is_file():
-                continue
-            rel = p.relative_to(self.game_dir).as_posix()
-            if any(part in SKIP_DIRS for part in p.relative_to(self.game_dir).parts):
-                continue
-            if self._is_asset_name(rel):
-                self._asset_names.add(rel)
-            if p.suffix.lower() not in SCRIPT_EXTS:
-                continue
-            # 审核修复：本工具注入的重映射脚本内含大量旧文件名键，
-            # 进 RefIndex 会让"无引用判定/引用改写"全部误判，必须排除
-            if p.name == REMAP_SCRIPT_NAME:
-                continue
-            try:
-                raw = p.read_bytes()
-            except OSError:
-                continue
-            try:
-                text = raw.decode("utf-8")
-                enc = "utf-8"
-            except UnicodeDecodeError:
-                text = raw.decode("latin-1")
-                enc = "latin-1"
-            self.files[rel] = text.splitlines(keepends=True)
-            self.encodings[rel] = enc
+        import os
+        from .archives import is_link_or_junction
+
+        for dirpath, dirnames, filenames in os.walk(self.game_dir, followlinks=False):
+            dp = Path(dirpath)
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in SKIP_DIRS and not is_link_or_junction(dp / d)
+            ]
+            for fn in filenames:
+                p = dp / fn
+                if is_link_or_junction(p):
+                    continue
+                rel = p.relative_to(self.game_dir).as_posix()
+                if self._is_asset_name(rel):
+                    self._asset_names.add(rel)
+                if p.suffix.lower() not in SCRIPT_EXTS:
+                    continue
+                # 审核修复：本工具注入的重映射脚本内含大量旧文件名键，
+                # 进 RefIndex 会让"无引用判定/引用改写"全部误判，必须排除
+                if p.name == REMAP_SCRIPT_NAME:
+                    continue
+                try:
+                    raw = p.read_bytes()
+                except OSError:
+                    continue
+                try:
+                    text = raw.decode("utf-8")
+                    enc = "utf-8"
+                except UnicodeDecodeError:
+                    text = raw.decode("latin-1")
+                    enc = "latin-1"
+                self.files[rel] = text.splitlines(keepends=True)
+                self.encodings[rel] = enc
 
     def _variants(self, name: str,
                   basename_counts: dict[str, int] | None = None) -> list[str]:
@@ -118,10 +130,12 @@ class RefIndex:
         return v
 
     def _blob_text(self) -> str:
-        """所有脚本文本的一份拼接副本（惰性构建；rewrite 后会作废重建）。"""
-        if not self._blob:
-            self._blob = "\n".join("\n".join(lines)
-                                     for lines in self.files.values())
+        """所有脚本文本的一份拼接副本（初始化时已预构建；rewrite 后自动刷新）。"""
+        if not self._blob and self.files:
+            self._file_texts = {
+                frel: "".join(lines) for frel, lines in self.files.items()
+            }
+            self._blob = "\n".join(self._file_texts.values())
         return self._blob
 
     def find(self, rel_name: str) -> list[tuple[str, int]]:
@@ -130,11 +144,14 @@ class RefIndex:
         blob = self._blob_text()
         for variant in self._variants(rel_name):
             if variant not in blob:
-                continue      # 子串预筛：没有这个变体就不必逐行正则
+                continue      # 全局 C 级子串预筛
             pat = re.compile(_LEFT_GUARD + re.escape(variant) + _RIGHT_GUARD)
             for frel, lines in self.files.items():
+                ftext = self._file_texts.get(frel)
+                if ftext is not None and variant not in ftext:
+                    continue  # 单文件级子串预筛：跳过不含该词的脚本
                 for i, line in enumerate(lines, start=1):
-                    if pat.search(line):
+                    if variant in line and pat.search(line):
                         hits.append((frel, i))
         return hits
 
@@ -148,14 +165,20 @@ class RefIndex:
         精确瘦身只在引用全都落在闭合标签里时启用，宁可回退全量。
         """
         total = tagged = 0
+        blob = self._blob_text()
         for variant in self._variants(rel_name):
+            if variant not in blob:
+                continue
             ref_pat = re.compile(_LEFT_GUARD + re.escape(variant)
                                  + _RIGHT_GUARD)
             tag_pat = re.compile(r"\{font\s*=\s*[\"']?" + re.escape(variant)
                                  + r"[\"']?\s*\}.*?\{/font\}")
-            for lines in self.files.values():
+            for frel, lines in self.files.items():
+                ftext = self._file_texts.get(frel)
+                if ftext is not None and variant not in ftext:
+                    continue
                 for line in lines:
-                    if line.lstrip().startswith("#"):
+                    if variant not in line or line.lstrip().startswith("#"):
                         continue   # 注释行：引用与标签都不算数（防假阳性）
                     if ref_pat.search(line):
                         total += 1
@@ -177,14 +200,20 @@ class RefIndex:
         与 find()/refs_in_font_tags 同口径：跳过注释行。
         """
         total = 0
+        blob = self._blob_text()
         for variant in self._variants(rel_name):
+            if variant not in blob:
+                continue
             pat = re.compile(
                 r"(?<![\w.])font(?:\s*=\s*|\s+)[\"']?"
                 + re.escape(variant)
                 + r"[\"']?(?![\w.\-/@])")
-            for lines in self.files.values():
+            for frel, lines in self.files.items():
+                ftext = self._file_texts.get(frel)
+                if ftext is not None and variant not in ftext:
+                    continue
                 for line in lines:
-                    if line.lstrip().startswith("#"):
+                    if variant not in line or line.lstrip().startswith("#"):
                         continue
                     if pat.search(line):
                         total += 1
@@ -193,9 +222,13 @@ class RefIndex:
     def rewrite(self, mapping: dict[str, str]) -> list[ChangeRecord]:
         """批量改写引用。mapping: 旧相对路径 -> 新相对路径。
 
+        合并为单趟最长优先正则交替替换（O(L) 而非 O(M*L)），同时避免
+        顺序循环改写时的链式二次污染；写盘后同步更新内存中的 files 缓存。
         返回修改记录（每个脚本文件一条，含改动数；逐行明细在 detail 里）。
         """
         records: list[ChangeRecord] = []
+        if not mapping:
+            return records
         normalized = {self._normalize(old): self._normalize(new)
                       for old, new in mapping.items()}
         # 长路径优先，避免短名先替换掉长路径的一部分
@@ -204,7 +237,7 @@ class RefIndex:
         # 旧裸名改成一个仍有歧义的新裸名。
         projected = (self._asset_names - normalized.keys()) | set(normalized.values())
         target_counts = self._count_basenames(projected)
-        patterns: list[tuple[str, str, re.Pattern]] = []
+        repl_map: dict[str, str] = {}
         for old, new in pairs:
             old_variants = self._variants(old)
             new_variants = self._variants(new, target_counts)
@@ -213,30 +246,61 @@ class RefIndex:
                 # 丢掉合法旧裸名的改写。
                 variant_new = (new_variants[i] if i < len(new_variants)
                                else new_variants[0])
-                pat = re.compile(_LEFT_GUARD + re.escape(variant_old)
-                                 + _RIGHT_GUARD)
-                patterns.append((variant_old, variant_new, pat))
+                repl_map.setdefault(variant_old, variant_new)
+        if not repl_map:
+            return records
 
-        for frel, lines in self.files.items():
+        # 最长优先排序构造交替正则；超大批次按 2000 条分片防正则状态机膨胀
+        sorted_keys = sorted(repl_map.keys(), key=lambda k: (-len(k), k))
+        chunk_size = 2000
+        compiled_pats = [
+            re.compile(
+                _LEFT_GUARD
+                + "(" + "|".join(re.escape(k) for k in sorted_keys[i:i + chunk_size]) + ")"
+                + _RIGHT_GUARD
+            )
+            for i in range(0, len(sorted_keys), chunk_size)
+        ]
+
+        any_changed = False
+        for frel, lines in list(self.files.items()):
             # 审核修复：同 _load，注入脚本永不参与改写（双保险）
             if Path(frel).name == REMAP_SCRIPT_NAME:
                 continue
+            ftext = self._file_texts.get(frel)
+            if ftext is None:
+                ftext = "".join(lines)
+            if not any(p.search(ftext) for p in compiled_pats):
+                continue
             changed = 0
             line_details: list[str] = []
-            new_lines = []
+            new_lines: list[str] = []
             for i, line in enumerate(lines, start=1):
                 cur = line
-                for old_v, new_v, pat in patterns:
-                    cur, n = pat.subn(new_v, cur)
+                line_counts: dict[str, int] = {}
+
+                def _replace(m: re.Match, _counts=line_counts) -> str:
+                    tok = m.group(1)
+                    _counts[tok] = _counts.get(tok, 0) + 1
+                    return repl_map[tok]
+
+                for pat in compiled_pats:
+                    cur, n = pat.subn(_replace, cur)
                     if n:
                         changed += n
-                        line_details.append(f"L{i}: {old_v} -> {new_v} (x{n})")
+                if line_counts:
+                    for old_v, cnt in line_counts.items():
+                        line_details.append(
+                            f"L{i}: {old_v} -> {repl_map[old_v]} (x{cnt})")
                 new_lines.append(cur)
             if changed:
+                any_changed = True
                 path = self.game_dir / frel
-                self._blob = ""   # 文本变了，预筛副本作废
+                new_text = "".join(new_lines)
+                self.files[frel] = new_lines
+                self._file_texts[frel] = new_text
                 enc = self.encodings.get(frel, "utf-8")
-                path.write_bytes("".join(new_lines).encode(enc))
+                path.write_bytes(new_text.encode(enc))
                 records.append(ChangeRecord(
                     action="rename_ref",
                     src=frel,
@@ -245,4 +309,6 @@ class RefIndex:
                     ref_file=frel,
                     ref_line=0,
                 ))
+        if any_changed:
+            self._blob = "\n".join(self._file_texts.values())
         return records

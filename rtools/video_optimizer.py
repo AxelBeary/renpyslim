@@ -103,11 +103,46 @@ def probe_audio_stream(path: str) -> Optional[dict]:
         return None
 
 
-def _video_audio_args(ext: str, path: str) -> list[str]:
+def _probe_av_streams(path: str) -> tuple[Optional[str], Optional[dict]]:
+    """一次 ffprobe 调用同时读取首条视频流编码与首条音轨信息，省去重复启动子进程。"""
+    from .scanner import find_ffprobe
+    ffprobe = find_ffprobe()
+    if not ffprobe:
+        return None, None
+    try:
+        proc = run_quiet(
+            [ffprobe, "-v", "quiet", "-print_format", "json",
+             "-show_entries", "stream=codec_type,codec_name,bit_rate", path],
+            capture_output=True, timeout=30)
+        data = json.loads(proc.stdout.decode("utf-8", "replace"))
+        streams = data.get("streams") or []
+    except Exception:
+        return None, None
+    v_codec = None
+    a_info = None
+    for st in streams:
+        ctype = st.get("codec_type")
+        if ctype == "video" and v_codec is None:
+            v_codec = st.get("codec_name")
+        elif ctype == "audio" and a_info is None:
+            br_raw = st.get("bit_rate")
+            try:
+                br = int(br_raw) if br_raw is not None else None
+            except (TypeError, ValueError):
+                br = None
+            a_info = {"codec_name": st.get("codec_name"), "bit_rate": br}
+        if v_codec is not None and a_info is not None:
+            break
+    return v_codec, a_info
+
+
+def _video_audio_args(ext: str, path: str,
+                      audio_info: Optional[dict] = None,
+                      *, probed: bool = False) -> list[str]:
     """按容器与音轨状况决定是否压缩视频内的高码率/无损音轨。"""
     if ext == ".mp4":
         return ["-c:a", "copy"]
-    info = probe_audio_stream(path)
+    info = audio_info if probed else probe_audio_stream(path)
     if not info:
         return ["-c:a", "copy"]
     acodec = (info.get("codec_name") or "").lower()
@@ -125,24 +160,20 @@ def _video_audio_args(ext: str, path: str) -> list[str]:
     return ["-c:a", "copy"]
 
 
-_encoder_cache: dict = {}
+_ORIG_PROBE_VIDEO_CODEC = probe_video_codec
+_ORIG_PROBE_AUDIO_STREAM = probe_audio_stream
 
 
 def encoder_available(name: str) -> bool:
-    """查本机 ffmpeg 是否带某个编码器（结果缓存）。"""
-    if name in _encoder_cache:
-        return _encoder_cache[name]
-    ffmpeg = find_ffmpeg()
-    ok = False
-    if ffmpeg:
-        try:
-            proc = run_quiet([ffmpeg, "-hide_banner", "-encoders"],
-                             capture_output=True, timeout=30)
-            ok = name in proc.stdout.decode("utf-8", "replace")
-        except Exception:
-            ok = False
-    _encoder_cache[name] = ok
-    return ok
+    """查本机 ffmpeg 是否带某个编码器（与 audio_optimizer 共用线程安全缓存）。"""
+    from . import audio_optimizer
+    return name in audio_optimizer._encoder_listing()
+
+
+def clear_encoder_cache() -> None:
+    """清理编码器探测缓存（与 audio_optimizer 共享同一缓存）。"""
+    from . import audio_optimizer
+    audio_optimizer.clear_encoder_cache()
 
 
 def compress_video(src: str, dst: str, preset: str = DEFAULT_PRESET,
@@ -162,7 +193,14 @@ def compress_video(src: str, dst: str, preset: str = DEFAULT_PRESET,
 
     src_p, dst_p = Path(src), Path(dst)
     ext = src_p.suffix.lower()
-    codec = probe_video_codec(str(src_p))
+    if (probe_video_codec is _ORIG_PROBE_VIDEO_CODEC
+            and probe_audio_stream is _ORIG_PROBE_AUDIO_STREAM):
+        codec, audio_info = _probe_av_streams(str(src_p))
+        probed_audio = True
+    else:
+        codec = probe_video_codec(str(src_p))
+        audio_info = None
+        probed_audio = False
 
     def _refuse(why: str) -> OptimizeResult:
         # 保守拒绝：不盲编、不动目标文件，只留原因（第二波修复：统一归 skipped，
@@ -236,7 +274,7 @@ def compress_video(src: str, dst: str, preset: str = DEFAULT_PRESET,
     # 审核修复（高-3）：tmp 名带随机后缀防并行踩踏；old_size 挪进 try：
     # 源文件不存在/被占用等真错误归 failed，不再裸抛（第二波修复）
     tmp = dst_p.with_name(f"{dst_p.name}.rtools.{uuid.uuid4().hex[:8]}.tmp{ext}")
-    a_args = _video_audio_args(ext, str(src_p))
+    a_args = _video_audio_args(ext, str(src_p), audio_info, probed=probed_audio)
     try:
         old_size = src_p.stat().st_size
         cmd = [ffmpeg, "-y", "-v", "error", "-threads", str(_V_THREADS),

@@ -131,9 +131,8 @@ def _is_within(child: Path, root: Path) -> bool:
 
 
 def _is_link(path: Path) -> bool:
-    """symlink 或 Windows junction（后者在 Python 3.11 没有 Path.is_junction）。"""
-    is_junction = getattr(path, "is_junction", None)
-    return path.is_symlink() or bool(is_junction and is_junction())
+    """symlink 或 Windows junction（统一复用 archives.is_link_or_junction，兼容 Python 3.11+）。"""
+    return archives.is_link_or_junction(path)
 
 
 def is_managed_sdk(sdk_path: Optional[str]) -> bool:
@@ -1097,7 +1096,12 @@ def _swap_sdk_install(payload: Path, sdk_folder: str, root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     prev_folder = _read_sdk_manifest_folder(root)
     _swap_install(payload / sdk_folder, root / sdk_folder)
-    os.replace(str(payload / _SDK_MANIFEST), str(root / _SDK_MANIFEST))
+    try:
+        os.replace(str(payload / _SDK_MANIFEST), str(root / _SDK_MANIFEST))
+    except OSError as exc:
+        raise DepInstallError(
+            f"写入受管 SDK 清单失败：{exc}；SDK 文件已就位，请关闭占用程序后重试。",
+            code="dep_swap_failed", params={"backup": "—"}) from exc
     if prev_folder and prev_folder != sdk_folder:
         old_child = root / prev_folder
         if (old_child.parent == root and _is_within(old_child, root)
@@ -1148,9 +1152,16 @@ def _defender_scan(target: Path) -> Optional[bool]:
     if code == 0:
         return True
     # 很多机器上 Defender 被策略禁用/在沙箱里不可用，会返回 2 + HRESULT 错误；
-    # 没有 HRESULT 错误标记的 2 才视为报毒。
-    if code == 2 and "hr=0x" not in low and "0x800" not in low:
-        return False
+    # 仅当输出明确符合 MpCmdRun 的 HRESULT 报错且不含威胁检出关键字时才降级为不可用，
+    # 防止路径名或威胁名里恰好出现 "0x800" 绕过报毒拦截。
+    if code == 2:
+        has_threat = any(tok in low for tok in ("threat", "malware", "found", "detected"))
+        has_hresult = bool(
+            re.search(r"(?:^|\b)hr\s*=\s*0x[0-9a-f]{8}\b", low)
+            or re.search(r"(?:^|\b)error(?:\s+code)?[:\s]+0x800[0-9a-f]{5}\b", low)
+        )
+        if has_threat or not has_hresult:
+            return False
     return None
 
 
