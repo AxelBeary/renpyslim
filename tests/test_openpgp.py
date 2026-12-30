@@ -52,3 +52,26 @@ def test_invalid_key_armor_is_rejected():
     with pytest.raises(openpgp.OpenPGPError):
         openpgp.verify_clearsigned(_text(), "not a key",
                                    renpy_release.RENPY_SIGNING_KEY_FINGERPRINT)
+
+
+def test_trailing_spaces_in_cleartext_match_rfc4880():
+    head, sig = _text().split("-----BEGIN PGP SIGNATURE-----", 1)
+    head_lines = head.splitlines()
+    # 在正文行末加空格/制表符：按 RFC 4880 §7.1 规范化后签名仍应通过。
+    padded = []
+    in_body = False
+    for line in head_lines:
+        if in_body and line:
+            padded.append(line + " \t ")
+        else:
+            padded.append(line)
+        if not in_body and line.strip() == "":
+            in_body = True
+    rebuilt = "\n".join(padded) + "\n-----BEGIN PGP SIGNATURE-----" + sig
+    clear = renpy_release.verify_checksums(rebuilt)
+    assert SDK_HASH in clear
+
+
+def test_packet_header_missing_high_bit_is_rejected():
+    with pytest.raises(openpgp.OpenPGPError, match="数据包头"):
+        openpgp._read_packets(b"\x04\x01\x00")

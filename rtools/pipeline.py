@@ -903,6 +903,56 @@ def _append_font_audit_warnings(report) -> None:
             report.warnings.extend(font_guard.subset_result_warnings(rel, entry))
 
 
+def _assess_font_asset(a, *, rel: str, game_rel: str, excluded: bool,
+                       ref_index, chars: set[str], font_subset_on: bool,
+                       options, report,
+                       warn_below_threshold: bool = True) -> tuple[str, str, dict | None]:
+    """统一评估字体是否应排除/保护/跳过瘦身，并同步写入 report 审计字段。
+
+    返回 (status, reason, profile)，status 取值：
+    - "excluded": renpyslim.toml 显式排除
+    - "icon":     图标/符号字体，默认保护保留原样
+    - "disabled": 字体瘦身开关关闭（--no-font-subset 或档位关闭）
+    - "small":    低于 256 KB 阈值，跳过瘦身
+    - "subset":   正常文本字体，继续走后续瘦身计划
+    """
+    if excluded:
+        prof = font_guard.profile_path(a.path)
+        report.font_slim_modes[rel] = "excluded"
+        report.font_glyph_audit[rel] = font_guard.audit_entry(
+            "excluded", "project_exclude", prof, prof)
+        return "excluded", "project_exclude", prof
+
+    # 图标/符号字体保护：cmap 画像（PUA/兼容表意符/符号占比）+
+    # displayable 的 font 属性引用且几乎不覆盖游戏文本。宁可少瘦一个，
+    # 也不能把图标码位剃掉导致按钮空白（青芽季遇 tabler-icons 事故）。
+    is_icon, icon_reason, prof = font_guard.classify_font(
+        a.path, rel=game_rel, ref_index=ref_index, scanned_chars=chars)
+    if is_icon:
+        report.font_slim_modes[rel] = "preserved"
+        report.font_glyph_audit[rel] = font_guard.audit_entry(
+            "preserved", icon_reason, prof, prof)
+        if font_subset_on and (warn_below_threshold or a.size >= 256 * 1024):
+            report.warnings.append(
+                font_guard.preserve_warning(rel, icon_reason, prof))
+        return "icon", icon_reason, prof
+
+    if not font_subset_on:
+        reason = ("no_font_subset" if getattr(options, "no_font_subset", False)
+                  else "fonts_disabled")
+        report.font_slim_modes[rel] = "preserved"
+        report.font_glyph_audit[rel] = font_guard.audit_entry(
+            "preserved", reason, prof, prof)
+        return "disabled", reason, prof
+
+    if a.size < 256 * 1024:
+        report.font_glyph_audit[rel] = font_guard.audit_entry(
+            "skipped", "below_size_threshold", prof, prof)
+        return "small", "below_size_threshold", prof
+
+    return "subset", "", prof
+
+
 def _av1_enabled_warning(source: str | None) -> str:
     """启用 AV1 时的提示：写清这次是按什么判定引擎版本的（issue #42）。"""
     basis = f"（依据：{source}）" if source else ""
@@ -1035,30 +1085,19 @@ def run_project(project_dir: str, options: OptimizeOptions,
     font_profiles: dict[str, dict] = {}
     icon_font_reasons: dict[str, str] = {}
     for a in all_fonts:
-        if project_cfg.is_excluded(a.rel):
-            prof = font_guard.profile_path(a.path)
-            if prof:
-                font_profiles[a.rel] = prof
-            report.font_slim_modes[a.rel] = "excluded"
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "excluded", "project_exclude", prof, prof)
-            continue
-        # 图标/符号字体保护：cmap 画像（PUA/兼容表意符/符号占比）+
-        # displayable 的 font 属性引用且几乎不覆盖游戏文本。宁可少瘦一个，
-        # 也不能把图标码位剃掉导致按钮空白（青芽季遇 tabler-icons 事故）。
-        is_icon, icon_reason, prof = font_guard.classify_font(
-            a.path, rel=a.rel, ref_index=ref_index, scanned_chars=chars)
+        status, reason, prof = _assess_font_asset(
+            a, rel=a.rel, game_rel=a.rel,
+            excluded=project_cfg.is_excluded(a.rel),
+            ref_index=ref_index, chars=chars,
+            font_subset_on=font_subset_on, options=options, report=report,
+            warn_below_threshold=True)
         if prof:
             font_profiles[a.rel] = prof
-        if is_icon:
-            icon_font_reasons[a.rel] = icon_reason
-            report.font_slim_modes[a.rel] = "preserved"
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "preserved", icon_reason, prof, prof)
+        if status == "excluded":
+            continue
+        if status == "icon":
+            icon_font_reasons[a.rel] = reason
             font_plans[a.rel] = (chars, "preserved")
-            if font_subset_on:
-                report.warnings.append(
-                    font_guard.preserve_warning(a.rel, icon_reason, prof))
             continue
         scope = report.font_usage.get(a.rel, {}).get("langs")
         scope_set = set(scope) if scope is not None else None
@@ -1070,15 +1109,6 @@ def run_project(project_dir: str, options: OptimizeOptions,
         if plan[1] in ("precise", "lang_scoped") and \
                 cleanup.compiled_font_ref_mismatch(game_dir, a.rel):
             plan = (chars, "global")
-        if not font_subset_on:
-            reason = ("no_font_subset" if getattr(options, "no_font_subset", False)
-                      else "fonts_disabled")
-            report.font_slim_modes[a.rel] = "preserved"
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "preserved", reason, prof, prof)
-        elif a.size < 256 * 1024:
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "skipped", "below_size_threshold", prof, prof)
         font_plans[a.rel] = plan
 
     # 缺字对账：按每个字体“实际生效的字符集”查（而非整个发行字符集），
@@ -2229,38 +2259,16 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                 or top_dir == "_rtools_extract"):
             continue
         game_rel = a.rel if a.in_rpa else a.rel.replace("game/", "", 1)
-        if (project_cfg.is_excluded(game_rel)
-                or project_cfg.is_excluded(a.rel)):
-            prof = font_guard.profile_path(a.path)
-            if prof:
-                dist_font_profiles[a.rel] = prof
-            report.font_slim_modes[a.rel] = "excluded"
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "excluded", "project_exclude", prof, prof)
-            dist_font_skip.add(a.rel)
-            continue
-        is_icon, icon_reason, prof = font_guard.classify_font(
-            a.path, rel=game_rel, ref_index=ref_index, scanned_chars=chars)
+        excluded = (project_cfg.is_excluded(game_rel)
+                    or project_cfg.is_excluded(a.rel))
+        status, _reason, prof = _assess_font_asset(
+            a, rel=a.rel, game_rel=game_rel, excluded=excluded,
+            ref_index=ref_index, chars=chars,
+            font_subset_on=font_subset_on, options=options, report=report,
+            warn_below_threshold=False)
         if prof:
             dist_font_profiles[a.rel] = prof
-        if is_icon:
-            report.font_slim_modes[a.rel] = "preserved"
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "preserved", icon_reason, prof, prof)
-            if font_subset_on and a.size >= 256 * 1024:
-                report.warnings.append(
-                    font_guard.preserve_warning(a.rel, icon_reason, prof))
-            dist_font_skip.add(a.rel)
-        elif not font_subset_on:
-            reason = ("no_font_subset" if getattr(options, "no_font_subset", False)
-                      else "fonts_disabled")
-            report.font_slim_modes[a.rel] = "preserved"
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "preserved", reason, prof, prof)
-            dist_font_skip.add(a.rel)
-        elif a.size < 256 * 1024:
-            report.font_glyph_audit[a.rel] = font_guard.audit_entry(
-                "skipped", "below_size_threshold", prof, prof)
+        if status != "subset":
             dist_font_skip.add(a.rel)
 
     _DIST_KIND = {AssetKind.IMAGE: "image", AssetKind.AUDIO: "audio",

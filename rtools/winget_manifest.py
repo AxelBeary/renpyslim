@@ -39,6 +39,7 @@ def _scan_installers(text: str) -> tuple[str | None, str | None, list[dict[str, 
     package_version: str | None = None
     top_installer_type: str | None = None
     installers: list[dict[str, str]] = []
+    found_installers = False
     in_installers = False
     item_indent: int | None = None
     field_indent: int | None = None
@@ -50,6 +51,15 @@ def _scan_installers(text: str) -> tuple[str | None, str | None, list[dict[str, 
             continue
         indent = len(raw) - len(raw.lstrip(" "))
 
+        if in_installers and (
+                (item_indent is not None and indent <= item_indent
+                 and not (stripped == "-" or stripped.startswith("- ")))
+                or (item_indent is None and indent == 0
+                    and not (stripped == "-" or stripped.startswith("- ")))):
+            # 已离开 Installers 列表，继续扫后面的顶层键（YAML 键序不固定）。
+            in_installers = False
+            current = None
+
         if not in_installers:
             if indent == 0:
                 parsed = _split_key(stripped)
@@ -59,7 +69,8 @@ def _scan_installers(text: str) -> tuple[str | None, str | None, list[dict[str, 
                         package_version = value
                     elif key == "InstallerType":
                         top_installer_type = value.lower()
-                    elif key == "Installers":
+                    elif key == "Installers" and not found_installers:
+                        found_installers = True
                         in_installers = True
             continue
 
@@ -68,8 +79,6 @@ def _scan_installers(text: str) -> tuple[str | None, str | None, list[dict[str, 
         if is_item_start and (item_indent is None or indent == item_indent):
             if item_indent is None:
                 item_indent = indent
-            if indent != item_indent:
-                continue
             current = {}
             installers.append(current)
             field_indent = None
@@ -83,9 +92,6 @@ def _scan_installers(text: str) -> tuple[str | None, str | None, list[dict[str, 
 
         if current is None:
             continue
-        if item_indent is not None and indent <= item_indent:
-            # 已离开 Installers 列表（例如后面的 ManifestType 顶层键）。
-            break
         parsed = _split_key(stripped)
         if parsed is None:
             continue
@@ -98,7 +104,7 @@ def _scan_installers(text: str) -> tuple[str | None, str | None, list[dict[str, 
             continue  # 嵌套对象里的同名字段不当作安装器字段
         current[key] = value
 
-    if not in_installers:
+    if not found_installers:
         raise ManifestError("找不到 Installers 列表")
     return package_version, top_installer_type, installers
 

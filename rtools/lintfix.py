@@ -101,28 +101,33 @@ def plan_repairs(issues: list[LintIssue], rename_map: dict[str, str],
         names_pool |= {str(n).replace("\\", "/") for n in asset_names}
     base_counts = _basename_counts(names_pool)
 
+    entries: list[tuple[str, str, list[str], list[str]]] = []
+    for raw_old, raw_new in rename_map.items():
+        old = raw_old.replace("\\", "/")
+        new = raw_new.replace("\\", "/")
+        new_variants = [new]
+        new_bare = new.rsplit("/", 1)[-1]
+        if base_counts.get(new_bare, 0) == 1:
+            new_variants.append(new_bare)
+        old_variants = [old]
+        old_bare = old.rsplit("/", 1)[-1]
+        if base_counts.get(old_bare, 0) == 1:
+            old_variants.append(old_bare)
+        entries.append((old, new, old_variants, new_variants))
+
     planned: dict[str, Repair] = {}
     for issue in issues:
         # 汇总与进度文字可能偶然包含资源名，只认带源码位置的诊断。
         if not issue.file or issue.line <= 0:
             continue
         text = issue.message
-        for old, new in rename_map.items():
-            old = old.replace("\\", "/")
-            new = new.replace("\\", "/")
-            new_variants = [new]
-            new_bare = new.rsplit("/", 1)[-1]
-            if base_counts.get(new_bare, 0) == 1:
-                new_variants.append(new_bare)
-            old_variants = [old]
-            old_bare = old.rsplit("/", 1)[-1]
-            if base_counts.get(old_bare, 0) == 1:
-                old_variants.append(old_bare)
-
-            hit_new = any(re.search(_LEFT_GUARD + re.escape(v) + _RIGHT_GUARD, text)
-                          for v in new_variants)
-            hit_old = any(re.search(_LEFT_GUARD + re.escape(v) + _RIGHT_GUARD, text)
-                          for v in old_variants)
+        for old, new, old_variants, new_variants in entries:
+            hit_new = any(
+                v in text and re.search(_LEFT_GUARD + re.escape(v) + _RIGHT_GUARD, text)
+                for v in new_variants)
+            hit_old = any(
+                v in text and re.search(_LEFT_GUARD + re.escape(v) + _RIGHT_GUARD, text)
+                for v in old_variants)
             if hit_new or hit_old:
                 prior = planned.get(new)
                 planned[new] = Repair(

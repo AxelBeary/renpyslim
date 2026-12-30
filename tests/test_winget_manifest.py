@@ -59,3 +59,16 @@ def test_rejects_conflicting_x64_hashes():
     ])
     with pytest.raises(winget_manifest.ManifestError, match="冲突"):
         winget_manifest.find_x64_zip_installer(text, "9.1", URL)
+
+
+def test_parses_top_level_keys_after_installers():
+    text = "\n".join([
+        "Installers:",
+        "- Architecture: x64",
+        "  InstallerUrl: " + URL,
+        "  InstallerSha256: " + SHA,
+        "PackageVersion: 9.1",
+        "InstallerType: zip",
+        "ManifestType: installer",
+    ])
+    assert winget_manifest.find_x64_zip_installer(text, "9.1", URL) == SHA

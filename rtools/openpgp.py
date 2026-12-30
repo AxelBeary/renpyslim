@@ -75,6 +75,7 @@ def _read_packets(data: bytes) -> list[tuple[int, bytes]]:
     p = 0
     while p < len(data):
         header = data[p]
+        _need(bool(header & 0x80), "数据包头无效")
         p += 1
         if header & 0x40:  # new format
             tag = header & 0x3F
@@ -257,7 +258,9 @@ def verify_clearsigned(text: str, public_key_armor: str,
         wanted = {part.strip().upper() for part in hash_header.split(",")}
         _need(hash_name.upper() in wanted, "Hash 头与签名哈希算法不一致")
     digest = hashlib.new(hash_name)
-    digest.update("\r\n".join(cleartext_lines).encode("utf-8"))
+    # RFC 4880 §7.1：clearsigned 正文算摘要前须裁掉每行末尾空格与制表符。
+    canonical = "\r\n".join(line.rstrip(" \t") for line in cleartext_lines)
+    digest.update(canonical.encode("utf-8"))
     digest.update(meta)
     digest.update(b"\x04\xff" + len(meta).to_bytes(4, "big"))
     hashed = digest.digest()

@@ -201,7 +201,7 @@ _QUEUE: deque[str] = deque()           # 排队任务编号，先进先出
 # 可重入是为了调度临界区内的确定性取消探针同步调用取消接口时不自锁。
 _QUEUE_LOCK = threading.RLock()
 _RUNNING = {"id": None}                # 当前正在跑的重任务编号
-_ENV_OP_LOCK = threading.Lock()        # 安装登记 / 卸载删除互斥，关闭 check-then-act 竞态
+_ENV_OP_LOCK = threading.RLock()       # 安装/新任务登记与卸载删除互斥，关闭 check-then-act 竞态
 
 # 任务历史心跳：jobstore 靠“心跳时间 + 进程判活”识别遗留任务，
 # 运行态默认 180 秒无心跳即判中断。服务端每 30 秒给所有 running/queued
@@ -253,31 +253,32 @@ def _ensure_heartbeat_thread() -> threading.Thread:
 def _new_job(kind: str, title: str = "", meta: Optional[dict] = None) -> str:
     """创建内存任务并登记到磁盘历史；title 供“任务历史”列表展示。"""
     job_id = uuid.uuid4().hex[:8]
-    with JOBS_LOCK:
-        # 清理旧任务，防止长期运行时内存无限增长：
-        # 超过 2 小时的直接丢，剩下的只保留最近 30 个
-        # 审核修复（高-2）：超时清理必须跳过运行中的任务——
-        # 旧版无状态检查，长任务跑超 2 小时后一建新任务就被删，
-        # 线程收尾 KeyError、状态永久卡死、还写假崩溃转储；
-        # 排队中的任务同样豁免，否则队首还没开跑就被清掉、永远无人唤醒
-        now = time.time()
-        for k in [k for k, v in JOBS.items()
-                  if now - v["created"] > 7200
-                  and v["status"] not in ("running", "queued")]:
-            del JOBS[k]
-        if len(JOBS) > 30:
-            for k, _ in sorted(JOBS.items(), key=lambda kv: kv[1]["created"])[:-30]:
-                if JOBS[k]["status"] not in ("running", "queued"):
-                    del JOBS[k]
-        JOBS[job_id] = {
-            "id": job_id, "kind": kind, "status": "running",
-            "logs": [], "result": None, "error": None,
-            "error_code": None, "error_params": {},
-            "cancel": False,
-            "created": time.time(),
-            "meta": dict(meta) if isinstance(meta, dict) else {},
-        }
-    # 磁盘写入放在 JOBS_LOCK 外：历史登记失败不影响任务本身
+    with _ENV_OP_LOCK:
+        with JOBS_LOCK:
+            # 清理旧任务，防止长期运行时内存无限增长：
+            # 超过 2 小时的直接丢，剩下的只保留最近 30 个
+            # 审核修复（高-2）：超时清理必须跳过运行中的任务——
+            # 旧版无状态检查，长任务跑超 2 小时后一建新任务就被删，
+            # 线程收尾 KeyError、状态永久卡死、还写假崩溃转储；
+            # 排队中的任务同样豁免，否则队首还没开跑就被清掉、永远无人唤醒
+            now = time.time()
+            for k in [k for k, v in JOBS.items()
+                      if now - v["created"] > 7200
+                      and v["status"] not in ("running", "queued")]:
+                del JOBS[k]
+            if len(JOBS) > 30:
+                for k, _ in sorted(JOBS.items(), key=lambda kv: kv[1]["created"])[:-30]:
+                    if JOBS[k]["status"] not in ("running", "queued"):
+                        del JOBS[k]
+            JOBS[job_id] = {
+                "id": job_id, "kind": kind, "status": "running",
+                "logs": [], "result": None, "error": None,
+                "error_code": None, "error_params": {},
+                "cancel": False,
+                "created": time.time(),
+                "meta": dict(meta) if isinstance(meta, dict) else {},
+            }
+    # 磁盘写入放在锁外：历史登记失败不影响任务本身
     try:
         jobstore.record_start(job_id, kind, title=title, pid=os.getpid())
     except Exception:
@@ -324,9 +325,9 @@ def _jobs_busy() -> bool:
     with _QUEUE_LOCK:
         if _RUNNING["id"] is not None or _QUEUE:
             return True
-    with JOBS_LOCK:
-        return any(job.get("status") in ("running", "queued")
-                   for job in JOBS.values())
+        with JOBS_LOCK:
+            return any(job.get("status") in ("running", "queued")
+                       for job in JOBS.values())
 
 
 def _job_log(job_id: str, stage: str, message: str,
@@ -893,9 +894,17 @@ def api_env_uninstall(req: DepReq):
             result = depinstall.uninstall_tool(dep_id)
         except depinstall.DepInstallError as exc:
             # CodeQL py/stack-trace-exposure：异常文本可能带出本机路径或底层细节，
-            # 只写服务端日志；响应固定用受控文案，具体原因交给 error_code 本地化。
+            # 只写服务端日志；响应固定用白名单错误码对应的受控文案。
             _LOG.warning("卸载受管依赖失败：%s", exc, exc_info=True)
             label = depinstall.tool_label(dep_id)
+            if exc.code == "dep_not_managed":
+                return _dep_error(
+                    f"没有找到本工具下载的 {label}。",
+                    code="dep_not_managed", params={"name": label})
+            if exc.code == "dep_bad_id":
+                return _dep_error(
+                    "不支持的依赖项：只能删除本工具下载的 Ren'Py SDK 或 FFmpeg。",
+                    code="dep_bad_id")
             return _dep_error(
                 f"删除本工具下载的 {label} 失败，它可能正被其他程序占用；"
                 "请关闭后重试。",
