@@ -34,9 +34,33 @@ jobs:
       - name: Install FFmpeg on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg p7zip-full
-      - name: Install FFmpeg on macOS
+      # Intel macOS 缺少 Homebrew 预编译包。只把测试用的二进制暴露给
+      # 后续步骤，保留 setup-python 选择的 Python 和 pip。
+      - name: Install prebuilt macOS test tools
         if: runner.os == 'macOS'
-        run: brew install ffmpeg sevenzip
+        id: media
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          micromamba-version: '2.10.0-1'
+          environment-name: media
+          create-args: ffmpeg p7zip
+          init-shell: none
+          generate-run-shell: false
+      - name: Verify FFmpeg, FFprobe and 7-Zip on macOS
+        if: runner.os == 'macOS'
+        env:
+          MEDIA_BIN: ${{ steps.media.outputs.environment-path }}/bin
+        run: |
+          tools="$RUNNER_TEMP/renpyslim-media"
+          mkdir -p "$tools"
+          for exe in ffmpeg ffprobe 7z; do
+            test -x "$MEDIA_BIN/$exe"
+            ln -s "$MEDIA_BIN/$exe" "$tools/$exe"
+          done
+          "$tools/ffmpeg" -version
+          "$tools/ffprobe" -version
+          "$tools/7z" i
+          echo "$tools" >> "$GITHUB_PATH"
       - name: Install Python deps
         run: |
           python -m pip install --upgrade pip

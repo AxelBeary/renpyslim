@@ -469,7 +469,9 @@ build_exe.bat                                # 产出 dist\RenPySlim.exe
   最小 PATH 冒烟（macOS 侧 2026-12-05 才首次全绿）；`ci-nightly.yml` 每日 3.12 ×
   三平台兜底；两个 release 工作流按标签构建产物。
   2026-12-31 起 macOS 夜跑、试构建使用 `macos-26-intel`，PR 和手动 CI 保留
-  `macos-latest` 的 arm64 验证。Linux 3.13 另外运行 [扩展检查](CONTRIBUTING.md#extended)。
+  `macos-latest` 的 arm64 验证。Intel 夜跑用隔离的 conda-forge 环境提供
+  FFmpeg、FFprobe 和 7-Zip，避免在没有 Homebrew 预编译包时从源码构建。
+  Linux 3.13 另外运行 [扩展检查](CONTRIBUTING.md#extended)。
 
   | 流水线 | PR | 直推 main | 夜跑 | 计费权重 |
   |---|---|---|---|---|
