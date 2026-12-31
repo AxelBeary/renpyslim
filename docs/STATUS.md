@@ -12,6 +12,18 @@
 - [D17](BACKLOG.md) 使用已优化的 KSRE 1080p 备份进行本地复测，未取得原始发行包。三项实验选项联用后，量化 7 张，新增 49 条映射。保留旧表 1,813 条，四个未缩小字体原样跳过，资源处理失败 0。反编译成功 308 个、跳过 1 个，另有 1 个含样式翻译的脚本无法反编译，保留原编译脚本。8.6.2 lint 未通过，12,082 条疑似问题与输入副本逐条相同。游戏自带 8.5.3 在 SDL 虚拟显示的软件渲染下与对照同样遇到 Tile 转场异常。在独立测试副本关闭转场后进入主菜单，逐条检查 1,862 个映射的可加载性并比对完整文件内容，全部一致。未添加探针的输出副本沿用关闭转场的独立偏好，运行 27 秒无游戏异常。未覆盖硬件渲染与完整剧情。
 - [D39](BACKLOG.md#d39) 已定位为宿主临时目录权限触发 PyInstaller 限制。冒烟使用独立 TEMP/TMP，不修改系统权限。D66 的 Pillow 13.1.0 在 2026-12-31 复核时仍未发布，保留过渡防护和 Dependabot #48。
 
+### 2026-12-31 发布核验
+
+- 标签 `v0.23.1` 指向 `46dd816`。[Windows 发布](https://github.com/AxelBeary/renpyslim/actions/runs/52982187208) 成功，GitHub 最新正式版已核对。下载三个附件并与 GitHub 资产摘要逐个比对，两个 exe 同时通过 `SHA256SUMS.txt` 校验。PE 产品版本均为 0.23.1，控制台程序在独立 TEMP/TMP 下通过 `--version`、`env` 和 `analyze`。
+- [macOS 试构建](https://github.com/AxelBeary/renpyslim/actions/runs/52982187059) 完成 ad-hoc 签名、CLI 和本地服务冒烟，产物 `renpyslim-macos-x86_64` 仅上传 Actions。
+- 标签之后的 `af225e4` 仅调整夜跑与文档。Intel 运行器上 Homebrew 在 13 分钟后仍在编译依赖，改用独立预编译工具环境后安装耗时 18 秒。FFmpeg、FFprobe 与 7-Zip 运行验证通过。[三平台 3.12 夜跑](https://github.com/AxelBeary/renpyslim/actions/runs/52983651546) 的三组全量测试步骤均通过，Windows / Linux 3.13 CI 和 CodeQL 通过。
+
+| Windows 发行文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| `RenPySlim-cli.exe` | 23,259,547 | `1039cae16642bdf5826c816510cf8bf429757326cf94101e807f40f2269c731a` |
+| `RenPySlim.exe` | 32,750,524 | `5d0ba530a92768ee69c23d738ee14946d5ed71331f995b2677ca5882152aed01` |
+| `SHA256SUMS.txt` | 166 | `f0897953c9d60ee15320db2370bc191b532a2b3f6bd88037d15b442423ef7491` |
+
 ## v0.23.0（2026-12-28）
 
 本版在 v0.22.0 基础上新增：Windows 设置页 **Ren'Py SDK / FFmpeg 一键下载安装**（只装受管目录，不改 PATH/注册表；Ren'Py 官方 checksums 用内置 OpenPGP 公钥验签，FFmpeg 取 Gyan.dev 完整构建并与 GitHub 资产摘要、Microsoft WinGet 仓库安装清单互核，不再逐版本固定哈希；八语免责声明与错误码、任务队列、取消、Defender 扫描、Mark-of-the-Web、回滚）；并完成安全告警整改（Pillow ImageMath 过渡防护、卸载接口不泄露异常原文、测试 URL 主机解析）。

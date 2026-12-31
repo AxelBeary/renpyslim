@@ -357,15 +357,15 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D68 | CodeQL #45（URL 子串判断） | `tests/test_depinstall.py` 的下载回退桩改用 `urllib.parse.urlsplit(req.full_url).hostname == "www.renpy.org"`；运行时代码无同类写法。 | ✅（已推送，CodeQL 重扫关闭） |
 | D69 | 复核、证据与文档 | 全量 **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条，新增 13 条安全回归）；`uvx pip-audit -r requirements-lock.txt` 只有 Pillow 这一条且无修复版本；ruff、node --check、ui_workflows、pip check 通过。新增 [安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)，同步 SECURITY / STATUS / ARCHITECTURE / requirements 备注。 | ✅（v0.23.0） |
 
-## 二十三、2026-12-31 v0.23.1
+## 二十三、2026-12-31 v0.23.1（已发布）
 
 #49 与 #50 已合并，涵盖依赖安装、校验及回滚、归档读写、引用查找、任务与界面性能。D66 等上游修复版发布后再升级与移除过渡保护。
 
 | # | 事项 | 处理结果 |
 |---|---|---|
 | D70 | 大映射表接入 Remap v2 | 仅在开启重映射时使用，兼容旧映射、成品二次运行与 APK 编译失败回退，保护同名文件 |
-| D71 | 补齐持续集成 | macOS 分散到不同架构的运行器，Linux 跑属性测试、无头浏览器报告验收和类型检查 |
-| D72 | 补丁发布与回归 | 登记 #49、#50，复核 D17、D39、D66，同步文档并核验 Windows 发布物 |
+| D71 | 补齐持续集成 | Intel 夜跑全量测试步骤与试构建通过，PR 保留 arm64。Linux 属性测试、无头浏览器离线报告验收和类型检查通过 |
+| D72 | 补丁发布与回归 | 已复核 #49、#50 与 D17、D39、D66。两个 Windows 程序和清单均已下载核验，见 [发布记录](STATUS.md) |
 | D73 | D17 复测发现反编译统计遗漏 RPA | 合并散文件与封包内脚本的成功、跳过、失败统计和警告 |
 | D74 | 同名压缩缺少 HTML 明细 | 正常处理与缓存命中均记录压缩前后字节数 |
 | D75 | D17 复测发现重复翻译 | 只保留实际改写引用的反编译副本，不删用户源码。原有 1,813 条与新增 49 条映射均已在游戏自带引擎读通 |
