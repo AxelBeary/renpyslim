@@ -5,7 +5,7 @@ RenPySlim 演进路线图（v0.19 → v1.0）
 > 成品与 APK 的实验性重映射已接入外置 JSON 大表，小表保持内嵌。
 > Linux 3.13 加入 Hypothesis 映射属性测试、Playwright 无头离线报告测试，
 > 以及映射、配置、模型和报告四个模块的 Pyright 检查。完整交互流程和全仓类型覆盖仍可扩展。
-> macOS 仍为试构建，尚无真机签名公证验收。Windows 是唯一正式二进制发行平台。
+> macOS 自动测试和试构建已暂停，仅保留手动入口，尚无真机签名公证验收。Windows 是唯一正式二进制发行平台。
 
 
 ________________
@@ -102,4 +102,4 @@ ________________
 * L2 真实工具链集成（1–3m）：真实 FFmpeg / py7zr / JDK keytool + apksigner 端到端校验可解码性与单调不增不变量；配合 RENPYSLIM_STRICT_TOOLS=1 防静默跳过。
 * L3 前端 E2E（1–2m）：pytest-playwright（Chromium headless）覆盖核心入口、in_place 确认阻断、断线重连、8 语无溢出与暗/亮主题。
 * L4 安全与鲁棒性（30–60s）：Hypothesis 属性测试覆盖畸形 RPA/rpyc、Zip-Slip/Tar 软链逃逸、嵌套 {font=} 标签。
-* CI 编排现状（2026-12-10 按“少烧服务器”重排）：ci.yml（Windows 3.13，PR + main）｜ci-linux.yml（PR 跑 3.12+3.13，main 只跑 3.13）｜ci-macos.yml（只跑 PR / 手工，10x 计费不逐提交）｜ci-nightly.yml（3.12 × 三平台兜底，也是直推 main 的 macOS 兜底）｜release.yml / release-macos.yml（冻结打包 + SHA256 回验 + 产物冒烟）。原 ci-pr.yml 已删除：它跑的全量 pytest 与主 CI 完全重复，独占的 node --check 已并入各条。
+* [CI 编排现状](ARCHITECTURE.md#ci-platforms)（2026-12-31）由 Windows 和 Linux 承担 PR、main 与每日夜跑。版本标签只触发 Windows 发布。macOS 测试和试构建暂时只允许手动触发。

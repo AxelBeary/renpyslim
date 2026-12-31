@@ -1,16 +1,7 @@
 name: CI (macOS)
 
-# 2026-12-10 节流：macOS runner 按 10 倍计费，是全仓最贵的一条。
-# 从“每次推 main 都跑”改成只在 PR / 手工 / 每日夜跑时跑——
-# 直推 main 的改动由 ci-nightly.yml 当天兜底验证，不再逐提交烧 10x 分钟。
+# 暂停 macOS 自动测试，仅保留手动入口。
 on:
-  pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-      - "LICENSE"
-      - ".github/ISSUE_TEMPLATE/**"
-      - "screenshots/**"
   workflow_dispatch:
 
 permissions:

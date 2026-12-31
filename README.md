@@ -79,8 +79,8 @@ python3 -m venv .venv
 再从能访问到这台机器的浏览器打开（服务只监听本机，别对外暴露）。
 Linux 上已经能识别官方 SDK 的 `renpy.sh`，可以直接瘦身工程与成品（含 `.tar.bz2` 等
 tar 系压缩包）；但**打包路径尚未在装有官方 Linux SDK 的真机上实跑验证**，
-macOS 与 Linux 的二进制分发也还没做——详见 [AGENTS.md](AGENTS.md) 的
-「Linux / macOS 源码运行」一节（含完整能力清单与已知边界）。
+Linux 和 macOS 暂无正式二进制发行版。macOS 自动测试与试构建已暂停，
+保留[手动验证入口](docs/ARCHITECTURE.md#ci-platforms)。
 
 ## 图形界面（推荐）
 

@@ -1,14 +1,12 @@
 name: Release (macOS)
 
+# 暂停标签触发的 macOS 试构建，仅保留手动入口。
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
-# 夜跑和试构建走 Intel 池，PR / 手动 ci-macos 继续验证 arm64。
 jobs:
   build-macos:
     runs-on: macos-26-intel

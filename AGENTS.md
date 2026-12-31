@@ -6,7 +6,7 @@
 
 ## 关键事实（先读这个）
 
-- **平台**：Windows 是一等公民，发布形态只有 Windows exe；Linux 可源码运行；macOS 在 CI 跑全量测试与 .app 试构建，但真机与签名公证未验证，别把 CI 绿当可交付。
+- **平台**：Windows 是一等公民，发布形态只有 Windows exe；Linux 可源码运行；macOS 暂停自动测试与试构建，仅保留手动入口。真机与签名公证尚未验证。
 - **入口**：图形界面（本地网页 127.0.0.1）与无头 CLI。**Agent 一律用无头 CLI**（`python cli.py ...` 或发行版 exe），不操作图形界面。
 - **自动化优先用 `RenPySlim-cli.exe`**（控制台子系统）；窗口版 `RenPySlim.exe` 没有自己的控制台，在 ConPTY/管道里可能完全看不到输出，只作兜底。
 - **参数错误退出码不同**：`RenPySlim.exe` 由 `main.py` 路由层拦未知选项（stderr 提示，退出码 **2**）；`RenPySlim-cli.exe` 按 argparse 向 stdout 输出 `{"ok": false, "error": ...}`，退出码 **1**。判断参数用错优先看 `ok` 字段。
@@ -73,7 +73,7 @@ python cli.py <命令> <参数>            # 源码运行需 Python 3.11+
 
 ## Key facts
 
-- **Platforms**: the only binary distribution is the Windows exe. Linux runs from source; macOS runs tests and a `.app` build in CI, but real-hardware launch and notarisation are unverified.
+- **Platforms**: the only binary distribution is the Windows exe. Linux runs from source. Automatic macOS checks and trial builds are paused. Both workflows are manual only. Hardware launch and notarisation remain unverified.
 - **Use the headless CLI only** (`python cli.py ...` or the released exe); never drive the GUI. Automation should prefer `RenPySlim-cli.exe`; `RenPySlim.exe` has no console and may print nothing in ConPTY/pipes.
 - **Argument-error exit codes differ**: `RenPySlim.exe` rejects unknown options in the `main.py` router (stderr, exit **2**); `RenPySlim-cli.exe` reports argparse errors as `{"ok": false, "error": ...}` on stdout, exit **1**. Key off `ok`.
 - **Output contract**: result JSON on stdout, progress logs on stderr (stderr is never JSON). Every result has top-level `ok`; failures include `error`.

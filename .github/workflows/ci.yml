@@ -2,7 +2,6 @@
 #
 # 2026-12-10 节流改造（用户要求“少烧 GitHub 服务器”）：
 # - 只改文档的推送不触发任何流水线（paths-ignore）
-# - Windows 是 2x 计费、macOS 是 10x；macOS 只在 PR / 夜跑 / 手工时跑
 # - 同一分支新推送会取消上一次未跑完的（concurrency + cancel-in-progress），
 #   排队中/跑到一半的任务不再继续烧分钟
 name: CI

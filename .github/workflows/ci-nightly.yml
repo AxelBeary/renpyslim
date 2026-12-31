@@ -1,8 +1,6 @@
 name: CI (Nightly Full Matrix)
 
-# 每日夜跑：3.12 × 三平台，覆盖 PR 门禁之外的“老解释器 + 真工具链”。
-# 2026-12-10 起 macOS 不再逐提交跑，这条夜跑就是直推 main 的 macOS 兜底，
-# 因此保留 macOS；Windows 3.12 也只有这里覆盖，同样保留。
+# 仅在 Windows 和 Linux 上用 Python 3.12 运行全量测试，暂时跳过 macOS。
 on:
   schedule:
     - cron: "0 19 * * *"
@@ -15,13 +13,12 @@ concurrency:
 permissions:
   contents: read
 
-# 夜跑和试构建走 Intel 池，PR / 手动 ci-macos 继续验证 arm64。
 jobs:
   full-matrix:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-26-intel]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.12"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -34,33 +31,6 @@ jobs:
       - name: Install FFmpeg on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg p7zip-full
-      # Intel macOS 缺少 Homebrew 预编译包。只把测试用的二进制暴露给
-      # 后续步骤，保留 setup-python 选择的 Python 和 pip。
-      - name: Install prebuilt macOS test tools
-        if: runner.os == 'macOS'
-        id: media
-        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
-        with:
-          micromamba-version: '2.10.0-1'
-          environment-name: media
-          create-args: ffmpeg p7zip
-          init-shell: none
-          generate-run-shell: false
-      - name: Verify FFmpeg, FFprobe and 7-Zip on macOS
-        if: runner.os == 'macOS'
-        env:
-          MEDIA_BIN: ${{ steps.media.outputs.environment-path }}/bin
-        run: |
-          tools="$RUNNER_TEMP/renpyslim-media"
-          mkdir -p "$tools"
-          for exe in ffmpeg ffprobe 7z; do
-            test -x "$MEDIA_BIN/$exe"
-            ln -s "$MEDIA_BIN/$exe" "$tools/$exe"
-          done
-          "$tools/ffmpeg" -version
-          "$tools/ffprobe" -version
-          "$tools/7z" i
-          echo "$tools" >> "$GITHUB_PATH"
       - name: Install Python deps
         run: |
           python -m pip install --upgrade pip

@@ -7,7 +7,7 @@
 - 合入 #49、#50。修复依赖安装、校验和回滚、归档处理与任务管理问题，减少封包读写、重复解压、引用查找及界面渲染耗时。
 - 实验性重映射支持大表。成品或 APK 的映射累计满 256 条时优先使用外置 JSON，遇到同名游戏文件时保留内嵌格式。成品重跑合并旧表，APK 先编译后落包。还原原图仍需备份。
 - 修复成品反编译遗漏封包统计、未改写脚本导致翻译重复注册、未缩小字体误计失败和离线报告缺压缩明细。只随成品保留实际改写过引用的反编译源码，用户原有源码保留。
-- Linux 3.13 加入 [扩展检查](CONTRIBUTING.md#extended)。此前 macOS arm64 托管运行器连续排队超时，夜跑和试构建改走 Intel，PR 与手动 CI 保留 arm64。试构建核对两个程序的实际架构后命名，macOS 仍不正式发行。
+- Linux 3.13 加入 [扩展检查](CONTRIBUTING.md#extended)。macOS 试构建按两个程序的实际架构命名，产物仅供验证。
 - 本地 Windows 全量 **947 passed / 23 skipped / 1 warning**，警告来自重复 ZIP 条目测试。pip check、Ruff F/E9、Node 语法与交互回归、Pyright 四模块及两项扩展测试通过。Ren’Py 8.6.2 验证映射文件读取和脚本编译。
 - [D17](BACKLOG.md) 使用已优化的 KSRE 1080p 备份进行本地复测，未取得原始发行包。三项实验选项联用后，量化 7 张，新增 49 条映射。保留旧表 1,813 条，四个未缩小字体原样跳过，资源处理失败 0。反编译成功 308 个、跳过 1 个，另有 1 个含样式翻译的脚本无法反编译，保留原编译脚本。8.6.2 lint 未通过，12,082 条疑似问题与输入副本逐条相同。游戏自带 8.5.3 在 SDL 虚拟显示的软件渲染下与对照同样遇到 Tile 转场异常。在独立测试副本关闭转场后进入主菜单，逐条检查 1,862 个映射的可加载性并比对完整文件内容，全部一致。未添加探针的输出副本沿用关闭转场的独立偏好，运行 27 秒无游戏异常。未覆盖硬件渲染与完整剧情。
 - [D39](BACKLOG.md#d39) 已定位为宿主临时目录权限触发 PyInstaller 限制。冒烟使用独立 TEMP/TMP，不修改系统权限。D66 的 Pillow 13.1.0 在 2026-12-31 复核时仍未发布，保留过渡防护和 Dependabot #48。
@@ -16,7 +16,8 @@
 
 - 标签 `v0.23.1` 指向 `46dd816`。[Windows 发布](https://github.com/AxelBeary/renpyslim/actions/runs/52982187208) 成功，GitHub 最新正式版已核对。下载三个附件并与 GitHub 资产摘要逐个比对，两个 exe 同时通过 `SHA256SUMS.txt` 校验。PE 产品版本均为 0.23.1，控制台程序在独立 TEMP/TMP 下通过 `--version`、`env` 和 `analyze`。
 - [macOS 试构建](https://github.com/AxelBeary/renpyslim/actions/runs/52982187059) 完成 ad-hoc 签名、CLI 和本地服务冒烟，产物 `renpyslim-macos-x86_64` 仅上传 Actions。
-- 标签之后的 `af225e4` 仅调整夜跑与文档。Intel 运行器上 Homebrew 在 13 分钟后仍在编译依赖，改用独立预编译工具环境后安装耗时 18 秒。FFmpeg、FFprobe 与 7-Zip 运行验证通过。[三平台 3.12 夜跑](https://github.com/AxelBeary/renpyslim/actions/runs/52983651546) 的三组全量测试步骤均通过，Windows / Linux 3.13 CI 和 CodeQL 通过。
+- 标签之后的 `af225e4` 仅调整夜跑与文档。Intel 运行器上 Homebrew 在 13 分钟后仍在编译依赖，改用独立预编译工具环境后安装耗时 18 秒。FFmpeg、FFprobe 与 7-Zip 运行验证通过。[三平台 3.12 夜跑](https://github.com/AxelBeary/renpyslim/actions/runs/52983651546) 的三组全量测试步骤均通过，但 macOS 卡在 `Complete job` 超过 25 分钟，已请求强制取消该次运行。Windows / Linux 3.13 CI 和 CodeQL 通过。
+- 同日暂停 macOS 自动检查。夜跑仅覆盖 Windows 和 Linux，PR 和版本标签均不再触发 macOS 任务。保留[手动测试与试构建](ARCHITECTURE.md#ci-platforms)。
 
 | Windows 发行文件 | 字节数 | SHA-256 |
 |---|---:|---|
