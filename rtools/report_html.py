@@ -19,8 +19,9 @@ def generate_html_report(summary: dict[str, Any], out_path: str | Path) -> str:
     mode = html.escape(str(summary.get("mode") or ""))
     preset = html.escape(str(summary.get("preset") or ""))
     lint = summary.get("lint") if isinstance(summary.get("lint"), dict) else None
-    saved_by_kind = (summary.get("saved_by_kind")
-                     if isinstance(summary.get("saved_by_kind"), dict) else {})
+    saved_by_kind = summary.get("saved_by_kind")
+    if not isinstance(saved_by_kind, dict):
+        saved_by_kind = {}
     warnings = summary.get("warnings") if isinstance(summary.get("warnings"), list) else []
 
     kind_meta = (

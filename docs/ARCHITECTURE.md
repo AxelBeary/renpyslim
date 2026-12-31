@@ -135,6 +135,13 @@ rpy 检测（有源码解锁格式转换）→ 优化（默认同名；RPA 内�
 引用改写（仅带源码时）→ 垃圾清理 → 无引用检测（默认只标记）→
 报告 →（smart 模式回包成 zip）
 
+**实验性重映射（v0.23.1）**。成品和 APK 共用 `remap.build_remap_files`。
+仅显式开启且通过引擎和回调预检才会转换。累计至少 256 条且无同名数据文件时，
+脚本在初始化时读取 `rtools_remap.json`。成品预检读取旧表，写入前再核对，
+先落数据再换脚本。外置表损坏、未知版本或带手工目录规则时停止追加。
+APK 只在编译成功时写入脚本和对应的 `x-rtools_remap.json`。
+完整回滚请使用原包或备份。
+
 **RPA 记账事务（issue #37 / #38）**——封包内资产先在解包目录里优化，
 再靠重建封包换进交付物，所以它们的收益与改动记录都只是**暂记**：
 
@@ -461,6 +468,8 @@ build_exe.bat                                # 产出 dist\RenPySlim.exe
   CLI 冒烟 + 无头 Web 启动；`ci-macos.yml` 装 Homebrew ffmpeg/7-Zip 后跑全量测试与
   最小 PATH 冒烟（macOS 侧 2026-12-05 才首次全绿）；`ci-nightly.yml` 每日 3.12 ×
   三平台兜底；两个 release 工作流按标签构建产物。
+  2026-12-31 起 macOS 夜跑、试构建使用 `macos-26-intel`，PR 和手动 CI 保留
+  `macos-latest` 的 arm64 验证。Linux 3.13 另外运行 [扩展检查](CONTRIBUTING.md#extended)。
 
   | 流水线 | PR | 直推 main | 夜跑 | 计费权重 |
   |---|---|---|---|---|

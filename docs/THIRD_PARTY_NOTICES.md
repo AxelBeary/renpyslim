@@ -49,6 +49,9 @@ optional experimental "decompile scripts" feature. Ren'Py 脚本反编译器，
 | [PyInstaller](https://pyinstaller.org) | GPLv2+ **with bootloader exception** | The exception explicitly permits distributing the
 generated executable under any license, including AGPL here. 其 bootloader
 例外条款明确允许以任意协议分发生成的 exe。 |
+| [Hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | Linux CI 映射属性测试 |
+| [Playwright](https://github.com/microsoft/playwright-python) | Apache-2.0 | Linux CI 无头浏览器报告测试 |
+| [Pyright](https://github.com/microsoft/pyright) | MIT | Linux CI 静态类型检查 |
 | [pytest](https://pytest.org) | MIT | Tests only / 仅测试用 |
 | [ruff](https://github.com/astral-sh/ruff) | MIT | 静态检查（只查 F/E9 真错误），不在 exe 内 |
 | [httpx2](https://github.com/pydantic/httpx2) | BSD-3-Clause | fastapi TestClient 的底层依赖，仅测试用，不随产品分发（2026-10-13 由 httpx 转成 httpx2；starlette 已弃用 httpx 后端） |

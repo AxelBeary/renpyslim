@@ -66,6 +66,16 @@ jobs:
           node --check web/static/app.js
           node --check web/static/i18n.js
 
+      # 只在 3.13 跑一份。扩展测试工具与 Windows 发行锁隔离。
+      - name: Check types and exercise remapping and offline reports
+        if: matrix.python-version == '3.13'
+        run: |
+          python -m pip install hypothesis==6.179.0 playwright==1.66.1 pyright==1.1.414
+          python -m pip check
+          python -m playwright install --only-shell chromium
+          python -m pyright rtools/remap.py rtools/config.py rtools/models.py rtools/report_html.py
+          python -m pytest -q tests/extended_checks.py
+
       # 无头环境（没有 DISPLAY）正好覆盖 issue 里的验收项：
       # "无 DISPLAY 环境下服务仍可启动"
       - name: Run regression tests (headless)

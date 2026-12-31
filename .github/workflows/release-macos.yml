@@ -8,9 +8,10 @@ on:
 permissions:
   contents: write
 
+# 夜跑和试构建走 Intel 池，PR / 手动 ci-macos 继续验证 arm64。
 jobs:
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7

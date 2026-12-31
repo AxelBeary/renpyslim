@@ -44,7 +44,7 @@
 | # | 需求 | 来源 | 说明 | 状态 |
 |---|---|---|---|---|
 | B8 | 安卓打包补丁 | renpybox | 实战已通过：用测试工程 JIGSAW_PUZZLES 成功打出 release 签名 APK（271MB）。此前 the_question 失败的根因是该项目没配密钥；四个补丁均未用上，暂不引入 | ✅ |
-| B9 | 动态拼名运行时兜底 | renpak | 实验项已真实验收：无源码成品 Jigsaw_Puzzles-1.5.5 开启后 16 张图透明转 WebP，共省 160MB，游戏启动正常；删脚本即还原 | ✅（已验收） |
+| B9 | 动态拼名运行时兜底 | renpak | 实验项已真实验收：无源码成品 Jigsaw_Puzzles-1.5.5 开启后 16 张图透明转 WebP，共省 160MB，游戏启动正常。原图须从原包或备份还原，详见 D12 | ✅（已验收） |
 
 ### 远期想法（部分已实现）
 
@@ -162,13 +162,13 @@
 | # | 事项 | 结果 | 状态 |
 |---|---|---|---|
 | P1 | 配置规则 `renpyslim.toml` + `pyproject` 可 `pip install .`（含 data-files 资产） | 规则可被 pip 读取，补齐 data-files | ✅ |
-| P2 | 图片分辨率降采样 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
-| P3 | Opus 音频 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
-| P4 | RPA 内容寻址去重 + by-type 分包 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
+| P2 | 图片分辨率降采样 | 分辨率上限已接入工程与成品，默认关闭 | ✅（带单测） |
+| P3 | Opus 音频 | 已接入音频编解码器选择，见 D40 | ✅（带单测） |
+| P4 | RPA 内容寻址去重 + by-type 分包 | 按类型分包见 D40，去重可用 RPA 工具箱 | ✅（带单测） |
 | P5 | AST / pickletools 混合引用扫描 | 已实现并接进 project/dist 两条路径 | ✅ |
 | P6 | Live2D / Spine 纹理保护 | 已接进 project/dist 两条路径 | ✅ |
-| P7 | Remap v2 链式回调 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
-| P8 | 离线 HTML 差异报告 | 已实现；默认关闭、待接线主流水线 | ✅（带单测） |
+| P7 | Remap v2 链式回调 | v0.23.1 已接入成品与 APK，见 D70 | ✅（带单测） |
+| P8 | 离线 HTML 差异报告 | 已接入成品和工程报告，见 D42、D74 | ✅（带单测） |
 | P9 | `/api/probe` + 极简/专家 UI 切换 + SDK 浏览按钮 | 界面与接口已落地 | ✅ |
 | P10 | macOS `.app` 助手与构建脚本 | ad-hoc 签名 + 产物仅作 build artifact 上传 | ✅ |
 | S1 | 会话令牌（只校验写接口） | POST/PUT/PATCH/DELETE 校验，GET 放行 | ✅ |
@@ -178,7 +178,7 @@
 
 外部评审未采纳项（如给 `build.classify` 加 `game/**.rpy -> None`）均附理由，不在本表重复。
 
-## 十、2026-12-10 外部工具发现统一（已完成，未发版）
+## 十、2026-12-10 外部工具发现统一（v0.20.0）
 
 来源：用户现场报告"7-Zip 装了却报未找到"（实际装在 `D:\小厂\7-Zip`）。
 侦察发现不是个例：ffmpeg / ffprobe / java / keytool / 体检各自写了一份
@@ -196,7 +196,7 @@
 `Path`/`Path64`，JDK 有 JAVA_HOME 与厂商目录，ffmpeg 无安装登记；再叠一层
 按名字模糊匹配只会变慢且更容易猜错。
 
-## 十一、2026-12-10 CI 节流（已完成，未发版）
+## 十一、2026-12-10 CI 节流（v0.20.0）
 
 来源：用户"优化 CI 路线，减少对 GitHub 服务器的性能浪费"。
 改造前一次代码推送要跑 6 份全量测试（Windows 与 Linux 3.12 各重复一遍），
@@ -238,7 +238,7 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 |---|---|---|---|
 | D15 | 预估按「默认档真能拿到」算 | 成品模式改按同名重压实测比例（PNG 15% / JPG 8%）；工程模式维持 60%（有源码可改写引用） | ✅ |
 | D16 | 目录输入补交付 | 工作副本搬进输出目录（同名、同盘 rename 瞬时），输出目录一定有可交付物；重跑原地复用不漂移 | ✅ |
-| D17 | 实验项在异质成品上验证 | KSRE 上跑 `--remap` / `--decompile` / `--png-quant` 并做启动冒烟 | ⬜ 待做 |
+| D17 | 实验项在异质成品上验证 | KSRE 上跑 `--remap` / `--decompile` / `--png-quant` 并做启动冒烟 | ✅ 1080p 备份复测，关闭转场到主菜单。对照限制见 [STATUS](STATUS.md) |
 | D18 | 视频提示指向真实开关 | 旧文案说「本版本暂不自动处理（二期功能）」——`--videos` 早就在了；改成「默认档不动，要压得开实验项『压缩视频』，兼容风险最高」，`est_saving` 仍留 0（默认档确实不动） | ✅ |
 | D19 | 成品转 WebP 与画质档的关系 | **已定：不改默认。** 保守档 q95 转出的 WebP 常比原图大 → 全部 skipped（KSRE 抽样 20/20）。落地：界面八语文案 + `--remap` 文档写明「只在均衡/极限档有体积收益」；运行结果新增「N 张转了反而更大，已保留原图」告警 | ✅ |
 | D20 | 引用查找性能悬崖 | 已修：脚本文本并一份 + C 级子串预筛，未引用资产 ≈ 0 成本（`4eab509`） | ✅ |
@@ -319,7 +319,7 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D47 | 字体瘦身诊断 | 报告/结果新增 `font_glyph_audit`（瘦身前后的总字形、图标/私用区码位）；删除 PUA/图标码位或保留字形骤减时写入 warnings；图标/符号字体不再报「缺普通字母/标点」的误导性警告 | ✅ |
 | D48 | 回归测试 | 新增 `tests/test_icon_fonts.py` 10 条：displayable `font` 属性引用 + `"\uf93f"` 转义 + 无 `.rpyc` 输入，断言输出字体保留图标码位；覆盖 `exclude`、`--no-font-subset`、PUA 删除/字形骤减告警、displayable 判定、APK/成品/独立字体工具路径；全量 814 passed / 23 skipped | ✅ |
 
-## 二十、2026-12-28 环境状态一键下载依赖（下个版本主项，未发布）
+## 二十、2026-12-28 环境状态一键下载依赖（v0.23.0 已发布）
 
 > 说明：以下 D49–D59 为当日此前几轮的工作记录，其中逐版本固定哈希、未 pin 日志和 BtbN/checksums.sha256 口径已被本轮替换；当前信任模型见下一节以及 README/STATUS/ARCHITECTURE/SECURITY。
 
@@ -329,15 +329,15 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D50 | 受管目录与发现/接口集成 | 只装到 `~/.renpyslim/tools`，不写 PATH/注册表；`toolpath` 纳入 managed FFmpeg，`packager.find_sdk` 只读扫描 managed SDK，装完清 ffprobe/编码器缓存；`POST /api/env/install`、`/api/env/uninstall`（令牌+本机校验），复用重任务队列 `kind=install`；`/api/env` 增加 `installable`/`tools_dir`/`environment.managed`/`active_installs`；同一依赖活动安装返回既有 job，刷新后前端接回轮询，安装登记与卸载删除互斥 | ✅ |
 | D51 | 设置页交互、免责声明与八语 | 缺 SDK / FFmpeg 显示一键下载、进度/取消、下载页与 winget 命令兜底；受管项显示“由本工具下载”与删除确认（检查全局任务忙闲）；每次下载弹出独立免责声明：初始焦点在正文、默认未勾选、确认禁用、焦点陷阱、Esc/遮罩取消；正文写明 SDK 官方来源、FFmpeg 第三方 BtbN 构建、安装时会运行下载包版本命令自检；下载轮询原地更新不重建环境卡；安装历史标题去中文化；5 个进度日志 code、任务种类、4 个免责声明文案与嵌套键补齐 8 语 | ✅ |
 | D52 | 安全与鲁棒性加固 | 下载/元数据仅允许白名单主机（含最终跳转主机）；单包下载上限 600 MiB；下载前按压缩包 4 倍估空间；暂时性失败重试一轮；zip 解压前条目数 ≤6 万、解压后 ≤2 GiB 并复核磁盘空间；版本自检输出须匹配源版本（master 快照例外）；只清理超 6 小时 staging，不按时间删 `.old-*`；FFmpeg exe 移动进 payload | ✅ |
-| D53 | 回归测试与真实联网验收 | `tests/test_depinstall.py` 40 条 + `tests/test_dep_disclaimer.py` 4 条离线用例全过，另有免责声明 Node DOM 行为测试与 i18n 嵌套键校验；真实下载验收 FFmpeg 9.1（205,918,044 B，18.0s）与 Ren'Py SDK 8.6.2（164,555,105 B，14.5s）均通过校验、落位与运行自检；全量 857 passed / 23 skipped / 2 failed（限制沙箱 `taskkill /T` 既有环境问题）/ 1 warning；ruff、node --check、pip check 通过 | ✅（待发版） |
+| D53 | 回归测试与真实联网验收 | `tests/test_depinstall.py` 40 条 + `tests/test_dep_disclaimer.py` 4 条离线用例全过，另有免责声明 Node DOM 行为测试与 i18n 嵌套键校验；真实下载验收 FFmpeg 9.1（205,918,044 B，18.0s）与 Ren'Py SDK 8.6.2（164,555,105 B，14.5s）均通过校验、落位与运行自检；全量 857 passed / 23 skipped / 2 failed（限制沙箱 `taskkill /T` 既有环境问题）/ 1 warning；ruff、node --check、pip check 通过 | ✅（v0.23.0） |
 | D54 | 三席子代理交叉审查与修复 | sec/logic/ux 只读审计；已修 P1 三项（弹窗焦点、自检披露、FFmpeg 来源口径）与 P2（磁盘峰值、回滚备份、安装/卸载竞态、刷新恢复、轮询焦点、历史标题、测试假绿等）；残余（后端错误未本地化、中间跳转未逐跳校验、无 PGP/pin/MotW、无真实浏览器验证）记入 [审查台账](AUDIT-2026-12-28-DEPINSTALL-REVIEW.md) | ✅ |
-| D55 | 依赖错误码与八语本地化 | `DepInstallError` 带 `code`/`params`；安装/卸载接口返回 `error_code`/`error_params`，任务对象与 `jobs.json` 同步保存；前端 `trError()` 按 20 个 `ERROR_CODES` 翻译，中文保留后端原文；安装任务取消用 `dep_cancelled`。三条新日志（扫描开始/跳过、未 pin）也补齐八语 | ✅（待发版） |
-| D56 | 取消语义与跳转校验 | 解析来源、下载连接都可在连接/退避中立即取消；取消落在换入完成后按成功收尾；逐跳校验重定向（非白名单/非 HTTPS 在下一步前拒绝）；固定哈希 pin（SDK 8.6.2、FFmpeg 9.1），同版本不一致拒绝、新版本记未 pin。真实联网复验命中 pin（FFmpeg 10.97s、SDK 13.39s） | ✅（待发版） |
-| D57 | 扫描与来源标记 | 自检前可用 Windows Defender 扫描（报毒中止；不可用/出错则跳过）；自检后给最终 exe/dll/pyd 等写 Mark-of-the-Web（ZoneId=3）；真实联网落位的 FFmpeg/ffprobe 与 SDK 可执行文件均读到标记；沙箱内 Defender 不可用按设计跳过 | ✅（待发版） |
-| D58 | SDK 卸载范围、POSIX 过滤与更新提示 | 安装写 `.renpyslim-sdk.json`，卸载只删本版本目录与标记、保留其他内容；无清单旧布局仅唯一 SDK 目录时可删；POSIX 受管候选跳过不可执行启动器；八语环境卡写明更新需先删除再重新下载 | ✅（待发版） |
-| D59 | 无头浏览器验收与最终门禁 | Chromium 无头实测真实页面 22/22 通过（焦点/勾选/禁用、无障碍树、焦点陷阱、Esc 恢复、小屏滚动、下载进度、受管态、英文错误码），证据见 [浏览器验收](evidence/2026-12-28-depinstall-ui/README.md)；定向 86 条；全量 **875 passed / 23 skipped / 1 warning / 0 failed**（收集 898 条，本轮完整执行）；ruff、node --check、node tests/ui_workflows.cjs、pip check 通过。读屏器实机与 PGP 验签仍是明确边界 | ✅（待发版） |
+| D55 | 依赖错误码与八语本地化 | `DepInstallError` 带 `code`/`params`；安装/卸载接口返回 `error_code`/`error_params`，任务对象与 `jobs.json` 同步保存；前端 `trError()` 按 20 个 `ERROR_CODES` 翻译，中文保留后端原文；安装任务取消用 `dep_cancelled`。三条新日志（扫描开始/跳过、未 pin）也补齐八语 | ✅（v0.23.0） |
+| D56 | 取消语义与跳转校验 | 解析来源、下载连接都可在连接/退避中立即取消；取消落在换入完成后按成功收尾；逐跳校验重定向（非白名单/非 HTTPS 在下一步前拒绝）；固定哈希 pin（SDK 8.6.2、FFmpeg 9.1），同版本不一致拒绝、新版本记未 pin。真实联网复验命中 pin（FFmpeg 10.97s、SDK 13.39s） | ✅（v0.23.0） |
+| D57 | 扫描与来源标记 | 自检前可用 Windows Defender 扫描（报毒中止；不可用/出错则跳过）；自检后给最终 exe/dll/pyd 等写 Mark-of-the-Web（ZoneId=3）；真实联网落位的 FFmpeg/ffprobe 与 SDK 可执行文件均读到标记；沙箱内 Defender 不可用按设计跳过 | ✅（v0.23.0） |
+| D58 | SDK 卸载范围、POSIX 过滤与更新提示 | 安装写 `.renpyslim-sdk.json`，卸载只删本版本目录与标记、保留其他内容；无清单旧布局仅唯一 SDK 目录时可删；POSIX 受管候选跳过不可执行启动器；八语环境卡写明更新需先删除再重新下载 | ✅（v0.23.0） |
+| D59 | 无头浏览器验收与最终门禁 | Chromium 无头实测真实页面 22/22 通过（焦点/勾选/禁用、无障碍树、焦点陷阱、Esc 恢复、小屏滚动、下载进度、受管态、英文错误码），证据见 [浏览器验收](evidence/2026-12-28-depinstall-ui/README.md)；定向 86 条；全量 **875 passed / 23 skipped / 1 warning / 0 failed**（收集 898 条，本轮完整执行）；ruff、node --check、node tests/ui_workflows.cjs、pip check 通过。读屏器实机与 PGP 验签仍是明确边界 | ✅（v0.23.0） |
 
-## 二十一、2026-12-28 依赖校验免维护整改（同版本，未发布）
+## 二十一、2026-12-28 依赖校验免维护整改（v0.23.0 已发布）
 
 | # | 事项 | 结果 | 状态 |
 |---|---|---|---|
@@ -348,7 +348,7 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D64 | 浏览器与系统无障碍复验 | 无头 Chromium 真实页面 25/25 通过（新免责声明文案、令牌、焦点/禁用、ariaSnapshot、完整 `Accessibility.getFullAXTree`、小屏滚动、进度、受管态、英文错误码、无 JS 错误）；另以离屏有头 Chromium + PowerShell UIAutomationClient 读取 Windows 系统无障碍树，3/3 通过（环境卡片按钮、弹窗 Window/dialog、CheckBox、Button 及初始禁用）。Windows Narrator 语音未启动；UIA 是读屏器消费的同一系统接口。 | ✅ |
 | D65 | 文档与门禁 | README/STATUS/ARCHITECTURE/SECURITY/审查台账/证据 README 已写入新信任模型与边界；全量 **889 passed, 23 skipped, 1 warning, 0 failed**（收集 912 条），ruff F/E9、node --check、node tests/ui_workflows.cjs、pip check 全部通过。 | ✅（v0.23.0） |
 
-## 二十二、2026-12-28 安全告警排查（同版本，未发布）
+## 二十二、2026-12-28 安全告警排查（v0.23.0 已发布）
 
 | # | 事项 | 结果 | 状态 |
 |---|---|---|---|
@@ -356,3 +356,17 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D67 | CodeQL #44（异常文本回传） | `POST /api/env/uninstall` 不再把 `str(DepInstallError)` 回传；异常只写服务端日志，响应固定中文文案 + `error_code=dep_uninstall_failed`（其他语言沿用模板）。新增回归测试 `test_api_uninstall_error_hides_exception_detail`。 | ✅（已推送，CodeQL 重扫关闭） |
 | D68 | CodeQL #45（URL 子串判断） | `tests/test_depinstall.py` 的下载回退桩改用 `urllib.parse.urlsplit(req.full_url).hostname == "www.renpy.org"`；运行时代码无同类写法。 | ✅（已推送，CodeQL 重扫关闭） |
 | D69 | 复核、证据与文档 | 全量 **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条，新增 13 条安全回归）；`uvx pip-audit -r requirements-lock.txt` 只有 Pillow 这一条且无修复版本；ruff、node --check、ui_workflows、pip check 通过。新增 [安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)，同步 SECURITY / STATUS / ARCHITECTURE / requirements 备注。 | ✅（v0.23.0） |
+
+## 二十三、2026-12-31 v0.23.1
+
+#49 与 #50 已合并，涵盖依赖安装、校验及回滚、归档读写、引用查找、任务与界面性能。D66 等上游修复版发布后再升级与移除过渡保护。
+
+| # | 事项 | 处理结果 |
+|---|---|---|
+| D70 | 大映射表接入 Remap v2 | 仅在开启重映射时使用，兼容旧映射、成品二次运行与 APK 编译失败回退，保护同名文件 |
+| D71 | 补齐持续集成 | macOS 分散到不同架构的运行器，Linux 跑属性测试、无头浏览器报告验收和类型检查 |
+| D72 | 补丁发布与回归 | 登记 #49、#50，复核 D17、D39、D66，同步文档并核验 Windows 发布物 |
+| D73 | D17 复测发现反编译统计遗漏 RPA | 合并散文件与封包内脚本的成功、跳过、失败统计和警告 |
+| D74 | 同名压缩缺少 HTML 明细 | 正常处理与缓存命中均记录压缩前后字节数 |
+| D75 | D17 复测发现重复翻译 | 只保留实际改写引用的反编译副本，不删用户源码。原有 1,813 条与新增 49 条映射均已在游戏自带引擎读通 |
+| D76 | 字体未缩小误记失败 | 工程、成品和 APK 保留原文件并按跳过处理，真正的异常仍报失败 |

@@ -1,14 +1,11 @@
 RenPySlim 演进路线图（v0.19 → v1.0）
 
-> **状态（2026-12-05）：本文件是规划稿，不是已完成清单。**
-> §2.1 里 RPA 零拷贝去重、APK STORED/DEFLATED 分级已随 2026-12-04 的
-> 十个 PR 落地；AST 扫描里的 Live2D/Spine 纹理保护也已接入 project 与
-> dist 两条换格式路径（见 rtools/pipeline.py 的 protected_textures）。
-> 仍**已实现但尚未接入主流水线**的：图片分辨率降采样、Opus 音频、
-> renpyslim.toml 规则、RPA by-type 分包、Remap v2、HTML 报告——
-> 它们是带单测的能力函数但无调用点，接线与默认值是独立决策，待排期。
-> §4.2 的五层金字塔与 ci-pr / ci-nightly 工作流已建，但 L3 Playwright
-> 与 Hypothesis 属性测试尚未落地；pyright 也未纳入 CI。
+> **进度更新（2026-12-31，v0.23.1）**。下方保留最初规划，完成情况以 [BACKLOG](BACKLOG.md) 和 [STATUS](STATUS.md) 为准。
+> 分辨率限制、Opus、工程配置、按类型分包、离线报告和纹理保护已进入流水线。
+> 成品与 APK 的实验性重映射已接入外置 JSON 大表，小表保持内嵌。
+> Linux 3.13 加入 Hypothesis 映射属性测试、Playwright 无头离线报告测试，
+> 以及映射、配置、模型和报告四个模块的 Pyright 检查。完整交互流程和全仓类型覆盖仍可扩展。
+> macOS 仍为试构建，尚无真机签名公证验收。Windows 是唯一正式二进制发行平台。
 
 
 ________________

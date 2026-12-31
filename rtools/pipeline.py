@@ -30,7 +30,7 @@ from .audio_optimizer import (
     convert_audio, reencode_audio, find_ffmpeg, opus_bitrate_for_preset,
     is_voice_path,
 )
-from .font_optimizer import subset_font
+from .font_optimizer import FontNotSmaller, subset_font
 from .image_optimizer import (optimize_image, quantize_png, safe_downscale_image)
 from .video_optimizer import compress_video
 from .models import AssetKind, ChangeRecord, Progress
@@ -1518,6 +1518,11 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 slim_chars, mode = font_plans.get(a.rel, (chars, "global"))
                 try:
                     res = subset_font(a.path, a.path, slim_chars)
+                except FontNotSmaller:
+                    out["skipped"] = "font"
+                    out["font_audit"] = font_guard.audit_entry(
+                        mode, "not_smaller", font_profiles.get(a.rel))
+                    return out
                 except procutil.TaskCancelled:
                     raise      # issue #39：取消不是“瘦身失败”
                 except Exception as e:
@@ -1830,7 +1835,7 @@ def _compress_step(a, out: dict, *, preset, options,
         new_sz = Path(a.path).stat().st_size
         if new_sz < pre:
             _with_delta(out, "compress", a.rel,
-                        "同名压缩（缓存命中）"
+                        f"{pre} B -> {new_sz} B 同名压缩（缓存命中）"
                         + (f"（{a.rpa_name}）" if a.in_rpa else ""),
                         pre - new_sz)
             if a.in_rpa:
@@ -1844,7 +1849,8 @@ def _compress_step(a, out: dict, *, preset, options,
         if options.use_cache:
             cache.store_self(a.path, key)
         _with_delta(out, "compress", a.rel,
-                    "同名压缩" + (f"（{a.rpa_name}）" if a.in_rpa else ""),
+                    f"{res['old_size']} B -> {res['new_size']} B 同名压缩"
+                    + (f"（{a.rpa_name}）" if a.in_rpa else ""),
                     res["old_size"] - res["new_size"])
         if a.in_rpa:
             out["rpa"] = (a.rpa_name, a.rel, a.path)
@@ -1927,10 +1933,12 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
 
     # extract_scripts=True（审核修复）：一并解出封包内脚本，供字符集
     # 提取扫描，否则标准成品（无源码、脚本封 rpa）字体会被剃成保底集
+    packed_root_names: set[str] = set()
     packed = scanner.scan_rpa_assets(working, str(extract_dir), probe=True,
                                      progress=scan_log, cancel=cancel,
                                      extract_scripts=True,
-                                     extract_filter=_rpa_should_extract)
+                                     extract_filter=_rpa_should_extract,
+                                     root_names=packed_root_names if options.experimental_remap else None)
     all_assets = loose + packed
     report = analyzer.analyze(all_assets, root=working, mode="dist")
 
@@ -1960,26 +1968,31 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             OptimizeOptions(audio_codec="opus"), game_dir_p, sdk)
     else:
         use_opus = False
+    generated_scripts: set[Path] = set()
     dec_stats = None
     if options.experimental_decompile and game_dir_p.is_dir():
         from . import decompile as _decompile
         import shutil as _sh_dec
         p.emit("decompile", "正在反编译编译脚本（解锁格式转换能力）……",
                code="decompile_start")
-        dec_stats = _decompile.decompile_scripts(str(game_dir_p))
+        dec_stats = _decompile.decompile_scripts(str(game_dir_p), created=generated_scripts)
         # 封包内脚本：解出的 rpyc 也反编译，产物拷回 game/ 对应位置，
         # 让引用索引扫得到，且引擎加载时优先于封包内同名 rpyc
         if extract_dir.exists():
-            _decompile.decompile_scripts(str(extract_dir))
+            packed_stats = _decompile.decompile_scripts(str(extract_dir))
+            dec_stats["decompiled"] += packed_stats["decompiled"]
+            dec_stats["skipped"] += packed_stats["skipped"]
+            dec_stats["failed"].extend(packed_stats["failed"])
             for f in (list(extract_dir.rglob("*.rpy"))
                       + list(extract_dir.rglob("*.rpym"))):
                 parts = f.relative_to(extract_dir).parts[1:]  # 去掉封包名层
                 if not parts:
                     continue
-                dst = game_dir_p.joinpath(*parts)
-                if not dst.exists():      # 已有真实源码的永不覆盖
+                dst = safe_join(game_dir_p, "/".join(parts))
+                if dst is not None and not dst.exists() and not dst.is_symlink():      # 已有真实源码的永不覆盖
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     _sh_dec.move(str(f), str(dst))
+                    generated_scripts.add(dst)
         p.emit("decompile", f"反编译完成：{dec_stats['decompiled']} 个成功，"
                             f"{len(dec_stats['failed'])} 个失败，"
                             f"{dec_stats['skipped']} 个已有源码跳过",
@@ -2244,6 +2257,11 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
                         detail=f"字形 {res['glyphs_before']} -> {res['glyphs_after']}"))
                     if a.in_rpa:
                         out["rpa"] = (a.rpa_name, a.rel, a.path)
+                except FontNotSmaller:
+                    out["skipped"] = "font"
+                    out["font_rel"] = a.rel
+                    out["font_audit"] = font_guard.audit_entry(
+                        "global", "not_smaller", dist_font_profiles.get(a.rel))
                 except procutil.TaskCancelled:
                     raise      # issue #39：取消不是“瘦身失败”
                 except Exception as e:
@@ -2300,20 +2318,17 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
             report.warnings.append(
                 f"运行时重映射暂不可用（{_reason}），"
                 "本次图片改走安全的同名压缩。")
+    previous = None
     if remap_usable:
-        _pre_script = game_dir_p / remap_mod.REMAP_SCRIPT_NAME
-        if _pre_script.exists():
-            try:
-                _pre_old, _pre_ok = remap_mod.parse_remap_mapping(
-                    _pre_script.read_text(encoding="utf-8", errors="ignore"))
-            except OSError:
-                _pre_old, _pre_ok = {}, False
-            if not _pre_ok:
-                remap_usable = False
-                report.warnings.append(
-                    "旧映射解析失败，为避免丢失映射已跳过注入，"
-                    "请检查 rtools_remap.rpy。本次图片改走安全的同名压缩。")
-            del _pre_old
+        previous = remap_mod.read_installed_mapping(game_dir_p)
+        if previous is None:
+            remap_usable = False
+            report.warnings.append(
+                "旧映射解析失败，为避免丢失映射已跳过注入，"
+                "请检查 rtools_remap.rpy 及其配套 JSON。本次图片改走安全的同名压缩。")
+        elif {remap_mod.REMAP_SCRIPT_NAME, remap_mod.REMAP_SCRIPT_NAME + "c"} & packed_root_names:
+            remap_usable = False
+            report.warnings.append("封包内已有同名映射脚本，本次跳过重映射。")
 
     # 字体瘦身计划（成品模式）：图标/符号字体默认保护、--no-font-subset 全局跳过、
     # renpyslim.toml exclude 逐字体排除；不跑任务的字体在这里一次判断完。
@@ -2473,39 +2488,29 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
     try:
         _check_cancel(cancel)
         if remap_map:
-            script_path = game_dir_p / remap_mod.REMAP_SCRIPT_NAME
-            # 审核修复：若上次运行已注入过脚本，先读回旧映射再合并——
-            # 直接覆写会丢旧条目，而旧条目对应的原文件已被删除，
-            # 丢了映射 = 那些图再也加载不到（坏图）
-            merged = dict(remap_map)
-            inject = True
-            if script_path.exists():
-                try:
-                    # 第二波接线：parse 现返回 (dict, bool) 元组
-                    old_map, ok = remap_mod.parse_remap_mapping(
-                        script_path.read_text(encoding="utf-8", errors="ignore"))
-                except OSError:
-                    old_map, ok = {}, False
-                if not ok:
-                    # 收口修复：此时转换已全部完成（图片原件已删、
-                    # WebP 已就位），跳过注入 = 这批图失去运行时映射，
-                    # 产物不可发布。不再静默降级（"改走同名压缩"已不成立），
-                    # 明确报警并按既有口径计入失败；不回退文件（复杂度不可控）。
-                    inject = False
-                    report.warnings.append(
-                        "remap 映射写入失败：本次已转换的 "
-                        f"{len(remap_map)} 张图片映射未写入，请勿发布该产物。"
-                        f"（已有注入脚本 {remap_mod.REMAP_SCRIPT_NAME} "
-                        "解析失败，为避免丢失旧映射中止了合并写入）")
-                    failed["image"] = failed.get("image", 0) + len(remap_map)
-                else:
-                    merged = {**old_map, **remap_map}
-            if inject:
-                script_path.write_text(remap_mod.build_remap_script(merged),
-                                       encoding="utf-8")
+            # 转换完成后复核输入，不能把变化或损坏的旧映射覆盖掉。
+            if previous is None or remap_mod.read_installed_mapping(game_dir_p) != previous:
+                report.warnings.append(
+                    "remap 映射写入失败：本次已转换的 "
+                    f"{len(remap_map)} 张图片映射未写入，请勿发布该产物。"
+                    "旧映射发生变化或无法解析，已停止合并。")
+                failed["image"] = failed.get("image", 0) + len(remap_map)
+            else:
+                old_map, external = previous
+                occupied = packed_root_names | {f.name.casefold() for f in game_dir_p.iterdir()}
+                script, data = remap_mod.build_remap_files(
+                    {**old_map, **remap_map}, already_external=external,
+                    external_allowed=remap_mod.REMAP_V2_DATA_NAME not in occupied)
+                remap_mod.write_remap_files(game_dir_p, script, data, already_external=external)
+                generated_scripts.discard(game_dir_p / remap_mod.REMAP_SCRIPT_NAME)
+                if data is not None:
+                    records.append(ChangeRecord(
+                        action="remap_data", src=remap_mod.REMAP_V2_DATA_NAME,
+                        detail="运行时映射表，须与 rtools_remap.rpy 一起保留"))
+                    report.warnings.append("请随成品保留 game/rtools_remap.json 和映射脚本。")
                 records.append(ChangeRecord(
                     action="remap_inject", src=remap_mod.REMAP_SCRIPT_NAME,
-                    detail=f"{len(remap_map)} 个图片请求将在运行时被透明重定向（实验性功能）"))
+                    detail=f"{len(remap_map)} 个资源请求将在运行时被透明重定向（实验性功能）"))
                 report.warnings.append(
                     "已启用实验性功能：注入了运行时重映射脚本 game/"
                     f"{remap_mod.REMAP_SCRIPT_NAME}。原图已被转换后的文件替换，"
@@ -2637,6 +2642,13 @@ def run_dist(dist_dir: str, options: OptimizeOptions,
 
         # --- 第 6 步：无引用冗余文件（默认只标记，不删除） ---
         unreferenced = _find_unreferenced(working_p, loose)
+        # 反编译副本只供分析。仅交付真正改写过引用的脚本，避免未改动的
+        # 翻译在引擎启动时被重新编译、重复注册。原有散落源码永不移除。
+        if generated_scripts:
+            rewritten = {game_dir_p / rec.ref_file for rec in records
+                         if rec.action == "rename_ref" and rec.ref_file}
+            for script_path in generated_scripts - rewritten:
+                script_path.unlink(missing_ok=True)
         if unreferenced:
             report.warnings.append(
                 f"发现 {len(unreferenced)} 个疑似无任何引用的文件（见 analysis.json "

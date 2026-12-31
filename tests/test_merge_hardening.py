@@ -202,7 +202,7 @@ def test_clean_junk_does_not_count_through_links(tmp_path: Path):
     if os.name == "nt":
         import subprocess
         proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
-                              capture_output=True, text=True)
+                              capture_output=True)
         made = proc.returncode == 0
     if not made:
         try:

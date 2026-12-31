@@ -329,3 +329,25 @@ def test_font_tool_warns_when_icon_glyphs_removed(tmp_path, text_font):
     out = Path(res["outputs"][0]["out"])
     cmap = _cmap(out)
     assert 0xE010 not in cmap and 0xE015 not in cmap
+
+
+@pytest.mark.parametrize("mode", ["project", "dist"])
+@pytest.mark.parametrize("smaller_error", [True, False])
+def test_no_savings_is_a_skip_only_for_valid_subsets(
+        tmp_path, text_font, monkeypatch, mode, smaller_error):
+    proj = _make_project(tmp_path, "FontGame", text_font, "text.ttf", 'define gui.text_font = "text.ttf"')
+
+    def subset(*args):
+        raise (pipeline.FontNotSmaller if smaller_error else ValueError)("test")
+
+    monkeypatch.setattr(pipeline, "subset_font", subset)
+    if mode == "project":
+        result = _run_project(proj, tmp_path, monkeypatch)
+    else:
+        result = pipeline.run_dist(str(proj), OptimizeOptions(preset="balanced"),
+                                   str(tmp_path / "work"), str(tmp_path / "out"))
+    assert result["skipped"]["font"] == int(smaller_error)
+    assert result["failed"]["font"] == int(not smaller_error)
+    audit = next(iter(result["font_glyph_audit"].values()))
+    assert audit["reason"] == ("not_smaller" if smaller_error else "failed")
+    assert (Path(result["working_dir"]) / "game/text.ttf").read_bytes() == text_font.read_bytes()

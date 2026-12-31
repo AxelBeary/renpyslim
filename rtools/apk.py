@@ -34,7 +34,7 @@ from .archives import _PRECOMPRESSED_EXTS
 from .audio_optimizer import convert_audio, find_ffmpeg, reencode_audio
 from .backup import BackupError, ensure_free_space
 from .config import PRESETS, DEFAULT_PRESET, CharsetOptions
-from .font_optimizer import subset_font
+from .font_optimizer import FontNotSmaller, subset_font
 from .image_optimizer import optimize_image, quantize_png, safe_downscale_image
 from .models import AssetInfo, AssetKind, Progress, kind_of
 from .procutil import run_quiet
@@ -574,7 +574,9 @@ def slim_apk(apk_path: str, preset_name: str,
                             "图片/音频降级为同名压缩。")
         remap_entry = game_rel_to_apk_entry(
             remap_mod.REMAP_SCRIPT_NAME + "c")
-        if remap_usable and remap_entry in names:
+        data_entry = game_rel_to_apk_entry(remap_mod.REMAP_V2_DATA_NAME)
+        occupied = {n.casefold() for n in names} if remap_usable else set()
+        if remap_usable and {remap_entry, remap_entry[:-1]} & occupied:
             # 已经注入过映射脚本：再叠一份会丢掉旧映射（旧格式文件的
             # 请求没人接），同名条目还会重复。宁可不转换，不破坏游戏。
             remap_usable = False
@@ -739,6 +741,8 @@ def slim_apk(apk_path: str, preset_name: str,
                             res = subset_font(str(f), str(f), chars)
                             item_out["warnings"].extend(
                                 font_guard.subset_result_warnings(name, res))
+            except FontNotSmaller as e:
+                item_out["warnings"].append(f"{name}：{e}")
             except Exception as e:
                 item_out["warnings"].append(f"{name}：优化失败，保留原样（{e}）")
             if res:
@@ -786,12 +790,14 @@ def slim_apk(apk_path: str, preset_name: str,
         new_entries: dict[str, Path] = {}
         rpyc_entry_name = None
         remap_rpyc: Optional[bytes] = None
+        remap_data = None
         if pending_remap:
             mapping = {}
             for old, new_entry, _local, _g, _k in pending_remap:
                 mapping[apk_entry_to_game_rel(old)] = \
                     apk_entry_to_game_rel(new_entry)
-            script = remap_mod.build_remap_script(mapping)
+            script, remap_data = remap_mod.build_remap_files(
+                mapping, external_allowed=data_entry not in occupied)
             remap_rpyc = compile_remap_rpyc(script, sdk)
         if pending_remap and remap_rpyc:
             for old, new_entry, local, gained, k_name in pending_remap:
@@ -809,7 +815,7 @@ def slim_apk(apk_path: str, preset_name: str,
             warnings.append(
                 f"实验性功能：{len(pending_remap)} 个资源已换格式（图→WebP、"
                 "音→OGG）并注入运行时重映射脚本"
-                "（assets/x-game/x-scripts/x-rtools_remap.rpyc）。"
+                "（assets/x-game/x-rtools_remap.rpyc）。"
                 "若游戏异常，用未开启该开关的版本重跑即可还原。")
         elif pending_remap:
             warnings.append(f"重映射脚本编译失败，{len(pending_remap)} 个资源"
@@ -880,6 +886,8 @@ def slim_apk(apk_path: str, preset_name: str,
                     shutil.copyfileobj(fsrc, fdst, 1024 * 1024)
             if remap_rpyc and rpyc_entry_name:
                 out_zf.writestr(rpyc_entry_name, remap_rpyc)
+                if remap_data is not None:
+                    out_zf.writestr(data_entry, remap_data, compress_type=zipfile.ZIP_DEFLATED)
 
         # 重打包完成即刻释放解出的资源目录，降低后续 zipalign/apksigner 磁盘峰值
         zf.close()

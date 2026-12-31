@@ -88,6 +88,23 @@ Dependabot 看不见（它只评估实际解析出的版本）。分工：
       `node --check web/static/i18n.js` 与 `node --check web/static/app.js`（未装可跳过）
 - [ ] 提交信息风格参照现有历史（`feat(模块): 摘要; N tests green`）
 
+<a id="extended"></a>
+
+## 扩展检查
+
+Linux 3.13 在单独的步骤安装仅用于 CI 的工具，不打入 Windows 可执行文件。
+在已安装开发依赖的独立虚拟环境中可以复跑以下命令。
+
+```
+python -m pip install hypothesis==6.179.0 playwright==1.66.1 pyright==1.1.414
+python -m playwright install --only-shell chromium
+python -m pyright rtools/remap.py rtools/config.py rtools/models.py rtools/report_html.py
+python -m pytest -q tests/extended_checks.py
+```
+
+可用 `RENPYSLIM_TEST_CHROMIUM` 指向本地已有的 Chromium 可执行文件。
+浏览器只打开无头 CLI 生成的离线报告。扩展检查显式收集，缺少工具时会失败。
+
 ## 翻译指南 / Translation guide
 
 想添加新语言（比如 ja/ko），四步：

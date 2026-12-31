@@ -49,9 +49,10 @@ class DecompileError(Exception):
 
 
 def decompile_scripts(root: str, progress=None,
-                      try_harder: bool = False) -> dict:
+                      try_harder: bool = False, *, created: set[Path] | None = None) -> dict:
     """把 root 下全部 .rpyc/.rpymc 原地反编译为 .rpy/.rpym。
 
+    created 可选，记录本次成功生成的源码路径，不含原有源码。
     返回 {"decompiled": n, "skipped": n, "failed": [相对路径...]}
     - 旁边已有同名 rpy/rpym（成品带着源码发布）：跳过不覆盖，
       真实源码永远比反编译产物可信
@@ -119,6 +120,8 @@ def decompile_scripts(root: str, progress=None,
             out.unlink(missing_ok=True)
         if ctx.state == "ok" and out.exists():
             stats["decompiled"] += 1
+            if created is not None:
+                created.add(out)
         else:
             stats["failed"].append(rel)
     return stats

@@ -1,14 +1,20 @@
-# RenPySlim 交接状态（2026-12-28）
+# RenPySlim 交接状态（2026-12-31）
 
-## 当前版本：v0.23.0
+## 当前版本：v0.23.1
 
-[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.23.0) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.23.0)
+[下载与更新说明](https://github.com/AxelBeary/renpyslim/releases/tag/v0.23.1) · [本版自动检查](https://github.com/AxelBeary/renpyslim/actions?query=branch%3Av0.23.1) · [待办](BACKLOG.md)
+
+- 合入 #49、#50。修复依赖安装、校验和回滚、归档处理与任务管理问题，减少封包读写、重复解压、引用查找及界面渲染耗时。
+- 实验性重映射支持大表。成品或 APK 的映射累计满 256 条时优先使用外置 JSON，遇到同名游戏文件时保留内嵌格式。成品重跑合并旧表，APK 先编译后落包。还原原图仍需备份。
+- 修复成品反编译遗漏封包统计、未改写脚本导致翻译重复注册、未缩小字体误计失败和离线报告缺压缩明细。只随成品保留实际改写过引用的反编译源码，用户原有源码保留。
+- Linux 3.13 加入 [扩展检查](CONTRIBUTING.md#extended)。此前 macOS arm64 托管运行器连续排队超时，夜跑和试构建改走 Intel，PR 与手动 CI 保留 arm64。macOS 仍只做试构建。
+- 本地 Windows 全量 **947 passed / 23 skipped / 1 warning**，警告来自重复 ZIP 条目测试。pip check、Ruff F/E9、Node 语法与交互回归、Pyright 四模块及两项扩展测试通过。Ren’Py 8.6.2 验证映射文件读取和脚本编译。
+- [D17](BACKLOG.md) 使用已优化的 KSRE 1080p 备份进行本地复测，未取得原始发行包。三项实验选项联用后，量化 7 张，新增 49 条映射。保留旧表 1,813 条，四个未缩小字体原样跳过，资源处理失败 0。反编译成功 308 个、跳过 1 个，另有 1 个含样式翻译的脚本无法反编译，保留原编译脚本。8.6.2 lint 未通过，12,082 条疑似问题与输入副本逐条相同。游戏自带 8.5.3 在 SDL 虚拟显示的软件渲染下与对照同样遇到 Tile 转场异常。在独立测试副本关闭转场后进入主菜单，逐条检查 1,862 个映射的可加载性与目标文件前 64 字节均通过。未覆盖硬件渲染与完整剧情。
+- [D39](BACKLOG.md#d39) 已定位为宿主临时目录权限触发 PyInstaller 限制。冒烟使用独立 TEMP/TMP，不修改系统权限。D66 的 Pillow 13.1.0 在 2026-12-31 复核时仍未发布，保留过渡防护和 Dependabot #48。
+
+## v0.23.0（2026-12-28）
 
 本版在 v0.22.0 基础上新增：Windows 设置页 **Ren'Py SDK / FFmpeg 一键下载安装**（只装受管目录，不改 PATH/注册表；Ren'Py 官方 checksums 用内置 OpenPGP 公钥验签，FFmpeg 取 Gyan.dev 完整构建并与 GitHub 资产摘要、Microsoft WinGet 仓库安装清单互核，不再逐版本固定哈希；八语免责声明与错误码、任务队列、取消、Defender 扫描、Mark-of-the-Web、回滚）；并完成安全告警整改（Pillow ImageMath 过渡防护、卸载接口不泄露异常原文、测试 URL 主机解析）。
-
-> 给下一次开工的自己/协作者：读完本页 + BACKLOG.md + ARCHITECTURE.md 即可无缝接手。
->
-> [2026-12-12 发版交接与复测步骤](HANDOFF-2026-12-12.md) · [D39](BACKLOG.md#d39) 待查。本机两个正式版程序使用默认临时目录时启动失败，改用独立临时目录后版本查询通过。
 
 ## 2026-12-28 安全告警排查（v0.23.0）
 

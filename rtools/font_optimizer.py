@@ -11,6 +11,10 @@ from . import font_guard
 from .procutil import check_cancelled
 
 
+class FontNotSmaller(ValueError):
+    """有效子集未节省体积，原件保持不变。"""
+
+
 def _subset_options() -> subset.Options:
     options = subset.Options()
     options.layout_features = ["*"]      # 保留全部排版特性，兼容性优先
@@ -120,7 +124,7 @@ def subset_font(src: str, dst: str, chars: set[str]) -> dict:
     # 防御：瘦身结果反而变大（极小字体可能发生），原文件不动
     if new_size >= old_size:
         tmp.unlink(missing_ok=True)
-        raise ValueError(f"瘦身结果未变小（{old_size} -> {new_size}），已跳过")
+        raise FontNotSmaller(f"瘦身结果未变小（{old_size} -> {new_size}），已跳过")
 
     check_cancelled()            # 落盘前的协作式取消检查（issue #39）
     tmp.replace(dst_p)

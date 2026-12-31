@@ -282,6 +282,7 @@ def scan_rpa_assets(root: str, extract_dir: str, probe: bool = True,
                     cancel: Optional[Callable[[], bool]] = None,
                     extract_scripts: bool = False,
                     extract_filter: Optional[Callable[[str, AssetKind, int], bool]] = None,
+                    root_names: set[str] | None = None,
                     ) -> list[AssetInfo]:
     """扫描成品目录内的 RPA 封包，把封包里的资源解出到 extract_dir 并登记。
 
@@ -289,6 +290,7 @@ def scan_rpa_assets(root: str, extract_dir: str, probe: bool = True,
     extract_scripts=True 时一并解出脚本/文本条目（不登记为资源）：
     成品模式字符集提取需要它们，否则脚本封在 rpa 里时扫不到
     实际使用字符，字体会被剃成保底集。（审核修复）
+    root_names 可接收封包根目录文件名，用于检测注入文件重名。
     extract_filter 可按 (rel, kind, size) 选择性跳过本次不会优化的条目
     （如未开启视频压缩时跳过 GB 级视频解盘），未解出条目仍按元数据登记。
     """
@@ -306,6 +308,8 @@ def scan_rpa_assets(root: str, extract_dir: str, probe: bool = True,
                 continue
             archives.append((p, arc))
             for name in arc.names():
+                if root_names is not None and "/" not in name and "\\" not in name:
+                    root_names.add(name.casefold())
                 ext = Path(name).suffix.lower()
                 if kind_of(ext) != AssetKind.OTHER:
                     plan.append((p, arc, name))

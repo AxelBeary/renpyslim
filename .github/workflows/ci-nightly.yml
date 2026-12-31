@@ -15,12 +15,13 @@ concurrency:
 permissions:
   contents: read
 
+# 夜跑和试构建走 Intel 池，PR / 手动 ci-macos 继续验证 arm64。
 jobs:
   full-matrix:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
         python-version: ["3.12"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
