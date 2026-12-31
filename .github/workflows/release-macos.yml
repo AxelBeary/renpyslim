@@ -86,18 +86,25 @@ jobs:
               p.wait(timeout=10)
           PY
       - name: Package .dmg and .zip
+        id: package
         run: |
+          arch=$(lipo -archs dist/RenPySlim-cli)
+          test "$arch" = "$(lipo -archs dist/RenPySlim.app/Contents/MacOS/RenPySlim)"
+          case "$arch" in
+            x86_64|arm64) echo "arch=$arch" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected macOS architecture" >&2; exit 1 ;;
+          esac
           mkdir -p staging
           cp -R dist/RenPySlim.app staging/
           ln -s /Applications staging/Applications
-          hdiutil create -volname "RenPySlim" -srcfolder staging -ov -format UDZO dist/RenPySlim-macos-arm64.dmg
-          ditto -c -k --sequesterRsrc --keepParent dist/RenPySlim.app dist/RenPySlim-macos-arm64.zip
+          hdiutil create -volname "RenPySlim" -srcfolder staging -ov -format UDZO dist/RenPySlim-macos-$arch.dmg
+          ditto -c -k --sequesterRsrc --keepParent dist/RenPySlim.app dist/RenPySlim-macos-$arch.zip
           chmod +x dist/RenPySlim-cli
-          tar -czf dist/RenPySlim-cli-macos-arm64.tar.gz -C dist RenPySlim-cli
+          tar -czf dist/RenPySlim-cli-macos-$arch.tar.gz -C dist RenPySlim-cli
       - uses: actions/upload-artifact@v7
         with:
-          name: renpyslim-macos-arm64
+          name: renpyslim-macos-${{ steps.package.outputs.arch }}
           path: |
-            dist/RenPySlim-macos-arm64.dmg
-            dist/RenPySlim-macos-arm64.zip
-            dist/RenPySlim-cli-macos-arm64.tar.gz
+            dist/RenPySlim-macos-${{ steps.package.outputs.arch }}.dmg
+            dist/RenPySlim-macos-${{ steps.package.outputs.arch }}.zip
+            dist/RenPySlim-cli-macos-${{ steps.package.outputs.arch }}.tar.gz
