@@ -38,6 +38,7 @@ python cli.py <命令> <参数>            # 源码运行需 Python 3.11+
 | `history` | 查看 / 清空本机任务历史 | `python cli.py history --limit 20` |
 
 - `--mode` 可省略：有 `game/*.rpy` 判 `project`，否则 `dist`；压缩包一律按 `dist` 并跟随输入格式回包，目录输入回目录。
+- `analyze` 支持 CI 闸门与摘要：`--max-total-mb <MB>`、`--fail-on-missing-glyphs`、`--fail-on-case-mismatch`（后两项仅 `project` 执行，`dist`/`apk` 标 `skipped`）、`--markdown-summary <PATH>`；闸门未通过时退出码 **1**，stdout JSON 带 `ok: false`、`gate_failed: true`、`gate` 与完整报告。
 - 选项详情、三档预设、字体瘦身策略、输出目录、任务历史与结构化日志见 [README.md](README.md) 与 `python cli.py <命令> --help`。
 
 ## Agent 必须遵守的安全规则
@@ -89,7 +90,7 @@ python cli.py env [--sdk PATH]        # optional SDK/FFmpeg/Java; missing ones s
 python cli.py <command> <args>        # Python 3.11+ for source runs
 ```
 
-Commands: `env`, `analyze`, `optimize`, `full`, `package`, `slimapk`, `slimfont`, `rpa`, `history` — see README or `python cli.py <command> --help` for options. `--mode` is auto-detected (`project` when `game/*.rpy` exists, otherwise `dist`); archives are always treated as `dist` and repacked in the input format; directory input returns a directory.
+Commands: `env`, `analyze`, `optimize`, `full`, `package`, `slimapk`, `slimfont`, `rpa`, `history` — see README or `python cli.py <command> --help` for options. `--mode` is auto-detected (`project` when `game/*.rpy` exists, otherwise `dist`); archives are always treated as `dist` and repacked in the input format; directory input returns a directory. `analyze` also supports CI gates (`--max-total-mb`, `--fail-on-missing-glyphs`, `--fail-on-case-mismatch`, `--markdown-summary`); failing gates exit **1** with `ok: false`, `gate_failed: true`, `gate`, and the full report.
 
 ## Safety rules
 

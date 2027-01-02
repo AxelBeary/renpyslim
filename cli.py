@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import sys
@@ -50,7 +51,7 @@ if _missing:
     sys.exit(1)
 
 from rtools import packager, pipeline, scanner, font_tool  # noqa: E402
-from rtools import analysis, archives, crashdump, jobstore, backup, rpa  # noqa: E402
+from rtools import analysis, archives, ci_gate, crashdump, jobstore, backup, rpa  # noqa: E402
 from rtools import __version__  # noqa: E402
 from rtools.config import (OptimizeOptions, CharsetOptions, PRESETS,  # noqa: E402
                            DEFAULT_PRESET)
@@ -78,10 +79,12 @@ def _ok(data: dict) -> int:
     return 0
 
 
-def _fail(msg: str) -> int:
-    print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False, indent=2))
+def _fail(msg: str, *, extra: dict | None = None) -> int:
+    payload = {**(extra or {}), "ok": False, "error": msg}
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     if _ACTIVE_JOB is not None:
-        _finish_job("failed", error=msg)
+        summary = _summary_from_ok(extra) if extra else None
+        _finish_job("failed", summary=summary, error=msg)
     return 1
 
 
@@ -373,8 +376,49 @@ def cmd_env(args) -> int:
     return _ok({"environment": packager.check_environment(args.sdk)})
 
 
+def _finish_analyze(payload: dict, args) -> int:
+    """收口 analyze 结果：评估 CI 闸门并可选输出 Markdown 摘要。"""
+    max_total_mb = getattr(args, "max_total_mb", None)
+    fail_missing = bool(getattr(args, "fail_on_missing_glyphs", False))
+    fail_case = bool(getattr(args, "fail_on_case_mismatch", False))
+    has_gates = max_total_mb is not None or fail_missing or fail_case
+    gate = (
+        ci_gate.evaluate_analyze_gates(
+            payload,
+            max_total_mb=max_total_mb,
+            fail_on_missing_glyphs=fail_missing,
+            fail_on_case_mismatch=fail_case,
+        )
+        if has_gates
+        else None
+    )
+    out = dict(payload)
+    summary_path = getattr(args, "markdown_summary", None)
+    if summary_path:
+        md = ci_gate.render_markdown_summary(
+            out, gate=gate, title=Path(args.path).name)
+        try:
+            written = ci_gate.write_markdown_summary(summary_path, md)
+        except OSError as exc:
+            return _fail(f"写入 Markdown 摘要失败：{exc}")
+        out["markdown_summary"] = written
+    if gate is not None:
+        out["gate"] = gate
+        if not gate["passed"]:
+            return _fail(
+                "CI 闸门未通过：" + "；".join(gate["failures"]),
+                extra={**out, "gate_failed": True},
+            )
+    return _ok(out)
+
+
 def cmd_analyze(args) -> int:
     """只读分析。真正的分析逻辑在 rtools.analysis（与 Web 共用一份实现）。"""
+    max_total_mb = getattr(args, "max_total_mb", None)
+    if max_total_mb is not None and (
+            not math.isfinite(max_total_mb) or max_total_mb <= 0):
+        return _fail("--max-total-mb 必须为大于 0 的有限数字")
+
     path = Path(args.path)
     if not path.exists():
         return _fail(f"路径不存在：{args.path}")
@@ -391,8 +435,8 @@ def cmd_analyze(args) -> int:
             result = apk.analyze_apk(str(path), progress=Progress(_log))
         except apk.ApkError as e:
             return _fail(str(e))
-        return _ok({"report": result["report"].to_dict(),
-                    "apk": result["apk"]})
+        return _finish_analyze(
+            {"report": result["report"].to_dict(), "apk": result["apk"]}, args)
     if getattr(args, "mode", None) == "apk":
         return _fail(f"--mode apk 只适用于 .apk 文件：{args.path}")
 
@@ -407,7 +451,7 @@ def cmd_analyze(args) -> int:
             videos=bool(getattr(args, "videos", False)))
     except analysis.AnalyzeError as e:
         return _fail(str(e))
-    return _ok(result)
+    return _finish_analyze(result, args)
 
 
 def _analysis_log(stage: str, message: str, code: str = "",
@@ -701,6 +745,14 @@ def main(argv=None) -> int:
     # 审核修复：--work-root 从未被 analyze 使用，死参数移除。
     p.add_argument("--password", default=None,
                    help="压缩包密码（如有；zip/7z 支持，tar 系无密码）")
+    p.add_argument("--max-total-mb", type=float, default=None, metavar="MB",
+                   help="CI 闸门：总体积超过 MB 上限则以失败退出（APK 按 apk_size 计算）")
+    p.add_argument("--fail-on-missing-glyphs", action="store_true",
+                   help="CI 闸门：工程模式下发现字体缺字则以失败退出（跳过图标/符号字体与排除字体）")
+    p.add_argument("--fail-on-case-mismatch", action="store_true",
+                   help="CI 闸门：工程模式下发现引用大小写不一致则以失败退出")
+    p.add_argument("--markdown-summary", default=None, metavar="PATH",
+                   help="把分析结果与闸门结论写入 UTF-8 Markdown 摘要文件")
     p.set_defaults(func=cmd_analyze)
 
     for name, func, help_ in (("optimize", cmd_optimize, "优化资源"),

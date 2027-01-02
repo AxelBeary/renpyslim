@@ -179,6 +179,7 @@ APK 页同样可以先点"扫描分析"：只读条目表给出可优化资源�
 ```
 python cli.py env                                  # 环境体检
 python cli.py analyze <路径或.apk>                  # 分析（.apk 自动走只读预分析）
+python cli.py analyze <工程或.apk> --max-total-mb 500 --fail-on-missing-glyphs --fail-on-case-mismatch --markdown-summary summary.md  # CI 预算闸门与摘要
 python cli.py optimize <路径> --preset balanced    # 优化（工程模式=只优化不打包）
 python cli.py full <工程路径> --platforms pc,mac   # 优化+打包一条龙
 python cli.py slimfont <字体> <文本来源...>        # 独立字体瘦身

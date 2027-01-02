@@ -100,6 +100,7 @@ class AnalysisReport:
     font_slim_modes: dict = field(default_factory=dict)  # 字体瘦身模式：rel -> precise/global
     font_glyph_audit: dict = field(default_factory=dict)  # 字体瘦身前后字形审计：rel -> before/after 计数
     case_mismatches: list[dict] = field(default_factory=list)  # 引用大小写不一致（Linux/Mac/Android 闪退隐患）
+    missing_glyphs: dict[str, list[str]] = field(default_factory=dict)  # 缺字对账：字体 rel -> 缺失字符列表
 
     def to_dict(self) -> dict:
         return {
@@ -112,6 +113,7 @@ class AnalysisReport:
             "font_slim_modes": self.font_slim_modes,
             "font_glyph_audit": self.font_glyph_audit,
             "case_mismatches": self.case_mismatches,
+            "missing_glyphs": self.missing_glyphs,
             "warnings": self.warnings,
             "entries": [e.to_dict() for e in self.entries],
         }

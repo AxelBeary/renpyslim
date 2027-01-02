@@ -50,6 +50,8 @@ rtools/            核心引擎（不依赖 Web/CLI，可独立调用与测试�
   analysis.py      `analyze` 命令的唯一实现：解压/模式判定/多成品拒绝/只读扫描
                    （CLI 与 Web 都只做外壳，分析口径改这里一处即可；
                    interfaces 里不准再出现第二份扫描-分析-字符集流程）
+  ci_gate.py       CLI `analyze` CI/CD 闸门（体积预算/缺字/大小写错配）与
+                   转义安全的 GFM Markdown 摘要输出（Pyright 纳管）
   charset.py       字符集提取（工程/成品/独立三种来源）、缺字对账、健壮编码；
                    按翻译语言分桶与引擎内置界面安全字（多语言感知，v0.16.0）；
                    `.rpy` 字符串转义还原与 PUA/图标码位保留（is_text_char）
@@ -117,6 +119,7 @@ assets/            图标资源（icon.ico/icon.png，exe 与托盘共用）
 | 权限位归一化 | `rtools.archives._set_unix_mode` / `_member_write_mode` | tar 与 zip 会得到两套权限 |
 | 安全遍历目录树 | `rtools.archives.walk_tree` | junction 穿透后备份包泄漏工程外文件 |
 | 记账 | `_ChangelogFlush.absorb`（经调用方 aggregate） | 同一条记录被并两次，saved_bytes 翻倍 |
+| 字体瘦身字符集计划 | `rtools.charset.plan_font_charset` | 分析缺字检查与优化流水线各算一套字符集 |
 
 新增功能时先在这张表里找一遍：能挂到既有实现上就别再开一份。
 

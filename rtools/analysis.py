@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import analyzer, archives, charset, cleanup, scanner
+from . import analyzer, archives, charset, cleanup, config, font_guard, scanner
 from .config import CharsetOptions
 from .models import AnalysisReport, AssetKind
 from .refs import RefIndex
@@ -78,18 +78,43 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
                                  cancel=_cancel_of(progress))
     report = analyzer.analyze(assets, str(game), "project")
     progress("analyze", "正在提取字符集…", "charset_start")
-    chars, warns = charset.extract_charset(str(game), CharsetOptions())
+    cs_opts = CharsetOptions()
+    buckets, tag_buckets, tainted_keys, dyn_files = charset.scan_charset_tables(
+        str(game))
+    chars, warns = charset.merge_charset(buckets, dyn_files, cs_opts)
     report.warnings.extend(warns)
     report.charset_size = len(chars)
     report.languages = charset.detect_languages(str(game))
 
-    # 字体使用处数：让用户在优化前就看到哪些字体只用在一两处。
-    # 与优化路径共用 cleanup 的实现，不是另写一份统计。
-    ref_index = RefIndex(str(game))
+    # 字体使用处数与缺字对账：与优化路径共用同一份计划与保护规则
+    project_cfg = config.load_project_config(str(game.parent))
+    ref_index = RefIndex(str(game), (a.rel for a in assets))
     fonts = [a for a in assets if a.kind == AssetKind.FONT
              and a.ext in (".ttf", ".otf")]
-    report.font_usage, usage_warns = cleanup.font_usage_report(ref_index, fonts)
+    todo_fonts = [a for a in fonts if not project_cfg.is_excluded(a.rel)]
+    report.font_usage, usage_warns = cleanup.font_usage_report(ref_index, todo_fonts)
     report.warnings.extend(usage_warns)
+
+    for a in todo_fonts:
+        is_icon, _icon_reason, _prof = font_guard.classify_font(
+            a.path, rel=a.rel, ref_index=ref_index, scanned_chars=chars)
+        if is_icon:
+            continue
+        scope = report.font_usage.get(a.rel, {}).get("langs")
+        scope_set = set(scope) if scope is not None else None
+        slim_chars, plan_mode = charset.plan_font_charset(
+            a.rel, chars, buckets, tag_buckets, scope_set,
+            ref_index, cs_opts, tainted_keys)
+        if (plan_mode in ("precise", "lang_scoped")
+                and cleanup.compiled_font_ref_mismatch(str(game), a.rel)):
+            slim_chars = chars
+        miss = charset.find_missing_glyphs(a.path, slim_chars)
+        if miss:
+            report.missing_glyphs[a.rel] = miss
+            report.warnings.append(
+                f"{a.rel}：脚本用到了 {len(miss)} 个该字体里没有的字，"
+                f"如「{''.join(miss[:12])}」等——这些字会显示方框（除非配置了回退字体），"
+                "与瘦身无关，瘦身前就存在。")
 
     # 跨平台大小写一致性体检（Windows 不报错，Linux/Mac/Android 直接崩溃）
     mismatches = analyzer.find_case_mismatches(str(game), ref_index)
