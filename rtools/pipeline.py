@@ -1105,6 +1105,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 f"{a.rel}：脚本用到了 {len(miss)} 个该字体里没有的字，"
                 f"如「{''.join(miss[:12])}」等——这些字会显示方框（除非配置了回退字体），"
                 "与瘦身无关，瘦身前就存在。")
+    report.missing_glyphs = dict(missing_glyphs)
     # 失败计数（BACKLOG B3：报告口径诚实化）；第二波：skipped 单独分桶，
     # “压完没变小/格式不支持”不再混入失败（旧版一律记 failed 导致失败数虚高）
     failed = {"image": 0, "audio": 0, "video": 0, "font": 0}

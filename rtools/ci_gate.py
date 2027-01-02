@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import uuid
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 from .utils import fmt_size
 
 _MIB = 1024 * 1024
+_MISSING_GLYPH_SAMPLE_CAP = 50
 _KIND_LABELS: tuple[tuple[str, str], ...] = (
     ("image", "图片"),
     ("audio", "音频"),
@@ -30,11 +32,13 @@ _STATUS_LABELS: dict[str, str] = {
 
 
 def _md_cell(value: object) -> str:
-    """转义 Markdown 表格单元格中的控制字符与 HTML 尖括号。"""
+    """转义 Markdown 表格单元格中的控制字符、链接/图片语法与 HTML 尖括号。"""
     text = str(value).replace("\r", " ").replace("\n", " ")
     return (
         text.replace("\\", "\\\\")
         .replace("|", "\\|")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("`", "\\`")
@@ -51,6 +55,10 @@ def _as_int(value: object) -> int:
     if isinstance(value, (int, float)):
         return int(value)
     return 0
+
+
+def _fmt_glyph_count(count: int) -> str:
+    return f"{count}+" if count >= _MISSING_GLYPH_SAMPLE_CAP else str(count)
 
 
 def _collect_kind_stats(entries: list[Any]) -> tuple[dict[str, dict[str, int]], int, int]:
@@ -86,6 +94,20 @@ def _missing_glyph_counts(report: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+def _unreadable_fonts(report: dict[str, Any]) -> list[str]:
+    raw = report.get("unreadable_fonts")
+    if not isinstance(raw, list):
+        return []
+    return [str(item) for item in raw if item]
+
+
+def _case_mismatch_total(report: dict[str, Any]) -> tuple[list[Any], int]:
+    cm_raw = report.get("case_mismatches")
+    items = cm_raw if isinstance(cm_raw, list) else []
+    total = max(len(items), _as_int(report.get("case_mismatch_total")))
+    return items, total
+
+
 def evaluate_analyze_gates(
     payload: dict[str, Any],
     *,
@@ -105,19 +127,27 @@ def evaluate_analyze_gates(
     if max_total_mb is not None:
         if apk_info is not None and apk_info.get("apk_size") is not None:
             actual_bytes = max(0, _as_int(apk_info.get("apk_size")))
+            metric_label = "APK 体积"
         else:
             actual_bytes = max(0, _as_int(report.get("total_size")))
-        budget_bytes = int(round(max_total_mb * _MIB))
+            metric_label = "资源总体积"
+        scaled = max_total_mb * _MIB
         actual_mb = round(actual_bytes / _MIB, 2)
-        passed = actual_bytes <= budget_bytes
-        if passed:
-            detail = f"{actual_mb:.2f} MB <= {max_total_mb:g} MB"
+        if math.isfinite(scaled):
+            budget_bytes: int | None = int(round(scaled))
+            passed = actual_bytes <= budget_bytes
+            if passed:
+                detail = f"{metric_label} {actual_mb:.2f} MB <= {max_total_mb:g} MB"
+            else:
+                detail = (
+                    f"{metric_label} {actual_mb:.2f} MB（{actual_bytes} B）"
+                    f"超过预算 {max_total_mb:g} MB（{budget_bytes} B）"
+                )
+                failures.append(detail)
         else:
-            detail = (
-                f"总体积 {actual_mb:.2f} MB（{actual_bytes} B）"
-                f"超过预算 {max_total_mb:g} MB（{budget_bytes} B）"
-            )
-            failures.append(detail)
+            budget_bytes = None
+            passed = True
+            detail = f"{metric_label} {actual_mb:.2f} MB <= {max_total_mb:g} MB（预算超出字节整数表示上限，视为通过）"
         checks.append({
             "name": "max_total_mb",
             "status": "pass" if passed else "fail",
@@ -137,18 +167,29 @@ def evaluate_analyze_gates(
             })
         else:
             counts = _missing_glyph_counts(report)
-            if counts:
-                samples = "、".join(
-                    f"{k}（{v}）" for k, v in list(counts.items())[:3]
-                )
-                detail = f"检测到 {len(counts)} 个字体存在缺字：{samples}"
+            unreadable = _unreadable_fonts(report)
+            if counts or unreadable:
+                parts: list[str] = []
+                if counts:
+                    samples = "、".join(
+                        f"{k}（{_fmt_glyph_count(v)}）"
+                        for k, v in list(counts.items())[:3]
+                    )
+                    parts.append(f"检测到 {len(counts)} 个字体存在缺字：{samples}")
+                if unreadable:
+                    u_samples = "、".join(unreadable[:3])
+                    parts.append(f"有 {len(unreadable)} 个字体无法解析：{u_samples}")
+                detail = "；".join(parts)
                 failures.append(detail)
-                checks.append({
+                check_item: dict[str, Any] = {
                     "name": "missing_glyphs",
                     "status": "fail",
                     "fonts": len(counts),
                     "detail": detail,
-                })
+                }
+                if unreadable:
+                    check_item["unreadable_fonts"] = unreadable
+                checks.append(check_item)
             else:
                 checks.append({
                     "name": "missing_glyphs",
@@ -165,9 +206,8 @@ def evaluate_analyze_gates(
                 "detail": "仅工程（project）模式执行大小写一致性检查，当前模式已跳过",
             })
         else:
-            cm = report.get("case_mismatches")
-            items = cm if isinstance(cm, list) else []
-            if items:
+            items, total = _case_mismatch_total(report)
+            if total > 0:
                 sample_parts: list[str] = []
                 for entry in items[:3]:
                     if isinstance(entry, dict):
@@ -175,12 +215,12 @@ def evaluate_analyze_gates(
                         actual = str(entry.get("actual") or "")
                         sample_parts.append(f"{ref} ≠ {actual}")
                 samples = "、".join(p for p in sample_parts if p)
-                detail = f"检测到 {len(items)} 处引用大小写不一致：{samples}"
+                detail = f"检测到 {total} 处引用大小写不一致：{samples}"
                 failures.append(detail)
                 checks.append({
                     "name": "case_mismatch",
                     "status": "fail",
-                    "count": len(items),
+                    "count": total,
                     "detail": detail,
                 })
             else:
@@ -213,12 +253,13 @@ def render_markdown_summary(
     entries = entries_raw if isinstance(entries_raw, list) else []
     kind_stats, entry_total_size, entry_total_saving = _collect_kind_stats(entries)
 
-    total_size = max(
-        0,
-        _as_int(apk_info.get("apk_size"))
-        if apk_info is not None and apk_info.get("apk_size") is not None
-        else _as_int(report.get("total_size")),
-    )
+    if apk_info is not None and apk_info.get("apk_size") is not None:
+        total_size = max(0, _as_int(apk_info.get("apk_size")))
+        total_label = "APK 体积"
+    else:
+        total_size = max(0, _as_int(report.get("total_size")))
+        total_label = "资源总体积"
+
     heading = "## RenPySlim 分析摘要"
     if title:
         heading = f"{heading} — {_md_cell(title)}"
@@ -228,7 +269,7 @@ def render_markdown_summary(
         "| 指标 | 数值 |",
         "|---|---|",
         f"| 模式 | `{_md_cell(mode)}` |",
-        f"| 总体积 | {_md_cell(fmt_size(total_size))}（{total_size / _MIB:.2f} MB） |",
+        f"| {total_label} | {_md_cell(fmt_size(total_size))}（{total_size / _MIB:.2f} MB） |",
     ])
     if apk_info is not None:
         opt_size = max(0, _as_int(apk_info.get("size")))
@@ -249,11 +290,13 @@ def render_markdown_summary(
         lines.append(f"| 字符集大小 | {_as_int(report.get('charset_size'))} |")
 
     mg_counts = _missing_glyph_counts(report)
-    cm_raw = report.get("case_mismatches")
-    case_mismatches = cm_raw if isinstance(cm_raw, list) else []
+    unreadable = _unreadable_fonts(report)
+    case_mismatches, cm_total = _case_mismatch_total(report)
     if mode == "project":
         lines.append(f"| 缺字字体数 | {len(mg_counts)} |")
-        lines.append(f"| 大小写错配数 | {len(case_mismatches)} |")
+        if unreadable:
+            lines.append(f"| 无法解析字体数 | {len(unreadable)} |")
+        lines.append(f"| 大小写错配数 | {cm_total} |")
 
     if gate is not None:
         checks_raw = gate.get("checks")
@@ -293,7 +336,12 @@ def render_markdown_summary(
         for font_rel, count in list(mg_counts.items())[:10]:
             chars_val = mg_dict.get(font_rel)
             sample = "".join(str(c) for c in chars_val[:12]) if isinstance(chars_val, list) else ""
-            lines.append(f"| `{_md_cell(font_rel)}` | {count} | {_md_cell(sample)} |")
+            lines.append(f"| `{_md_cell(font_rel)}` | {_fmt_glyph_count(count)} | {_md_cell(sample)} |")
+
+    if unreadable:
+        lines.extend(["", "### 无法解析的字体", ""])
+        for font_rel in unreadable[:10]:
+            lines.append(f"- `{_md_cell(font_rel)}`")
 
     if case_mismatches:
         lines.extend(["", "### 大小写错配明细", "", "| 引用 | 磁盘文件 | 位置 |", "|---|---|---|"])

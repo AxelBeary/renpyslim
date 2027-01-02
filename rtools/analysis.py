@@ -87,18 +87,31 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
     report.languages = charset.detect_languages(str(game))
 
     # 字体使用处数与缺字对账：与优化路径共用同一份计划与保护规则
-    project_cfg = config.load_project_config(str(game.parent))
+    try:
+        project_cfg = config.load_project_config(str(game.parent))
+    except ValueError as exc:
+        raise AnalyzeError(f"项目配置 renpyslim.toml 无效：{exc}") from exc
     ref_index = RefIndex(str(game), (a.rel for a in assets))
-    fonts = [a for a in assets if a.kind == AssetKind.FONT
-             and a.ext in (".ttf", ".otf")]
+    fonts = [a for a in assets if a.kind == AssetKind.FONT]
     todo_fonts = [a for a in fonts if not project_cfg.is_excluded(a.rel)]
-    report.font_usage, usage_warns = cleanup.font_usage_report(ref_index, todo_fonts)
+    # 全部字体（含被 exclude 的）都保留在 font_usage 中供调用方查阅
+    report.font_usage, usage_warns = cleanup.font_usage_report(ref_index, fonts)
     report.warnings.extend(usage_warns)
 
+    # 实际脚本字符集（不含默认回退保底集）：防止“项目根本没用到的回退字符”让缺字闸门误报
+    script_chars: set[str] = set()
+    for b_chars in buckets.values():
+        script_chars |= b_chars
+
     for a in todo_fonts:
-        is_icon, _icon_reason, _prof = font_guard.classify_font(
+        is_icon, _icon_reason, prof = font_guard.classify_font(
             a.path, rel=a.rel, ref_index=ref_index, scanned_chars=chars)
         if is_icon:
+            continue
+        if prof is None:
+            report.unreadable_fonts.append(a.rel)
+            report.warnings.append(
+                f"{a.rel}：无法解析字体文件，未能完成缺字检查。")
             continue
         scope = report.font_usage.get(a.rel, {}).get("langs")
         scope_set = set(scope) if scope is not None else None
@@ -108,7 +121,8 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
         if (plan_mode in ("precise", "lang_scoped")
                 and cleanup.compiled_font_ref_mismatch(str(game), a.rel)):
             slim_chars = chars
-        miss = charset.find_missing_glyphs(a.path, slim_chars)
+        used_chars = slim_chars & script_chars
+        miss = charset.find_missing_glyphs(a.path, used_chars)
         if miss:
             report.missing_glyphs[a.rel] = miss
             report.warnings.append(
@@ -119,6 +133,7 @@ def _analyze_project(game: Path, progress) -> tuple[AnalysisReport, str]:
     # 跨平台大小写一致性体检（Windows 不报错，Linux/Mac/Android 直接崩溃）
     mismatches = analyzer.find_case_mismatches(str(game), ref_index)
     if mismatches:
+        report.case_mismatch_total = len(mismatches)
         report.case_mismatches = [
             {"ref": m["referenced"], "actual": m["actual"],
              "script": m["script"], "line": m["line"]}

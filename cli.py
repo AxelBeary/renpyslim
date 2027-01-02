@@ -412,6 +412,20 @@ def _finish_analyze(payload: dict, args) -> int:
     return _ok(out)
 
 
+def _summary_overlaps_input(summary_path: str, input_path: Path) -> bool:
+    """判断 Markdown 摘要目标路径是否会覆盖输入文件或落入输入目录树内。"""
+    out_real = os.path.realpath(summary_path)
+    in_real = os.path.realpath(str(input_path))
+    if out_real == in_real:
+        return True
+    if input_path.is_dir():
+        try:
+            return os.path.commonpath([in_real, out_real]) == in_real
+        except ValueError:
+            return False
+    return False
+
+
 def cmd_analyze(args) -> int:
     """只读分析。真正的分析逻辑在 rtools.analysis（与 Web 共用一份实现）。"""
     max_total_mb = getattr(args, "max_total_mb", None)
@@ -422,6 +436,11 @@ def cmd_analyze(args) -> int:
     path = Path(args.path)
     if not path.exists():
         return _fail(f"路径不存在：{args.path}")
+
+    summary_path = getattr(args, "markdown_summary", None)
+    if summary_path and _summary_overlaps_input(summary_path, path):
+        return _fail(
+            "--markdown-summary 不能指向被分析的输入文件或输入目录内部，请指定外部路径")
 
     # APK 自动识别：只读预分析，不解包、不生成工作目录、不改原包。
     # 显式传 project/dist 时按“apk 优先”纠正并警告（与压缩包输入口径一致）。

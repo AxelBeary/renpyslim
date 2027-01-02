@@ -72,7 +72,7 @@ def test_analyze_without_gates_omits_gate_fields(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# --max-total-mb 参数前置校验与工程/APK 体积闸门
+# --max-total-mb 参数前置校验、防覆盖与工程/APK 体积闸门
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("bad_value", ["0", "-5", "nan", "inf", "-inf"])
@@ -90,6 +90,42 @@ def test_invalid_max_total_mb_fails_before_scan(tmp_path, monkeypatch, capsys, b
     assert rc == 1
     assert data["ok"] is False
     assert "--max-total-mb" in data["error"]
+
+
+def test_huge_max_total_mb_does_not_overflow(tmp_path, capsys):
+    import cli
+
+    proj = _make_project(tmp_path)
+    rc = cli.main(["analyze", str(proj), "--max-total-mb=1e308"])
+    data = _stdout_json(capsys)
+    assert rc == 0
+    assert data["ok"] is True
+    assert data["gate"]["passed"] is True
+    assert data["gate"]["checks"][0]["budget_bytes"] is None
+
+
+def test_markdown_summary_rejects_input_overlap(tmp_path, monkeypatch, capsys):
+    import cli
+
+    proj = _make_project(tmp_path)
+    apk_path = _make_apk(tmp_path)
+    monkeypatch.setattr(
+        cli.analysis,
+        "analyze_input",
+        lambda *a, **kw: pytest.fail("重叠摘要路径不应进入扫描"),
+    )
+
+    rc = cli.main(["analyze", str(proj), "--markdown-summary", str(proj / "game" / "summary.md")])
+    data = _stdout_json(capsys)
+    assert rc == 1
+    assert data["ok"] is False
+    assert "--markdown-summary" in data["error"]
+
+    rc = cli.main(["analyze", str(apk_path), "--markdown-summary", str(apk_path)])
+    data = _stdout_json(capsys)
+    assert rc == 1
+    assert data["ok"] is False
+    assert "--markdown-summary" in data["error"]
 
 
 def test_project_max_total_mb_pass_and_fail_records_history(tmp_path, capsys):
@@ -141,18 +177,19 @@ def test_apk_max_total_mb_uses_apk_size(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# --fail-on-missing-glyphs：缺字检测、图标字体保护与 toml exclude
+# --fail-on-missing-glyphs：端到端通过/失败、图标字体、排除与损坏字体
 # ---------------------------------------------------------------------------
 
 def test_missing_glyphs_gate_fails_and_passes(tmp_path, capsys):
     import cli
 
-    # 仅含基础 ASCII，不含“雪”
-    proj_miss = _make_project(tmp_path / "miss", script='label start:\n    "雪"\n')
-    fonts_dir = proj_miss / "game" / "fonts"
-    fonts_dir.mkdir()
     ascii_chars = [chr(c) for c in range(0x20, 0x7F)]
-    _build_minimal_ttf(fonts_dir / "body.ttf", ascii_chars)
+
+    # 仅含基础 ASCII，不含脚本字符“雪” → 必须失败
+    proj_miss = _make_project(tmp_path / "miss", script='label start:\n    "雪"\n')
+    fonts_miss = proj_miss / "game" / "fonts"
+    fonts_miss.mkdir()
+    _build_minimal_ttf(fonts_miss / "body.ttf", ascii_chars)
 
     rc = cli.main(["analyze", str(proj_miss), "--fail-on-missing-glyphs"])
     fail_data = _stdout_json(capsys)
@@ -162,30 +199,34 @@ def test_missing_glyphs_gate_fails_and_passes(tmp_path, capsys):
     assert "fonts/body.ttf" in fail_data["report"]["missing_glyphs"]
     assert "雪" in fail_data["report"]["missing_glyphs"]["fonts/body.ttf"]
 
-    # 使用单字体且包含脚本文字的“通过”用例：关闭 base_text 兜底干扰，
-    # 验证 analyze 在字体覆盖 slim_chars 时放行
-    from rtools import ci_gate
+    # 端到端通过：ASCII 字体覆盖脚本 "hello"，不得因未使用的默认 CJK 回退字符误报
+    proj_ok = _make_project(tmp_path / "ok", script='label start:\n    "hello"\n')
+    fonts_ok = proj_ok / "game" / "fonts"
+    fonts_ok.mkdir()
+    _build_minimal_ttf(fonts_ok / "body.ttf", ascii_chars)
 
-    clean_payload = {
-        "mode": "project",
-        "report": {"mode": "project", "total_size": 1024, "missing_glyphs": {}},
-    }
-    clean_gate = ci_gate.evaluate_analyze_gates(
-        clean_payload, fail_on_missing_glyphs=True)
-    assert clean_gate["passed"] is True
-    assert clean_gate["checks"][0]["status"] == "pass"
+    rc = cli.main(["analyze", str(proj_ok), "--fail-on-missing-glyphs"])
+    ok_data = _stdout_json(capsys)
+    assert rc == 0
+    assert ok_data["ok"] is True
+    assert ok_data["report"]["missing_glyphs"] == {}
+    assert ok_data["gate"]["passed"] is True
+    assert ok_data["gate"]["checks"][0]["status"] == "pass"
 
 
 def test_icon_font_and_excluded_font_do_not_trigger_missing_glyphs(tmp_path, capsys):
     import cli
 
-    proj = _make_project(tmp_path, script='label start:\n    "雪"\n')
+    proj = _make_project(
+        tmp_path,
+        script='define gui.text_font = "fonts/excluded.ttf"\nlabel start:\n    "雪"\n',
+    )
     fonts_dir = proj / "game" / "fonts"
     fonts_dir.mkdir()
     # 图标字体：大量私用区码位（满足 font_guard ICON_MIN_GLYPHS / ICON_MIN_RATIO）
     icon_chars = [chr(0xE000 + i) for i in range(40)]
     _build_minimal_ttf(fonts_dir / "icons.ttf", icon_chars)
-    # 普通文本字体但在 renpyslim.toml 里显式排除
+    # 普通文本字体但在 renpyslim.toml 里显式排除：仍须保留在 font_usage 中
     _build_minimal_ttf(fonts_dir / "excluded.ttf", [chr(c) for c in range(0x20, 0x7F)])
     (proj / "renpyslim.toml").write_text(
         'exclude = ["fonts/excluded.ttf"]\n', encoding="utf-8"
@@ -196,7 +237,39 @@ def test_icon_font_and_excluded_font_do_not_trigger_missing_glyphs(tmp_path, cap
     assert rc == 0
     assert data["ok"] is True
     assert data["report"]["missing_glyphs"] == {}
+    assert "fonts/excluded.ttf" in data["report"]["font_usage"]
+    assert data["report"]["font_usage"]["fonts/excluded.ttf"]["refs"] >= 1
     assert data["gate"]["passed"] is True
+
+
+def test_unreadable_font_fails_missing_glyphs_gate(tmp_path, capsys):
+    import cli
+
+    proj = _make_project(tmp_path, script='label start:\n    "hello"\n')
+    fonts_dir = proj / "game" / "fonts"
+    fonts_dir.mkdir()
+    (fonts_dir / "broken.ttf").write_bytes(b"NOT A REAL FONT")
+
+    rc = cli.main(["analyze", str(proj), "--fail-on-missing-glyphs"])
+    data = _stdout_json(capsys)
+    assert rc == 1
+    assert data["ok"] is False
+    assert data["gate_failed"] is True
+    assert "fonts/broken.ttf" in data["report"]["unreadable_fonts"]
+    assert "fonts/broken.ttf" in data["gate"]["checks"][0]["unreadable_fonts"]
+
+
+def test_malformed_renpyslim_toml_returns_clean_error(tmp_path, capsys):
+    import cli
+
+    proj = _make_project(tmp_path)
+    (proj / "renpyslim.toml").write_text("[invalid toml", encoding="utf-8")
+
+    rc = cli.main(["analyze", str(proj)])
+    data = _stdout_json(capsys)
+    assert rc == 1
+    assert data["ok"] is False
+    assert "renpyslim.toml" in data["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -230,19 +303,20 @@ def test_project_only_gates_skipped_on_dist_and_apk(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------------------
-# --fail-on-case-mismatch
+# --fail-on-case-mismatch：覆盖所有资源扩展名并保留完整总数
 # ---------------------------------------------------------------------------
 
-def test_case_mismatch_gate_fails_on_project(tmp_path, capsys):
+def test_case_mismatch_gate_covers_mkv_and_full_total(tmp_path, capsys):
     import cli
+    from rtools import ci_gate
 
     proj = _make_project(
         tmp_path,
-        script='label start:\n    scene expression "images/BG.png"\n    return\n',
+        script='label start:\n    movie "videos/Intro.mkv"\n    return\n',
     )
-    img_dir = proj / "game" / "images"
-    img_dir.mkdir()
-    (img_dir / "bg.png").write_bytes(b"IMG")
+    vid_dir = proj / "game" / "videos"
+    vid_dir.mkdir()
+    (vid_dir / "intro.mkv").write_bytes(b"MKV")
 
     rc = cli.main(["analyze", str(proj), "--fail-on-case-mismatch"])
     data = _stdout_json(capsys)
@@ -251,11 +325,38 @@ def test_case_mismatch_gate_fails_on_project(tmp_path, capsys):
     assert data["gate_failed"] is True
     assert data["gate"]["checks"][0]["name"] == "case_mismatch"
     assert data["gate"]["checks"][0]["status"] == "fail"
-    assert data["report"]["case_mismatches"]
+    assert data["report"]["case_mismatch_total"] == 1
+    assert data["report"]["case_mismatches"][0]["actual"] == "videos/intro.mkv"
+
+    capped_payload = {
+        "mode": "project",
+        "report": {
+            "mode": "project",
+            "total_size": 100,
+            "case_mismatches": [{"ref": "A.png", "actual": "a.png"}] * 100,
+            "case_mismatch_total": 142,
+            "missing_glyphs": {"fonts/a.ttf": ["字"] * 50},
+            "unreadable_fonts": ["fonts/corrupt.ttf"],
+            "entries": [],
+        },
+    }
+    gate = ci_gate.evaluate_analyze_gates(
+        capped_payload,
+        fail_on_missing_glyphs=True,
+        fail_on_case_mismatch=True,
+    )
+    assert gate["passed"] is False
+    assert "50+" in gate["checks"][0]["detail"]
+    assert "142" in gate["checks"][1]["detail"]
+    md = ci_gate.render_markdown_summary(capped_payload, gate=gate)
+    assert "| 大小写错配数 | 142 |" in md
+    assert "| `fonts/a.ttf` | 50+ |" in md
+    assert "### 无法解析的字体" in md
+    assert "fonts/corrupt.ttf" in md
 
 
 # ---------------------------------------------------------------------------
-# --markdown-summary：通过与失败都落盘，并安全转义恶意字符
+# --markdown-summary：通过与失败都落盘，并安全转义恶意字符与链接/图片
 # ---------------------------------------------------------------------------
 
 def test_markdown_summary_written_on_pass_and_fail_with_escaping(tmp_path, capsys):
@@ -294,7 +395,7 @@ def test_markdown_summary_written_on_pass_and_fail_with_escaping(tmp_path, capsy
     fail_text = md_fail.read_text(encoding="utf-8")
     assert "❌ 未通过" in fail_text
 
-    evil_name = "bad|name`<script>\nline2"
+    evil_name = "bad|name`![img](https://evil.test/x.png)[link](https://evil.test)<script>\nline2"
     rendered = ci_gate.render_markdown_summary(
         {
             "mode": "project",
@@ -313,4 +414,8 @@ def test_markdown_summary_written_on_pass_and_fail_with_escaping(tmp_path, capsy
     )
     assert "<script>" not in rendered
     assert "&lt;script&gt;" in rendered
-    assert "bad\\|name\\`&lt;script&gt; line2" in rendered
+    assert "[img](" not in rendered
+    assert "[link](" not in rendered
+    assert "\\[img\\](https://evil.test/x.png)" in rendered
+    assert "\\[link\\](https://evil.test)" in rendered
+    assert "bad\\|name\\`!" in rendered
