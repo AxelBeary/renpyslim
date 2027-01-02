@@ -98,7 +98,7 @@ Linux 3.13 在单独的步骤安装仅用于 CI 的工具，不打入 Windows �
 ```
 python -m pip install hypothesis==6.179.0 playwright==1.66.1 pyright==1.1.414
 python -m playwright install --only-shell chromium
-python -m pyright rtools/remap.py rtools/config.py rtools/models.py rtools/report_html.py
+python -m pyright rtools/remap.py rtools/config.py rtools/models.py rtools/report_html.py rtools/ci_gate.py
 python -m pytest -q tests/extended_checks.py
 ```
 

@@ -865,48 +865,7 @@ def _run_jobs(p: Progress, stage: str, jobs: list,
 # 模式 A：工程优化
 # ===========================================================================
 
-def _font_slim_plan(rel: str, build_chars: set, buckets: dict,
-                    tag_buckets: dict, scope_langs,
-                    ref_index, cs,
-                    tainted_keys: set | None = None) -> tuple[set, str]:
-    """单字体瘦身计划：(字符集, 模式)。三档精度，拿不准就保守。
-
-    瘦身永远按“多语言大包”口径（build_chars = 全语言合集），
-    语言级的精确靠逐字体定向实现。
-    红线：引用的静态坐标只是服务范围的必要证据而非充分证据，
-    任何拿不准都必须回退全量，绝不剃掉可能显示的字。
-
-    precise     —— 所有引用都落在闭合的 {font=…} 行内标签里、归属到了字符、
-                   且标签体不含 [插值]：只留实际显示过的字 + 保底集；
-    lang_scoped —— 字体引用只出现在部分语言的翻译目录里（tl 外零引用）：
-                   收窄到这些语言 + 主剧本桶（未翻译字符串仍会以该字体
-                   渲染原文，主剧本字符绝不能丢）；
-    global      —— 拿不准（主对话字体/混合引用/归属不可知）：
-                   保留全语言字符集。
-    """
-    base_text = {c for c in cs.base_text()}
-    tagged, total = ref_index.refs_in_font_tags(rel)
-    if total > 0 and tagged == total:
-        merged_map: dict[str, set[str]] = {}
-        for lang_map in tag_buckets.values():
-            for key, got in lang_map.items():
-                merged_map.setdefault(key, set()).update(got)
-        attributed = charset.tag_chars_for_font(rel, merged_map)
-        # 有任一标签体带插值的字体不进精确档：插值处运行时显示什么无法静态预知，
-        # 只留字面字符必出方框（聊天系统/动态称号类游戏常见）。
-        tainted = bool(tainted_keys) and charset.font_keys_match(rel, tainted_keys)
-        if attributed and not tainted:
-            return attributed | base_text, "precise"
-    if scope_langs is not None and charset.BASE_BUCKET not in scope_langs:
-        # 语言定向仅对“只被部分语言翻译引用、tl 外零引用”的字体生效；
-        # 含 base 引用（主剧本/菜单/样式定义）的字体可能服务任何语言，禁止收窄。
-        # 即便收窄，也永远并入主剧本桶：翻译不完整时未翻译串仍用该字体渲染原文。
-        scoped = set(base_text) | set(buckets.get(charset.BASE_BUCKET, set()))
-        for l in scope_langs:
-            scoped |= buckets.get(l, set())
-        if scoped < build_chars:
-            return scoped, "lang_scoped"
-    return build_chars, "global"
+_font_slim_plan = charset.plan_font_charset
 
 
 def _font_subset_enabled(options, preset) -> bool:
@@ -1146,6 +1105,7 @@ def run_project(project_dir: str, options: OptimizeOptions,
                 f"{a.rel}：脚本用到了 {len(miss)} 个该字体里没有的字，"
                 f"如「{''.join(miss[:12])}」等——这些字会显示方框（除非配置了回退字体），"
                 "与瘦身无关，瘦身前就存在。")
+    report.missing_glyphs = dict(missing_glyphs)
     # 失败计数（BACKLOG B3：报告口径诚实化）；第二波：skipped 单独分桶，
     # “压完没变小/格式不支持”不再混入失败（旧版一律记 failed 导致失败数虚高）
     failed = {"image": 0, "audio": 0, "video": 0, "font": 0}

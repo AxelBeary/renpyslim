@@ -279,7 +279,14 @@ def find_case_mismatches(game_dir: str, ref_index) -> list[dict]:
                 continue
             actual_by_lower[rel.lower()] = rel
 
-    pat = re.compile(r'["\']([^"\'\n]+?\.(?:png|jpg|jpeg|webp|ogg|opus|mp3|wav|mp4|webm|ttf|otf))["\']', re.I)
+    from .models import AUDIO_EXTS, FONT_EXTS, IMAGE_EXTS, VIDEO_EXTS
+    exts = sorted(
+        (IMAGE_EXTS | AUDIO_EXTS | VIDEO_EXTS | FONT_EXTS),
+        key=len,
+        reverse=True,
+    )
+    ext_alt = "|".join(re.escape(e.lstrip(".")) for e in exts)
+    pat = re.compile(rf'["\']([^"\'\n]+?\.(?:{ext_alt}))["\']', re.I)
     mismatches: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for script, lines in getattr(ref_index, "files", {}).items():

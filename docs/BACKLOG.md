@@ -371,3 +371,9 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 | D75 | D17 复测发现重复翻译 | 只保留实际改写引用的反编译副本，不删用户源码。原有 1,813 条与新增 49 条映射均已在游戏自带引擎读通 |
 | D76 | 字体未缩小误记失败 | 工程、成品和 APK 保留原文件并按跳过处理，真正的异常仍报失败 |
 | D77 | 暂停 macOS 自动检查 | 移出每日夜跑，取消 PR 自动测试和版本标签试构建，保留两个手动工作流。Windows 和 Linux 照常运行 |
+
+## 二十四、2027-01-02 CLI CI/CD 体积预算闸门与 Markdown 摘要
+
+| # | 事项 | 结果 | 状态 |
+|---|---|---|---|
+| D78 | `analyze` CI/CD 闸门与 Markdown 摘要（路线图 §2.2.5） | 抽取 `charset.plan_font_charset` 为唯一实现（`pipeline._font_slim_plan` 改为别名）；工程只读分析 `AnalysisReport` 补齐 `missing_glyphs`（跳过图标/符号字体与 `renpyslim.toml` 排除字体）；新增通过 Pyright 严格检查的 `rtools/ci_gate.py`（已并入 Linux 3.13 CI Pyright 检查）；CLI `analyze` 接入 `--max-total-mb`、`--fail-on-missing-glyphs`、`--fail-on-case-mismatch`、`--markdown-summary`（未传时输出字段完全兼容旧版，失败保留完整报告并置 `gate_failed: true`、exit 1、历史记 `failed`；`dist`/`apk` 下仅工程可用项诚实标 `skipped`；Markdown 表格单元格转义防注入）。回归测试见 `tests/test_ci_gates.py`。 | ✅ |
