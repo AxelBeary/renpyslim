@@ -25,6 +25,12 @@
 | `RenPySlim.exe` | 32,750,524 | `5d0ba530a92768ee69c23d738ee14946d5ed71331f995b2677ca5882152aed01` |
 | `SHA256SUMS.txt` | 166 | `f0897953c9d60ee15320db2370bc191b532a2b3f6bd88037d15b442423ef7491` |
 
+### 2027-01-02 D66 闭环（Pillow 13.1.0 升级）
+
+- PyPI 发布 `pillow==13.1.0`，修复 `GHSA-rr9w-vmjp-9cg9` / `CVE-2026-137940`（Dependabot #48）。已抬高 `requirements.txt` 下限、`requirements-lock.txt`（仅替换 Pillow 条目，含全部 84 个唯一制品 SHA-256）、`pyproject.toml` 运行时与开发依赖下限、`tests/test_deps_lock.py` 的 `SECURITY_BASELINE["pillow"]` 至 `13.1.0`，并新增 `pyproject.toml` 下限守卫测试。
+- 删除过渡防护 `rtools/pillow_guard.py` 及其在 `image_optimizer.py`、`scanner.py`、`rpa.py` 的三处调用；以 `tests/test_pillow_security.py` 替代 `tests/test_pillow_guard.py`。同步更新 `SECURITY.md`（支持版本表抬至 `0.23.x` / `0.22.x`）、`BACKLOG.md`、`ARCHITECTURE.md`、`THIRD_PARTY_NOTICES.md` 与 [安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)。
+- 本地独立 venv（Linux / Python 3.12.16 / Pillow 13.1.0）验证：`pytest tests -q` **892 passed / 8 skipped / 1 warning**（既有重复 ZIP 告警）；`pip check`、Pillow `--require-hashes` 干跑、OSV 全量 45 包扫描（**0 漏洞**）、Ruff `F,E9`、`node --check`、`tests/ui_workflows.cjs` 及 CLI 冒烟均通过。尚未升版本号或打新标签。
+
 ## v0.23.0（2026-12-28）
 
 本版在 v0.22.0 基础上新增：Windows 设置页 **Ren'Py SDK / FFmpeg 一键下载安装**（只装受管目录，不改 PATH/注册表；Ren'Py 官方 checksums 用内置 OpenPGP 公钥验签，FFmpeg 取 Gyan.dev 完整构建并与 GitHub 资产摘要、Microsoft WinGet 仓库安装清单互核，不再逐版本固定哈希；八语免责声明与错误码、任务队列、取消、Defender 扫描、Mark-of-the-Web、回滚）；并完成安全告警整改（Pillow ImageMath 过渡防护、卸载接口不泄露异常原文、测试 URL 主机解析）。

@@ -6,13 +6,12 @@
 # 分工：ci.yml 装最新（当上游破坏性发布的 canary）；release.yml 按
 # requirements-lock.txt 冻结（exe 构建可复现）；抬下限由人工在发版周期统一做，
 # Dependabot 只推安全更新（原因见 .github/dependabot.yml 注释）。
-pillow>=13.0.0      # 12.3.0 及以下已知 CVE 全部由 13.0.0 修复（CVE-2026-59205/59204/59200/59199
+pillow>=13.1.0      # 12.3.0 及以下已知 CVE 全部由 13.0.0 修复（CVE-2026-59205/59204/59200/59199
                     # 加 CVE-2026-112xxx 一批 critical/high）；13.0 放弃 Python 3.10 支持，但 fonttools
                     # 已要求 3.11+，故不抬高源码运行下限
-                    # 2026-12-28：Pillow<=13.0.0 的 GHSA-rr9w-vmjp-9cg9（ImageMath mode-I
-                    # INT32_MIN/-1 SIGFPE）上游定于 13.1.0 修复，尚未发布；过渡防护见
-                    # rtools/pillow_guard.py。13.1.0 上架后抬下限、更新 lock 与
-                    # SECURITY_BASELINE，并删除该防护。
+                    # 2027-01-02：13.1.0 已发布并修复 GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940
+                    # （ImageMath mode-I INT32_MIN/-1 与 %-1 SIGFPE）；已抬高下限、lock 与
+                    # SECURITY_BASELINE，并移除过渡防护 rtools/pillow_guard.py。
 fonttools>=4.66.1   # 4.66 起要求 Python 3.11+，即源码运行的下限由它定
 fastapi>=0.143.0
 uvicorn>=0.54.0

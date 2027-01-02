@@ -16,7 +16,6 @@ from .models import (
 from .procutil import run_quiet
 from .utils import safe_join
 from . import rpa
-from .pillow_guard import install_pillow_guard
 from . import toolpath
 
 ASSET_EXTS = IMAGE_EXTS | AUDIO_EXTS | VIDEO_EXTS | FONT_EXTS
@@ -98,7 +97,6 @@ def _probe_media(path: str) -> tuple[Optional[float], Optional[int]]:
 def _image_size(path: str) -> tuple[Optional[int], Optional[int]]:
     try:
         from PIL import Image
-        install_pillow_guard()
         with Image.open(path) as im:
             return im.width, im.height
     except Exception:
@@ -109,7 +107,6 @@ def _image_size_bytes(data: bytes) -> tuple[Optional[int], Optional[int]]:
     import io
     try:
         from PIL import Image
-        install_pillow_guard()
         with Image.open(io.BytesIO(data)) as im:
             return im.width, im.height
     except Exception:

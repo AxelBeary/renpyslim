@@ -83,3 +83,30 @@ CodeQL 仍按不安全 URL 子串判断报告。修复为
 - CodeQL #44/#45：已修复并随 `5d08d35` 推送；2026-12-28 核对时 open 代码扫描告警为 0（已完成重扫关闭）。
 - Dependabot #48：在 Pillow 13.1.0 发布并升级前保持 open；不要以“代码不可达”为由关闭，
   以免未来新增 ImageMath 调用时失去提醒。
+
+## 六、2027-01-02 闭环：Pillow 13.1.0 升级与移除过渡防护
+
+PyPI 于 2027-01-02 正式发布 `pillow==13.1.0`（含全部 84 个制品），修复
+`GHSA-rr9w-vmjp-9cg9` / `CVE-2026-137940`。升级清单 5 项已全部完成：
+
+1. `requirements.txt`：`pillow>=13.0.0` 抬到 `pillow>=13.1.0`，同步清理过渡防护备注；
+2. `requirements-lock.txt`：仅替换 `pillow==13.0.0` 条目为 `pillow==13.1.0` 及全部
+   84 个唯一制品 SHA-256（保留其余 44 个跨平台锁定包），`pip install --dry-run
+   --ignore-installed --no-deps --require-hashes` 校验通过；
+3. `tests/test_deps_lock.py`：`SECURITY_BASELINE["pillow"]` 抬到 `13.1.0`，并新增
+   `test_pyproject_dependencies_meet_security_baseline()` 同步约束 `pyproject.toml`；
+   `pyproject.toml` 的运行时与开发依赖下限已同步对齐；
+4. 已删除 `rtools/pillow_guard.py` 及 `image_optimizer.py`、`scanner.py`、`rpa.py`
+   中的三处调用；以 `tests/test_pillow_security.py` 替代 `tests/test_pillow_guard.py`，
+   校验已安装版本 `>=13.1.0`、子进程执行 mode-I `INT32_MIN % -1` 与 `INT32_MIN / -1`
+   不触发 SIGFPE、以及过渡模块已移除；
+5. 已同步 `BACKLOG.md`、`SECURITY.md`、`ARCHITECTURE.md`、`THIRD_PARTY_NOTICES.md`
+   与 `STATUS.md`；合入 `main` 后 Dependabot #48 将随锁定版本更新自动关闭。
+
+**验证（Linux 独立 venv，Python 3.12.16，Pillow 13.1.0）**：
+
+- `pytest tests -q`：**892 passed, 8 skipped, 1 warning, 0 failed**（72.74s，警告来自既有用例故意构造的重复 ZIP 条目）；
+- `pip check`：`No broken requirements found.`；
+- OSV 批量漏洞扫描（`requirements-lock.txt` 全部 45 个锁定包）：**0 个漏洞**；
+- `ruff check --select F,E9`、`node --check`（`app.js` / `i18n.js`）、`node tests/ui_workflows.cjs` 全部通过；
+- CLI 冒烟：`cli.py --version`（`renpyslim 0.23.1`）、`cli.py env`（`ok: true`）通过。
