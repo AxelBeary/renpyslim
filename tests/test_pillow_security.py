@@ -19,15 +19,23 @@ def test_pillow_version_fixes_imagemath_cve():
 
 
 def test_pillow_imagemath_int32_min_overflow_is_safe():
-    """子进程执行 mode-I INT32_MIN 与 -1 的取模及整除，不应触发 SIGFPE。"""
+    """子进程执行 mode-I INT32_MIN 与 -1 的取模及整除，不应触发 SIGFPE 且回调必须实际执行。"""
     code = (
         "from PIL import Image, ImageMath\n"
         "a = Image.new('I', (1, 1), -2**31)\n"
         "b = Image.new('I', (1, 1), -1)\n"
-        "rem = ImageMath.lambda_eval(lambda args: args['a'] % args['b'], a=a, b=b)\n"
+        "calls = []\n"
+        "def _mod(args):\n"
+        "    calls.append('mod')\n"
+        "    return args['a'] % args['b']\n"
+        "def _div(args):\n"
+        "    calls.append('div')\n"
+        "    return args['a'] / args['b']\n"
+        "rem = ImageMath.lambda_eval(_mod, a=a, b=b)\n"
         "assert rem.getpixel((0, 0)) == 0, rem.getpixel((0, 0))\n"
-        "quot = ImageMath.lambda_eval(lambda args: args['a'] / args['b'], a=a, b=b)\n"
-        "assert quot is not None\n"
+        "quot = ImageMath.lambda_eval(_div, a=a, b=b)\n"
+        "assert quot.getpixel((0, 0)) == -2**31, quot.getpixel((0, 0))\n"
+        "assert calls == ['mod', 'div'], calls\n"
         "print('FIXED_SAFE')\n"
     )
     proc = subprocess.run(
