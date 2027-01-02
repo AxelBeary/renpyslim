@@ -22,7 +22,7 @@ These libraries are bundled inside the distributed executable
 Exact pinned versions — every transitive dependency and the PyInstaller build
 tool included — live in
 [`requirements-lock.txt`](../requirements-lock.txt); the released exe is built
-against that frozen set (`release.yml` installs with `-c`). 逐条精确版本以仓库
+against that frozen set (`release.yml` installs with `-r`). 逐条精确版本以仓库
 根目录的 `requirements-lock.txt` 为准（exe 即按该冻结清单构建），本表只记大版本。
 
 **pystray (LGPL-3.0) compliance / 合规说明**: pystray is a separately

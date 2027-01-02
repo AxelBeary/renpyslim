@@ -352,14 +352,14 @@ macOS 一条按 10x 计费；只改文档也照样全跑。
 
 | # | 事项 | 结果 | 状态 |
 |---|---|---|---|
-| D66 | Dependabot #48（Pillow ImageMath） | `GHSA-rr9w-vmjp-9cg9` / `CVE-2026-137940`，影响 `pillow<=13.0.0`，修复版 13.1.0 尚未发布；上游修复 PR python-pillow/Pillow#10641 已合并。核实仓库、Pillow 内部与已安装依赖均不使用 ImageMath，当前无代码路径可达。新增 `rtools/pillow_guard.py`：Pillow <13.1.0 时在 `image_optimizer` / `rpa` / `scanner` 使用 PIL 的入口屏蔽 ImageMath 公开 API，≥13.1.0 自动失效；`requirements.txt` 与 `tests/test_deps_lock.py` 登记升级清理清单。 | ⚠️ 临时缓解；Dependabot #48 待 13.1.0 |
+| D66 | Dependabot #48（Pillow ImageMath） | `GHSA-rr9w-vmjp-9cg9` / `CVE-2026-137940`，影响 `pillow<=13.0.0`。2026-12-28 临时新增 `rtools/pillow_guard.py` 屏蔽未使用的 ImageMath 入口；2027-01-02 Pillow 13.1.0 发布后，已抬高 `requirements.txt` 下限、`requirements-lock.txt`（84 个制品 SHA-256）、`SECURITY_BASELINE["pillow"]` 与 `pyproject.toml` 下限至 `13.1.0`，删除 `rtools/pillow_guard.py` 及其三处调用，并用 `tests/test_pillow_security.py` 验证修复版本与 `INT32_MIN` 边界。 | ✅（2027-01-02 已升级 13.1.0 并移除过渡防护） |
 | D67 | CodeQL #44（异常文本回传） | `POST /api/env/uninstall` 不再把 `str(DepInstallError)` 回传；异常只写服务端日志，响应固定中文文案 + `error_code=dep_uninstall_failed`（其他语言沿用模板）。新增回归测试 `test_api_uninstall_error_hides_exception_detail`。 | ✅（已推送，CodeQL 重扫关闭） |
 | D68 | CodeQL #45（URL 子串判断） | `tests/test_depinstall.py` 的下载回退桩改用 `urllib.parse.urlsplit(req.full_url).hostname == "www.renpy.org"`；运行时代码无同类写法。 | ✅（已推送，CodeQL 重扫关闭） |
 | D69 | 复核、证据与文档 | 全量 **902 passed, 23 skipped, 1 warning, 0 failed**（收集 925 条，新增 13 条安全回归）；`uvx pip-audit -r requirements-lock.txt` 只有 Pillow 这一条且无修复版本；ruff、node --check、ui_workflows、pip check 通过。新增 [安全告警排查记录](AUDIT-2026-12-28-SECURITY-ALERTS.md)，同步 SECURITY / STATUS / ARCHITECTURE / requirements 备注。 | ✅（v0.23.0） |
 
 ## 二十三、2026-12-31 v0.23.1（已发布）
 
-#49 与 #50 已合并，涵盖依赖安装、校验及回滚、归档读写、引用查找、任务与界面性能。D66 等上游修复版发布后再升级与移除过渡保护。
+#49 与 #50 已合并，涵盖依赖安装、校验及回滚、归档读写、引用查找、任务与界面性能。D66 已于 2027-01-02 Pillow 13.1.0 发布后完成升级并移除过渡防护。
 
 | # | 事项 | 处理结果 |
 |---|---|---|

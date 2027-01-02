@@ -4,9 +4,9 @@
 
 | Version / 版本 | Supported / 支持状态 |
 |---|---|
-| 0.19.x | ✅ 接收安全报告 receiving security reports |
-| 0.18.x | ⚠️ 仅按需回移修复，请升级到 0.19.x fixes backported case-by-case; please upgrade |
-| < 0.18 | ❌ 请升级 please upgrade |
+| 0.23.x | ✅ 接收安全报告 receiving security reports |
+| 0.22.x | ⚠️ 仅按需回移修复，请升级到 0.23.x fixes backported case-by-case; please upgrade |
+| < 0.22 | ❌ 请升级 please upgrade |
 
 ## 报告漏洞 / Reporting a Vulnerability
 
@@ -49,13 +49,11 @@
   下载内容会在临时目录被实际执行版本命令自检后才落位（不运行安装器）。可用时先调用 Windows
   Defender 扫描（报毒即中止；扫描器不可用/出错则跳过），自检通过后给最终 exe/dll/pyd 写
   Mark-of-the-Web 来源标记，再换入。这些措施都是提高门槛，不保证第三方软件绝对安全。
-- 依赖漏洞处置（2026-12-28）：Pillow <=13.0.0 的 GHSA-rr9w-vmjp-9cg9
-  （CVE-2026-137940，ImageMath 对 mode-I 图像除/模 -1 触发硬件异常）修复版 13.1.0
-  尚未发布。本工具运行时代码不使用 ImageMath（源码与已安装依赖均已核对），并在
-  Pillow <13.1.0 时由 `rtools/pillow_guard.py` 屏蔽 ImageMath 的两个公开入口；
-  Pillow >=13.1.0 时自动失效。13.1.0 发布后必须抬 `requirements.txt` 下限、重生成
-  `requirements-lock.txt`、更新 `tests/test_deps_lock.py` 的 SECURITY_BASELINE、删除该防护；
-  在此之前 Dependabot #48 保持打开。独立 `pip-audit` 扫描锁文件仅命中这一条。
+- 依赖漏洞处置（2027-01-02 更新）：Pillow <=13.0.0 的 GHSA-rr9w-vmjp-9cg9
+  （CVE-2026-137940，ImageMath 对 mode-I 图像除/模 -1 触发硬件异常）已由 Pillow 13.1.0
+  修复。已将 `requirements.txt` 下限、`pyproject.toml` 下限、`requirements-lock.txt`
+  （含全部 84 个制品 SHA-256）及 `tests/test_deps_lock.py` 的 `SECURITY_BASELINE`
+  抬升至 `13.1.0`，并移除过渡防护 `rtools/pillow_guard.py` 及其三处调用。
 - 一键下载前的免责声明弹窗与勾选是界面门禁；写接口的 `disclaimer_ack` 字段只是调用方自报的确认位，
   有会话令牌的脚本可以直接设为 `true`，服务端无法证明有人看过弹窗
 - 写接口需要会话令牌（v0.19.0 起）：`main.py` 启动界面时生成一次性令牌，经 URL

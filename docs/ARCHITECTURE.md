@@ -76,8 +76,6 @@ rtools/            核心引擎（不依赖 Web/CLI，可独立调用与测试�
   openpgp.py       极窄 OpenPGP clearsign 验签器（RSA + SHA-2，固定公钥指纹）
   renpy_release.py 内嵌 Ren'Py 发布公钥/指纹与 checksums 校验入口
   winget_manifest.py WinGet installer YAML 的窄解析器（只取校验所需字段）
-  pillow_guard.py  Pillow <13.1.0 的 ImageMath 过渡屏蔽（GHSA-rr9w-vmjp-9cg9）；
-                    修复版发布后随下限抬升一起删除（当前源码不使用 ImageMath）
   archives.py      zip/7z/RAR/tar 系解压（GBK 中文名还原、密码编码重试、安全解压）、
                    成品定位、回包（跟随输入格式）、zip/tar 执行位往返（POSIX）
   packager.py      SDK 发现、官方打包调度（平台非空/合法校验）、RPA 归档配置注入、用户配置

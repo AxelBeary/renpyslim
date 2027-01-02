@@ -28,8 +28,10 @@ lockfile，于是出现两个只有跑起来才会发现的洞——
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
+from packaging.requirements import Requirement
 from packaging.version import InvalidVersion, Version
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,11 +45,10 @@ MANIFESTS = ("requirements.txt", "requirements-dev.txt")
 # 未修 CVE（6 critical / 24 high，含 FPX 堆溢出、Ghostscript 参数注入 RCE、
 # TIFF 编码器越界等），首个修复版即 13.0.0；本工具直接 Image.open() 他人游戏
 # 素材，正是这些洞的攻击面。上游若再出修复版，抬下限的同时记得改这里。
-# 2026-12-28：GHSA-rr9w-vmjp-9cg9（ImageMath SIGFPE）修复版 13.1.0 尚未
-# 发布，底线暂留 13.0.0；过渡防护在 rtools/pillow_guard.py。13.1.0 上架后
-# 抬此底线并删除防护（requirements.txt 同处有提醒）。
+# 2027-01-02：GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940（ImageMath SIGFPE）修复版
+# 13.1.0 已发布；底线抬到 13.1.0，过渡防护 rtools/pillow_guard.py 已删除。
 SECURITY_BASELINE = {
-    "pillow": "13.0.0",
+    "pillow": "13.1.0",
     "py7zr": "1.1.3",
 }
 
@@ -341,3 +342,39 @@ def test_cross_platform_siblings_are_frozen():
             "macOS 发版的 --require-hashes 安装会当场失败"
         )
         assert hashes.get(key), f"{name} 没有 sha256，--require-hashes 下等于没锁"
+
+
+def test_pyproject_dependencies_meet_security_baseline():
+    """pyproject.toml 的 [project].dependencies 须满足安全底线且不低于 requirements.txt 下限。"""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pyproj_floors: dict[str, list[Version]] = {}
+    for raw in data.get("project", {}).get("dependencies", []):
+        req = Requirement(raw)
+        key = _canon(req.name)
+        ge_specs = [s for s in req.specifier if s.operator == ">="]
+        assert ge_specs, f"pyproject.toml 依赖 {raw!r} 必须使用 >= 下限"
+        for spec in ge_specs:
+            pyproj_floors.setdefault(key, []).append(_ver(spec.version))
+
+    for name, baseline in SECURITY_BASELINE.items():
+        assert name in pyproj_floors, (
+            f"pyproject.toml 缺少安全底线包 {name}"
+        )
+        for got in pyproj_floors[name]:
+            assert got >= _ver(baseline), (
+                f"pyproject.toml 中 {name}>={got} 低于安全底线 {baseline}"
+            )
+
+    req_floors: dict[str, list[Version]] = {}
+    for line in _read_lines("requirements.txt"):
+        m = _REQ_RE.match(line)
+        if m:
+            req_floors.setdefault(_canon(m.group("name")), []).append(
+                _ver(m.group("ver"))
+            )
+    for name in sorted(set(pyproj_floors) & set(req_floors)):
+        min_req = max(req_floors[name])
+        for got in pyproj_floors[name]:
+            assert got >= min_req, (
+                f"pyproject.toml 中 {name}>={got} 低于 requirements.txt 下限 >={min_req}"
+            )
